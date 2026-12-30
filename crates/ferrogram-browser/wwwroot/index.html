@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <title>FerroGram — Telegram Client for FerroUI ProGPU</title>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content">
+    <meta name="description" content="Full-featured Telegram client built with FerroUI declarative Rust, ProGPU WebGPU, FerroDock, TreeDataGrid, FerroText, Markdown, PDF Viewer, and a custom WinUI 3 theme.">
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="stylesheet" href="./app.css" />
+    <link rel="modulepreload" href="./main.js" />
+    <link rel="modulepreload" href="./ferrogram-browser.js" />
+    <link rel="modulepreload" href="./ferroui.js" />
+    <link rel="modulepreload" href="./ferroui-loader.js" />
+    <link rel="preload" href="./ferrogram_browser.wasm" as="fetch" type="application/wasm" crossorigin />
+</head>
+
+<body style="margin: 0; overflow: hidden">
+<div id="out">
+    <div class="ferroui-splash">
+        <div class="ferroui-splash-inner">
+            <svg width="56" height="56" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                <defs>
+                    <linearGradient id="fg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+                        <stop offset="0%" stop-color="#38BDF8" />
+                        <stop offset="100%" stop-color="#0088CC" />
+                    </linearGradient>
+                </defs>
+                <rect width="64" height="64" rx="16" fill="url(#fg-grad)" />
+                <path d="M16 32.5L47.5 19.5L41.5 46L30.5 37.5L24.5 43L25.5 34.5L42 23.5L23.5 33.5L16 32.5Z" fill="#FFFFFF" />
+            </svg>
+            <div>
+                <h2>FerroGram</h2>
+                <p>Booting ProGPU WebGPU · WinUI 3 · FerroDock&hellip;</p>
+            </div>
+        </div>
+    </div>
+</div>
+<script type="module" src="./main.js"></script>
+</body>
+
+</html>

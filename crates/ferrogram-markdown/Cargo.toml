@@ -1,0 +1,18 @@
+[package]
+name = "ferrogram-markdown"
+description = "Reusable declarative Telegram-flavored MarkdownTextBlock with TextMate code highlighting and live FerroText split studio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+ferrogram-code = { workspace = true }
+ferrogram-theme = { workspace = true }
+ferroui-base = { workspace = true }
+ferroui-controls = { workspace = true }
+ferroui-controls-markdown = { workspace = true, features = ["textmate"] }
+ferroui-textmate = { workspace = true, features = ["bundled-grammars"] }
+ferroui-view = { workspace = true, features = ["markdown"] }

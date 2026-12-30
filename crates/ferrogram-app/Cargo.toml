@@ -1,0 +1,26 @@
+[package]
+name = "ferrogram-app"
+description = "Main declarative FerroUI application crate for FerroGram, shared across desktop and browser ProGPU hosts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+ferrogram-code = { workspace = true }
+ferrogram-controls = { workspace = true }
+ferrogram-core = { workspace = true }
+ferrogram-dock = { workspace = true }
+ferrogram-markdown = { workspace = true }
+ferrogram-pdf = { workspace = true }
+ferrogram-theme = { workspace = true }
+ferroui-base = { workspace = true }
+ferroui-controls = { workspace = true }
+ferroui-view = { workspace = true, features = ["treedatagrid", "markdown"] }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+ferroui-base = { workspace = true, features = ["testing"] }
+ferroui-controls = { workspace = true, features = ["testing"] }

@@ -1,0 +1,51 @@
+name: CI
+
+# Build, tests, ProGPU browser site, headless Chrome verification, and GitHub Pages deployment
+# via FerroUI's shared application workflow (FerroUI/docs/apps.md).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      size-report:
+        description: Include detailed WASM size breakdown in the workflow summary
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  app:
+    uses: wieslawsoltes/FerroUI/.github/workflows/app.yml@main
+    with:
+      test: |
+        -p ferrogram-core
+        -p ferrogram-theme
+        -p ferrogram-pdf
+        -p ferrogram-code
+        -p ferrogram-markdown
+        -p ferrogram-dock
+        -p ferrogram-app --lib -- --test-threads=1
+      check: |
+        -p ferrogram-desktop
+        -p ferrogram-browser
+      browser-package: ferrogram-browser
+      # GitHub Pages compresses with gzip only: package the ProGPU module as Brotli-11
+      # (`ferrogram_browser.wasm.br`), streamed & decoded by ferroui-loader.js.
+      browser-brotli: true
+      # Guarantee the browser graph stays strictly ProGPU-only (zero Skia, Vello, HarfBuzz, or wgpu).
+      browser-script: bash scripts/check-renderer.sh wasm32-unknown-emscripten
+      smoke: true
+      browser-tests-setup: ':'
+      browser-tests: node tests/browser-smoke.mjs "$SITE"
+      pages: true
+      size-report: ${{ inputs.size-report || false }}

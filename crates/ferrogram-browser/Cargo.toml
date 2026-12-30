@@ -1,0 +1,36 @@
+[package]
+name = "ferrogram-browser"
+description = "ProGPU WebGPU WebAssembly browser host for FerroGram with Brotli delivery and GitHub Pages support"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+autotests = false
+autobenches = false
+autoexamples = false
+
+[[bin]]
+name = "ferrogram-browser"
+path = "src/main.rs"
+
+[dependencies]
+ferrogram-app = { workspace = true }
+ferrogram-core = { workspace = true }
+ferrogram-dock = { workspace = true }
+ferrogram-theme = { workspace = true }
+ferrodock = { workspace = true, features = ["fluent", "reactiveui"] }
+ferroui-base = { workspace = true }
+ferroui-controls = { workspace = true }
+# Strictly ProGPU-only browser backend: zero Skia, zero Vello, zero HarfBuzz, zero wgpu.
+ferroui-browser = { workspace = true, default-features = false, features = ["progpu"] }
+ferroui-platform-integration = { workspace = true, features = ["browser-progpu"] }
+ferroui-progpu = { workspace = true }
+ferroui-progpu-integration = { workspace = true, features = ["progpu"] }
+ferroui-textmate = { workspace = true, features = ["bundled-grammars"] }
+# Separate site font assets loaded in parallel by ferroui-loader.js for fast startup.
+ferroui-fonts-inter = { path = "../../FerroUI/src/FerroUI.Fonts.Inter", default-features = false, features = ["separate-assets"] }
+wasm-bindgen = { workspace = true }
+wasm-bindgen-futures = "=0.4.79"
+js-sys = { workspace = true }

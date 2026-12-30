@@ -1,0 +1,17 @@
+[package]
+name = "ferrogram-code"
+description = "Reusable declarative FerroText (ferroui-edit + TextMate) code editor workbench control for FerroUI applications"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+ferrogram-theme = { workspace = true }
+ferroui-base = { workspace = true }
+ferroui-controls = { workspace = true }
+ferroui-edit = { workspace = true }
+ferroui-textmate = { workspace = true, features = ["bundled-grammars"] }
+ferroui-view = { workspace = true }

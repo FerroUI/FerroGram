@@ -1,0 +1,17 @@
+[package]
+name = "ferrogram-dock"
+description = "Reusable declarative FerroDock workspace orchestrator bridging ferroui-view ComponentHost panes with multi-tab docking, presets, pinning, and floating windows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+ferrodock = { workspace = true, features = ["fluent", "reactiveui"] }
+ferrodock-model = { workspace = true }
+ferrodock-model-reactiveui = { workspace = true }
+ferroui-base = { workspace = true }
+ferroui-controls = { workspace = true }
+ferroui-view = { workspace = true }

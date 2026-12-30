@@ -1,0 +1,36 @@
+[package]
+name = "ferrogram-desktop"
+description = "Native ProGPU-only desktop host for FerroGram (Linux X11, macOS, Windows + headless ProGPU render smoke)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "ferrogram-desktop"
+path = "src/main.rs"
+
+[dependencies]
+ferrogram-app = { workspace = true }
+ferrogram-core = { workspace = true }
+ferroui-base = { workspace = true }
+ferroui-controls = { workspace = true }
+ferroui-headless = { workspace = true }
+ferroui-platform-integration = { workspace = true, features = ["headless"] }
+ferroui-progpu = { workspace = true }
+ferroui-progpu-integration = { workspace = true, features = ["progpu"] }
+ferroui-fonts-inter = { path = "../../FerroUI/src/FerroUI.Fonts.Inter", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ferroui-x11 = { workspace = true }
+ferroui-platform-integration = { workspace = true, features = ["x11"] }
+
+[target.'cfg(windows)'.dependencies]
+ferroui-win32 = { path = "../../FerroUI/src/Windows/FerroUI.Win32", default-features = false }
+ferroui-platform-integration = { workspace = true, features = ["win32"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+ferroui-native = { workspace = true }
+ferroui-platform-integration = { workspace = true, features = ["macos"] }

@@ -1,0 +1,16 @@
+[package]
+name = "ferrogram-pdf"
+description = "Cross-platform declarative FerroUI PDF viewer with native PDFium support and pure-Rust ProGPU vector renderer for browser WebAssembly"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+ferrogram-theme = { workspace = true }
+ferroui-base = { workspace = true }
+ferroui-controls = { workspace = true }
+ferroui-controls-pdf = { workspace = true }
+ferroui-view = { workspace = true }
