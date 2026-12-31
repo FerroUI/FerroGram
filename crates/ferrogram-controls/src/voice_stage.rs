@@ -233,22 +233,22 @@ pub fn VoiceStagePanel(
                     }
                 }
 
-                // Bottom Touch-Friendly Voice Action Bar (4 equal columns, zero overflow!)
+                // Bottom Touch-Friendly Voice Action Bar (5 equal columns, zero overflow!)
                 Border {
                     Grid.row: 1,
                     background: ThemePalette::color(p.header_bg),
                     border_brush: ThemePalette::color(p.divider),
                     border_thickness: (0.0, 1.0, 0.0, 0.0),
-                    padding: (12.0, 10.0),
+                    padding: (10.0, 10.0),
                     Grid {
-                        column_definitions: [star(1.0), star(1.0), star(1.0), star(1.0)],
+                        column_definitions: [star(1.0), star(1.0), star(1.0), star(1.0), star(1.0)],
                         Button {
                             Grid.column: 0,
                             class: if call.self_muted { "fg-pill" } else { "fg-pill-active" },
                             min_height: 42.0,
-                            margin: (0.0, 0.0, 4.0, 0.0),
+                            margin: (0.0, 0.0, 3.0, 0.0),
                             horizontal_alignment: HorizontalAlignment::Stretch,
-                            font_size: 12.0,
+                            font_size: 11.5,
                             font_weight: FontWeight::SemiBold,
                             on_click: {
                                 let cb = on_control.clone();
@@ -262,7 +262,7 @@ pub fn VoiceStagePanel(
                             min_height: 42.0,
                             margin: (2.0, 0.0, 2.0, 0.0),
                             horizontal_alignment: HorizontalAlignment::Stretch,
-                            font_size: 12.0,
+                            font_size: 11.5,
                             font_weight: FontWeight::Medium,
                             on_click: {
                                 let cb = on_control.clone();
@@ -272,11 +272,29 @@ pub fn VoiceStagePanel(
                         }
                         Button {
                             Grid.column: 2,
+                            class: if call.participants.iter().any(|pt| pt.name.contains("(You)") && pt.hand_raised) {
+                                "fg-pill-active"
+                            } else {
+                                "fg-pill"
+                            },
+                            min_height: 42.0,
+                            margin: (2.0, 0.0, 2.0, 0.0),
+                            horizontal_alignment: HorizontalAlignment::Stretch,
+                            font_size: 11.5,
+                            font_weight: FontWeight::Medium,
+                            on_click: {
+                                let cb = on_control.clone();
+                                move |_| (cb.0)("hand")
+                            },
+                            "Hand"
+                        }
+                        Button {
+                            Grid.column: 3,
                             class: if call.screen_sharing { "fg-pill-active" } else { "fg-pill" },
                             min_height: 42.0,
-                            margin: (2.0, 0.0, 4.0, 0.0),
+                            margin: (2.0, 0.0, 3.0, 0.0),
                             horizontal_alignment: HorizontalAlignment::Stretch,
-                            font_size: 12.0,
+                            font_size: 11.5,
                             font_weight: FontWeight::Medium,
                             on_click: {
                                 let cb = on_control.clone();
@@ -285,12 +303,12 @@ pub fn VoiceStagePanel(
                             if call.screen_sharing { "Live" } else { "Share" }
                         }
                         Button {
-                            Grid.column: 3,
+                            Grid.column: 4,
                             class: if call.active { "fg-pill" } else { "fg-accent" },
                             min_height: 42.0,
                             margin: (2.0, 0.0, 0.0, 0.0),
                             horizontal_alignment: HorizontalAlignment::Stretch,
-                            font_size: 12.0,
+                            font_size: 11.5,
                             font_weight: FontWeight::SemiBold,
                             on_click: {
                                 let cb = on_control.clone();
@@ -298,14 +316,14 @@ pub fn VoiceStagePanel(
                             },
                             StackPanel {
                                 orientation: Orientation::Horizontal,
-                                spacing: 5.0,
+                                spacing: 4.0,
                                 horizontal_alignment: HorizontalAlignment::Center,
                                 vertical_alignment: VerticalAlignment::Center,
-                                { vector_icon(ICON_CALL, 14.0, if call.active { p.danger } else { p.text_on_accent }) }
+                                { vector_icon(ICON_CALL, 13.0, if call.active { p.danger } else { p.text_on_accent }) }
                                 TextBlock {
                                     text: if call.active { "Leave" } else { "Join" },
                                     foreground: ThemePalette::color(if call.active { p.danger } else { p.text_on_accent }),
-                                    font_size: 12.0,
+                                    font_size: 11.5,
                                     font_weight: FontWeight::SemiBold,
                                 }
                             }
@@ -435,6 +453,20 @@ pub fn VoiceStagePanel(
                                 move |_| (cb.0)("deafen")
                             },
                             if call.self_deafened { "Deaf" } else { "Audio" }
+                        }
+                        Button {
+                            class: if call.participants.iter().any(|pt| pt.name.contains("(You)") && pt.hand_raised) {
+                                "fg-pill-active"
+                            } else {
+                                "fg-pill"
+                            },
+                            padding: (10.0, 5.0),
+                            font_size: 11.5,
+                            on_click: {
+                                let cb = on_control.clone();
+                                move |_| (cb.0)("hand")
+                            },
+                            "Raise Hand"
                         }
                         Button {
                             class: if call.screen_sharing { "fg-pill-active" } else { "fg-pill" },

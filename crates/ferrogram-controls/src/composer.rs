@@ -2,7 +2,7 @@
 //! (paperclip Attach, collapsible `Aa` Markdown & Live Preview drawer, Smiley Emoji tray,
 //! Reply/Edit context banner, and circular Telegram-blue paper-plane Send button).
 
-use crate::callbacks::{ComposerSubmit, ComposerSubmitCallback};
+use crate::callbacks::{ComposerSubmit, ComposerSubmitCallback, DraftChangedCallback};
 use crate::icons::{
     vector_icon, ICON_ATTACH, ICON_CLOSE, ICON_CODE, ICON_PDF, ICON_POLL, ICON_SEND, ICON_SMILE,
     ICON_VOICE,
@@ -28,26 +28,50 @@ impl PartialEq for CancelContextCallback {
     }
 }
 
-/// Reusable floating-pill Telegram × WinUI 3 message composer.
+/// Reusable floating-pill Telegram × WinUI 3 message composer with per-chat draft persistence.
 #[component(rerender)]
 pub fn MessageComposer(
     chat_id: ChatId,
     chat_title: String,
+    #[prop(default = String::new())] initial_draft: String,
     reply_to: Option<ReplyPreview>,
     editing: Option<(MessageId, String)>,
     theme: ThemePreset,
     compact_mode: bool,
     on_submit: ComposerSubmitCallback,
     on_cancel_context: CancelContextCallback,
+    #[prop(default = None)] on_draft_changed: Option<DraftChangedCallback>,
 ) -> Element {
     let p = theme.palette();
-    let draft = use_signal(String::new);
-    let last_edit_id = use_signal(|| Option::<MessageId>::None);
+    let draft = use_signal(|| initial_draft.clone());
+    let last_chat_id = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(chat_id)));
+    let last_prop_draft = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(initial_draft.clone())));
+    let last_saved_draft = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(initial_draft.clone())));
+    let last_edit_id = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(Option::<MessageId>::None)));
     let show_preview = use_signal(|| false);
     let show_emojis = use_signal(|| false);
     let show_attach = use_signal(|| false);
     let show_format = use_signal(|| false);
     let schedule_mode = use_signal(|| false);
+
+    // Restore saved per-chat draft when switching conversations
+    if last_chat_id.get() != chat_id {
+        last_chat_id.set(chat_id);
+        draft.set(initial_draft.clone());
+        *last_prop_draft.borrow_mut() = initial_draft.clone();
+        *last_saved_draft.borrow_mut() = initial_draft.clone();
+        last_edit_id.set(None);
+        show_emojis.set(false);
+        show_attach.set(false);
+        show_format.set(false);
+        schedule_mode.set(false);
+    } else if editing.is_none() && *last_prop_draft.borrow() != initial_draft {
+        *last_prop_draft.borrow_mut() = initial_draft.clone();
+        if *last_saved_draft.borrow() != initial_draft {
+            draft.set(initial_draft.clone());
+            *last_saved_draft.borrow_mut() = initial_draft.clone();
+        }
+    }
 
     // Sync composer text when entering edit mode
     let cur_edit_id = editing.as_ref().map(|(id, _)| *id);
@@ -58,9 +82,22 @@ pub fn MessageComposer(
         }
     }
 
+    // Persist draft changes back to workspace when not editing an existing message
+    if editing.is_none() {
+        let current_draft = draft.get();
+        if *last_saved_draft.borrow() != current_draft {
+            *last_saved_draft.borrow_mut() = current_draft.clone();
+            if let Some(ref cb) = on_draft_changed {
+                (cb.0)(chat_id, current_draft);
+            }
+        }
+    }
+
     let do_send = {
         let on_submit = on_submit.clone();
         let on_cancel = on_cancel_context.clone();
+        let on_draft = on_draft_changed.clone();
+        let saved_ref = last_saved_draft.clone();
         let reply = reply_to.clone();
         let edit_state = editing.clone();
         move || {
@@ -89,6 +126,10 @@ pub fn MessageComposer(
                 );
             }
             draft.set(String::new());
+            saved_ref.borrow_mut().clear();
+            if let Some(ref cb) = on_draft {
+                (cb.0)(chat_id, String::new());
+            }
             schedule_mode.set(false);
             (on_cancel.0)();
         }

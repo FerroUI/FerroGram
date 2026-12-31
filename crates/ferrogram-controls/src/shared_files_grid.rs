@@ -3,9 +3,11 @@
 //! Tapping any PDF, Code Snippet, or Markdown Article opens it straight into its workbench!
 
 use crate::avatar::AvatarBadge;
-use crate::callbacks::{OpenArtifactCallback, OpenArtifactRequest};
+use crate::callbacks::{
+    ChatSelectCallback, ContactSelectCallback, OpenArtifactCallback, OpenArtifactRequest,
+};
 use crate::icons::{vector_icon, ICON_FOLDER};
-use ferrogram_core::{ArtifactKind, Attachment, Chat, SharedArtifact};
+use ferrogram_core::{ArtifactKind, Attachment, Chat, SharedArtifact, UserId};
 use ferrogram_theme::{Radius, ThemePalette, ThemePreset};
 use ferroui_base::collections::FerroList;
 use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
@@ -47,6 +49,8 @@ pub fn SharedFilesTreeGrid(
     artifacts: Vec<SharedArtifact>,
     theme: ThemePreset,
     on_open_artifact: OpenArtifactCallback,
+    #[prop(default = None)] on_open_contact: Option<ContactSelectCallback>,
+    #[prop(default = None)] on_jump_to_chat: Option<ChatSelectCallback>,
 ) -> Element {
     let p = theme.palette();
     let panel_width = use_signal(|| 0_i32);
@@ -223,12 +227,24 @@ pub fn SharedFilesTreeGrid(
     if let Some(sel) = source.row_selection() {
         let sel_ref = sel.clone();
         let messages = chat.messages.clone();
+        let chat_id = chat.id;
         let cb = on_open_artifact.clone();
+        let contact_cb = on_open_contact.clone();
+        let jump_cb = on_jump_to_chat.clone();
         let _ = sel.add_selection_changed(Rc::new(move |_| {
             let Some(item) = sel_ref.base().selected_item() else {
                 return;
             };
             if item.is_group {
+                return;
+            }
+            // Clicking a group member opens a direct chat with them
+            if let Some(raw_uid) = item.id.strip_prefix("member-") {
+                if let Ok(uid) = raw_uid.parse::<u64>() {
+                    if let Some(ref ccb) = contact_cb {
+                        (ccb.0)(UserId(uid));
+                    }
+                }
                 return;
             }
             for msg in &messages {
@@ -280,6 +296,10 @@ pub fn SharedFilesTreeGrid(
                         _ => {}
                     }
                 }
+            }
+            // Voice notes, polls, and pinned messages jump straight back to the conversation
+            if let Some(ref jcb) = jump_cb {
+                (jcb.0)(chat_id, None);
             }
         }));
     }

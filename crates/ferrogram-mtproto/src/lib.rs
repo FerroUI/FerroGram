@@ -223,8 +223,8 @@ mod tests {
         let token = base64url_encode(&[0xab; 32]);
         let url = format!("tg://login?token={token}");
         let qr = encode_qr(url.as_bytes()).expect("encode Telegram login QR");
-        assert_eq!(qr.version, 4);
-        assert_eq!(qr.size, 33);
+        assert_eq!(qr.version, 5);
+        assert_eq!(qr.size, 37);
         // Check top-left finder pattern outer dark border & center 3x3 dark square
         assert!(qr.get(0, 0));
         assert!(qr.get(6, 0));

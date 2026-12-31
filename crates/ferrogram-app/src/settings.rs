@@ -7,7 +7,7 @@
 
 use crate::icons::{vector_icon, ICON_BACK, ICON_LOCK, ICON_PALETTE, ICON_REFRESH, ICON_SETTINGS, ICON_TELEGRAM};
 use crate::state::{AppState, ViewportMode};
-use crate::telegram_service::{platform_open_url, TelegramAuthState};
+use crate::telegram_service::{platform_open_url, validate_api_credentials, TelegramAuthState};
 use ferrogram_dock::WorkspacePreset;
 use ferrogram_mtproto::{dc_endpoint, TELEGRAM_DCS, TELEGRAM_LAYER};
 use ferrogram_theme::{Radius, ThemePalette, ThemePreset};
@@ -37,6 +37,7 @@ pub fn SettingsView(
     let auth_state = state.telegram.auth_state.borrow().clone();
     let (saved_api_id, saved_api_hash, saved_dc) = state.telegram.api_credentials();
 
+    let last_synced = use_signal(|| (saved_api_id, saved_api_hash.clone(), saved_dc));
     let api_id_input = use_signal(|| {
         if saved_api_id > 0 {
             saved_api_id.to_string()
@@ -46,6 +47,19 @@ pub fn SettingsView(
     });
     let api_hash_input = use_signal(|| saved_api_hash.clone());
     let dc_selected = use_signal(|| saved_dc);
+    let api_validation_err = use_signal(|| Option::<String>::None);
+
+    let current_saved = (saved_api_id, saved_api_hash.clone(), saved_dc);
+    if last_synced.get() != current_saved {
+        last_synced.set(current_saved);
+        api_id_input.set(if saved_api_id > 0 {
+            saved_api_id.to_string()
+        } else {
+            String::new()
+        });
+        api_hash_input.set(saved_api_hash.clone());
+        dc_selected.set(saved_dc);
+    }
 
     let pad_outer = if is_mobile { (12.0, 12.0) } else { (24.0, 20.0) };
     let renderer_name = state.renderer_label.borrow().clone();
@@ -345,6 +359,21 @@ pub fn SettingsView(
                                     font_size: 12.0,
                                     text_wrapping: TextWrapping::Wrap,
                                 }
+                                if let Some(val_err) = api_validation_err.get() {
+                                    Border {
+                                        background: ThemePalette::color(0x22F43F5E),
+                                        border_brush: ThemePalette::color(p.danger),
+                                        border_thickness: 1.0,
+                                        corner_radius: Radius::CONTROL,
+                                        padding: (10.0, 7.0),
+                                        TextBlock {
+                                            text: val_err,
+                                            foreground: ThemePalette::color(p.text_primary),
+                                            font_size: 11.5,
+                                            text_wrapping: TextWrapping::Wrap,
+                                        }
+                                    }
+                                }
                                 TextBox {
                                     class: "fg-input",
                                     placeholder_text: "api_id (numeric)",
@@ -382,9 +411,15 @@ pub fn SettingsView(
                                         on_click: {
                                             let st = state.clone();
                                             move |_| {
-                                                let id = api_id_input.get().trim().parse::<i32>().unwrap_or(0);
-                                                let hash = api_hash_input.get().trim().to_string();
-                                                st.telegram.save_api_credentials(id, hash, dc_selected.get());
+                                                match validate_api_credentials(&api_id_input.get(), &api_hash_input.get()) {
+                                                    Ok((id, hash)) => {
+                                                        api_validation_err.set(None);
+                                                        st.telegram.save_api_credentials(id, hash, dc_selected.get());
+                                                    }
+                                                    Err(msg) => {
+                                                        api_validation_err.set(Some(msg));
+                                                    }
+                                                }
                                             }
                                         },
                                         "Save & Reconnect DC"

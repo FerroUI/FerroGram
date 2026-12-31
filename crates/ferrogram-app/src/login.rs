@@ -17,9 +17,13 @@ use crate::icons::{
     ICON_SHIELD, ICON_TELEGRAM,
 };
 use crate::state::{AppState, ViewportMode};
-use crate::telegram_service::{platform_copy_text, platform_open_url, TelegramAuthState};
+use crate::telegram_service::{
+    platform_copy_text, platform_open_url, validate_api_credentials, TelegramAuthState,
+};
 use ferrogram_controls::{ChatWallpaper, QrCodeView, WallpaperVariant};
+use ferrogram_mtproto::TELEGRAM_DCS;
 use ferrogram_theme::{Radius, ThemePalette};
+use ferroui_base::input::{Key, KeyEventArgs};
 use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
 use ferroui_base::media::{FontWeight, TextWrapping};
 use ferroui_view::prelude::*;
@@ -50,10 +54,12 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
     let busy_label = state.telegram.busy_label.borrow().clone();
     let has_creds = state.telegram.has_api_credentials();
     let (saved_api_id, saved_api_hash, saved_dc) = state.telegram.api_credentials();
+    let qr_secs_left = state.telegram.qr_seconds_remaining();
 
     // 0 = Phone, 1 = QR Code, 2 = Bot Token
     // Desktop with API keys opens straight to Telegram QR Login; otherwise clean Phone Sign-In!
     let active_mode = use_signal(|| if has_creds && !is_mobile { 1u8 } else { 0u8 });
+    let qr_auto_started = use_hook(|| Rc::new(std::cell::Cell::new(false)));
     let phone_input = use_signal(|| "+48 ".to_string());
     let code_input = use_signal(String::new);
     let password_input = use_signal(String::new);
@@ -65,6 +71,14 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
     // Collapsible API Setup sheet — ALWAYS collapsed by default for a clean, familiar Telegram hero!
     let show_api_sheet = use_signal(|| false);
     let api_prompt_hint = use_signal(|| Option::<String>::None);
+    let api_validation_err = use_signal(|| Option::<String>::None);
+    let last_synced_creds = use_hook(|| {
+        Rc::new(std::cell::RefCell::new((
+            saved_api_id,
+            saved_api_hash.clone(),
+            saved_dc,
+        )))
+    });
     let api_id_input = use_signal(|| {
         if saved_api_id > 0 {
             saved_api_id.to_string()
@@ -73,6 +87,42 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
         }
     });
     let api_hash_input = use_signal(|| saved_api_hash.clone());
+    let dc_selected = use_signal(|| saved_dc);
+
+    // Sync local form fields whenever API credentials change externally (e.g. from SettingsView)
+    let current_saved = (saved_api_id, saved_api_hash.clone(), saved_dc);
+    if *last_synced_creds.borrow() != current_saved {
+        *last_synced_creds.borrow_mut() = current_saved;
+        api_id_input.set(if saved_api_id > 0 {
+            saved_api_id.to_string()
+        } else {
+            String::new()
+        });
+        api_hash_input.set(saved_api_hash.clone());
+        dc_selected.set(saved_dc);
+        qr_auto_started.set(false);
+    }
+
+    let mode = active_mode.get();
+
+    // Auto-request a live QR code whenever landing in QR mode with saved credentials!
+    if mode == 1
+        && has_creds
+        && !qr_auto_started.get()
+        && !matches!(
+            auth_state,
+            TelegramAuthState::QrCodePending { .. }
+                | TelegramAuthState::PhoneCodeSent { .. }
+                | TelegramAuthState::PasswordRequired { .. }
+                | TelegramAuthState::SignUpRequired { .. }
+                | TelegramAuthState::Authorized { .. }
+        )
+        && busy_label.is_none()
+        && last_error.is_none()
+    {
+        qr_auto_started.set(true);
+        state.telegram.start_qr_login();
+    }
 
     let status_badge = auth_state.status_badge();
     let is_encrypted_ready = state.telegram.is_transport_ready();
@@ -108,7 +158,6 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
     let emblem_size = if is_compact_height { 56.0 } else { 72.0 };
     let qr_side = if is_mobile { 196.0 } else { 216.0 };
 
-    let mode = active_mode.get();
     let headline = match &auth_state {
         TelegramAuthState::PasswordRequired { .. } => "Enter Cloud Password",
         TelegramAuthState::PhoneCodeSent { .. } => "Check Your Telegram",
@@ -138,6 +187,61 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
             2 => "Connect a @BotFather token over MTProto 2.0 or HTTPS.".to_string(),
             _ => "Confirm your country code and enter your phone number.".to_string(),
         },
+    };
+
+    let submit_phone: Rc<dyn Fn()> = {
+        let st = state.clone();
+        Rc::new(move || {
+            if !st.telegram.has_api_credentials() {
+                show_api_sheet.set(true);
+                api_validation_err.set(None);
+                api_prompt_hint.set(Some(
+                    "Add your free api_id & api_hash below to connect directly to Telegram MTProto 2.0.".to_string(),
+                ));
+            } else {
+                api_prompt_hint.set(None);
+                st.telegram.send_phone_code(phone_input.get());
+            }
+        })
+    };
+
+    let submit_otp: Rc<dyn Fn()> = {
+        let st = state.clone();
+        Rc::new(move || st.telegram.submit_phone_code(code_input.get()))
+    };
+
+    let submit_2fa: Rc<dyn Fn()> = {
+        let st = state.clone();
+        Rc::new(move || st.telegram.submit_2fa_password(password_input.get()))
+    };
+
+    let submit_signup: Rc<dyn Fn()> = {
+        let st = state.clone();
+        Rc::new(move || {
+            st.telegram
+                .submit_sign_up(first_name_input.get(), last_name_input.get())
+        })
+    };
+
+    let submit_api_keys: Rc<dyn Fn()> = {
+        let st = state.clone();
+        let qr_auto = qr_auto_started.clone();
+        Rc::new(move || {
+            match validate_api_credentials(&api_id_input.get(), &api_hash_input.get()) {
+                Ok((id, hash)) => {
+                    api_validation_err.set(None);
+                    api_prompt_hint.set(None);
+                    show_api_sheet.set(false);
+                    let in_qr = active_mode.get() == 1;
+                    qr_auto.set(in_qr);
+                    st.telegram
+                        .save_api_credentials_with_action(id, hash, dc_selected.get(), in_qr);
+                }
+                Err(msg) => {
+                    api_validation_err.set(Some(msg));
+                }
+            }
+        })
     };
 
     rsx! {
@@ -303,7 +407,7 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                     }
 
                                     // Error / Busy Banners (only shown when active)
-                                    if let Some(err) = last_error {
+                                    if let Some(err) = last_error.clone() {
                                         Border {
                                             background: ThemePalette::color(0x22F43F5E),
                                             border_brush: ThemePalette::color(p.danger),
@@ -318,7 +422,7 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                             }
                                         }
                                     }
-                                    if let Some(busy) = busy_label {
+                                    if let Some(busy) = busy_label.clone() {
                                         Border {
                                             background: ThemePalette::color(p.accent_subtle),
                                             corner_radius: Radius::SURFACE,
@@ -346,6 +450,15 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                 min_height: 44.0,
                                                 font_size: 14.5,
                                                 padding: (14.0, 10.0),
+                                                on_key_down: {
+                                                    let go = submit_2fa.clone();
+                                                    move |e: &KeyEventArgs| {
+                                                        if e.key == Key::Return {
+                                                            e.set_handled(true);
+                                                            go();
+                                                        }
+                                                    }
+                                                },
                                             }
                                             Button {
                                                 class: "fg-accent",
@@ -354,8 +467,8 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                 font_weight: FontWeight::SemiBold,
                                                 font_size: 14.5,
                                                 on_click: {
-                                                    let st = state.clone();
-                                                    move |_| st.telegram.submit_2fa_password(password_input.get())
+                                                    let go = submit_2fa.clone();
+                                                    move |_| go()
                                                 },
                                                 "Unlock Account"
                                             }
@@ -365,7 +478,11 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                 horizontal_alignment: HorizontalAlignment::Center,
                                                 on_click: {
                                                     let st = state.clone();
-                                                    move |_| st.telegram.reset_login_step()
+                                                    let qr_auto = qr_auto_started.clone();
+                                                    move |_| {
+                                                        qr_auto.set(false);
+                                                        st.telegram.reset_login_step();
+                                                    }
                                                 },
                                                 TextBlock {
                                                     text: "Back",
@@ -384,6 +501,15 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                 min_height: 46.0,
                                                 font_size: 16.0,
                                                 padding: (14.0, 10.0),
+                                                on_key_down: {
+                                                    let go = submit_otp.clone();
+                                                    move |e: &KeyEventArgs| {
+                                                        if e.key == Key::Return {
+                                                            e.set_handled(true);
+                                                            go();
+                                                        }
+                                                    }
+                                                },
                                             }
                                             Button {
                                                 class: "fg-accent",
@@ -392,8 +518,8 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                 font_weight: FontWeight::SemiBold,
                                                 font_size: 14.5,
                                                 on_click: {
-                                                    let st = state.clone();
-                                                    move |_| st.telegram.submit_phone_code(code_input.get())
+                                                    let go = submit_otp.clone();
+                                                    move |_| go()
                                                 },
                                                 "Verify & Sign In"
                                             }
@@ -403,7 +529,11 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                 horizontal_alignment: HorizontalAlignment::Center,
                                                 on_click: {
                                                     let st = state.clone();
-                                                    move |_| st.telegram.reset_login_step()
+                                                    let qr_auto = qr_auto_started.clone();
+                                                    move |_| {
+                                                        qr_auto.set(false);
+                                                        st.telegram.reset_login_step();
+                                                    }
                                                 },
                                                 TextBlock {
                                                     text: "Edit Phone Number",
@@ -422,6 +552,15 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                 text: first_name_input.two_way(),
                                                 min_height: 42.0,
                                                 padding: (14.0, 9.0),
+                                                on_key_down: {
+                                                    let go = submit_signup.clone();
+                                                    move |e: &KeyEventArgs| {
+                                                        if e.key == Key::Return {
+                                                            e.set_handled(true);
+                                                            go();
+                                                        }
+                                                    }
+                                                },
                                             }
                                             TextBox {
                                                 class: "fg-input",
@@ -429,6 +568,15 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                 text: last_name_input.two_way(),
                                                 min_height: 42.0,
                                                 padding: (14.0, 9.0),
+                                                on_key_down: {
+                                                    let go = submit_signup.clone();
+                                                    move |e: &KeyEventArgs| {
+                                                        if e.key == Key::Return {
+                                                            e.set_handled(true);
+                                                            go();
+                                                        }
+                                                    }
+                                                },
                                             }
                                             Button {
                                                 class: "fg-accent",
@@ -437,8 +585,8 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                 font_weight: FontWeight::SemiBold,
                                                 font_size: 14.5,
                                                 on_click: {
-                                                    let st = state.clone();
-                                                    move |_| st.telegram.submit_sign_up(first_name_input.get(), last_name_input.get())
+                                                    let go = submit_signup.clone();
+                                                    move |_| go()
                                                 },
                                                 "Complete Sign Up"
                                             }
@@ -494,6 +642,15 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                 min_height: 44.0,
                                                 font_size: 15.5,
                                                 padding: (14.0, 10.0),
+                                                on_key_down: {
+                                                    let go = submit_phone.clone();
+                                                    move |e: &KeyEventArgs| {
+                                                        if e.key == Key::Return {
+                                                            e.set_handled(true);
+                                                            go();
+                                                        }
+                                                    }
+                                                },
                                             }
 
                                             // Primary Telegram-blue full-width Fluent 2 CTA
@@ -504,18 +661,8 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                 font_weight: FontWeight::SemiBold,
                                                 font_size: 14.5,
                                                 on_click: {
-                                                    let st = state.clone();
-                                                    move |_| {
-                                                        if !st.telegram.has_api_credentials() {
-                                                            show_api_sheet.set(true);
-                                                            api_prompt_hint.set(Some(
-                                                                "Add your free api_id & api_hash below to connect directly to Telegram MTProto 2.0.".to_string(),
-                                                            ));
-                                                        } else {
-                                                            api_prompt_hint.set(None);
-                                                            st.telegram.send_phone_code(phone_input.get());
-                                                        }
-                                                    }
+                                                    let go = submit_phone.clone();
+                                                    move |_| go()
                                                 },
                                                 "Next"
                                             }
@@ -531,14 +678,20 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                     horizontal_alignment: HorizontalAlignment::Center,
                                                     on_click: {
                                                         let st = state.clone();
+                                                        let qr_auto = qr_auto_started.clone();
                                                         move |_| {
                                                             active_mode.set(1);
-                                                            if st.telegram.has_api_credentials()
-                                                                && !matches!(
-                                                                    *st.telegram.auth_state.borrow(),
-                                                                    TelegramAuthState::QrCodePending { .. }
-                                                                )
-                                                            {
+                                                            if !st.telegram.has_api_credentials() {
+                                                                show_api_sheet.set(true);
+                                                                api_validation_err.set(None);
+                                                                api_prompt_hint.set(Some(
+                                                                    "Enter your free api_id & api_hash from my.telegram.org/apps below — your live QR code will generate right away.".to_string(),
+                                                                ));
+                                                            } else if !matches!(
+                                                                *st.telegram.auth_state.borrow(),
+                                                                TelegramAuthState::QrCodePending { .. }
+                                                            ) {
+                                                                qr_auto.set(true);
                                                                 st.telegram.start_qr_login();
                                                             }
                                                         }
@@ -580,6 +733,22 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                     matrix: Some(matrix.clone()),
                                                     size: qr_side,
                                                     theme: theme,
+                                                }
+                                                // Live Server-Clock Countdown Pill
+                                                Border {
+                                                    background: ThemePalette::color(p.accent_subtle),
+                                                    corner_radius: Radius::CONTROL,
+                                                    padding: (10.0, 4.0),
+                                                    horizontal_alignment: HorizontalAlignment::Center,
+                                                    TextBlock {
+                                                        text: match qr_secs_left {
+                                                            Some(s) if s > 0 => format!("Expires in {s}s · Auto-refresh active"),
+                                                            _ => "Refreshing QR login token...".to_string(),
+                                                        },
+                                                        foreground: ThemePalette::color(p.accent_light),
+                                                        font_size: 11.5,
+                                                        font_weight: FontWeight::SemiBold,
+                                                    }
                                                 }
                                                 StackPanel {
                                                     spacing: 4.0,
@@ -644,18 +813,31 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                 }
                                             } else {
                                                 Border {
-                                                    width: 152.0,
-                                                    height: 152.0,
+                                                    width: 164.0,
+                                                    height: 164.0,
                                                     corner_radius: Radius::SURFACE,
                                                     background: ThemePalette::color(p.surface_bg),
                                                     border_brush: ThemePalette::color(p.border_subtle),
                                                     border_thickness: 1.0,
                                                     horizontal_alignment: HorizontalAlignment::Center,
-                                                    Grid {
-                                                        Border {
+                                                    padding: (12.0, 12.0),
+                                                    StackPanel {
+                                                        spacing: 8.0,
+                                                        horizontal_alignment: HorizontalAlignment::Center,
+                                                        vertical_alignment: VerticalAlignment::Center,
+                                                        { vector_icon(ICON_QR, 64.0, p.accent_light) }
+                                                        TextBlock {
+                                                            text: if busy_label.is_some() || is_connecting {
+                                                                "Connecting to DC..."
+                                                            } else if !has_creds {
+                                                                "API keys required"
+                                                            } else {
+                                                                "Ready for QR token"
+                                                            },
+                                                            foreground: ThemePalette::color(p.text_secondary),
+                                                            font_size: 11.5,
+                                                            font_weight: FontWeight::Medium,
                                                             horizontal_alignment: HorizontalAlignment::Center,
-                                                            vertical_alignment: VerticalAlignment::Center,
-                                                            { vector_icon(ICON_QR, 72.0, p.accent_light) }
                                                         }
                                                     }
                                                 }
@@ -667,19 +849,30 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                     font_size: 14.5,
                                                     on_click: {
                                                         let st = state.clone();
+                                                        let qr_auto = qr_auto_started.clone();
                                                         move |_| {
                                                             if !st.telegram.has_api_credentials() {
                                                                 show_api_sheet.set(true);
+                                                                api_validation_err.set(None);
                                                                 api_prompt_hint.set(Some(
                                                                     "Enter your free api_id & api_hash below to generate a live Telegram QR token.".to_string(),
                                                                 ));
                                                             } else {
                                                                 api_prompt_hint.set(None);
+                                                                qr_auto.set(true);
                                                                 st.telegram.start_qr_login();
                                                             }
                                                         }
                                                     },
-                                                    "Generate Live QR Code"
+                                                    {
+                                                        if last_error.is_some() {
+                                                            "Retry Live QR Code"
+                                                        } else if busy_label.is_some() {
+                                                            "Generating Live QR Code..."
+                                                        } else {
+                                                            "Generate Live QR Code"
+                                                        }
+                                                    }
                                                 }
                                             }
 
@@ -712,6 +905,23 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                 text: bot_token_input.two_way(),
                                                 min_height: 42.0,
                                                 padding: (14.0, 9.0),
+                                                on_key_down: {
+                                                    let st = state.clone();
+                                                    move |e: &KeyEventArgs| {
+                                                        if e.key == Key::Return {
+                                                            e.set_handled(true);
+                                                            if st.telegram.has_api_credentials() {
+                                                                st.telegram.login_bot_token(bot_token_input.get());
+                                                            } else {
+                                                                st.connect_bot_api(
+                                                                    "https://api.telegram.org".to_string(),
+                                                                    bot_token_input.get(),
+                                                                    bot_chat_input.get(),
+                                                                );
+                                                            }
+                                                        }
+                                                    }
+                                                },
                                             }
                                             TextBox {
                                                 class: "fg-input",
@@ -734,6 +944,7 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                         move |_| {
                                                             if !st.telegram.has_api_credentials() {
                                                                 show_api_sheet.set(true);
+                                                                api_validation_err.set(None);
                                                                 api_prompt_hint.set(Some(
                                                                     "MTProto Bot login needs api_id & api_hash (or use Bot API HTTPS with just a bot token).".to_string(),
                                                                 ));
@@ -796,12 +1007,36 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                     font_size: 11.5,
                                                     text_wrapping: TextWrapping::Wrap,
                                                 }
+                                                if let Some(val_err) = api_validation_err.get() {
+                                                    Border {
+                                                        background: ThemePalette::color(0x22F43F5E),
+                                                        border_brush: ThemePalette::color(p.danger),
+                                                        border_thickness: 1.0,
+                                                        corner_radius: Radius::CONTROL,
+                                                        padding: (10.0, 7.0),
+                                                        TextBlock {
+                                                            text: val_err,
+                                                            foreground: ThemePalette::color(p.text_primary),
+                                                            font_size: 11.5,
+                                                            text_wrapping: TextWrapping::Wrap,
+                                                        }
+                                                    }
+                                                }
                                                 TextBox {
                                                     class: "fg-input",
                                                     placeholder_text: "api_id (numeric)",
                                                     text: api_id_input.two_way(),
                                                     min_height: 40.0,
                                                     padding: (12.0, 8.0),
+                                                    on_key_down: {
+                                                        let go = submit_api_keys.clone();
+                                                        move |e: &KeyEventArgs| {
+                                                            if e.key == Key::Return {
+                                                                e.set_handled(true);
+                                                                go();
+                                                            }
+                                                        }
+                                                    },
                                                 }
                                                 TextBox {
                                                     class: "fg-input",
@@ -809,6 +1044,46 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                     text: api_hash_input.two_way(),
                                                     min_height: 40.0,
                                                     padding: (12.0, 8.0),
+                                                    on_key_down: {
+                                                        let go = submit_api_keys.clone();
+                                                        move |e: &KeyEventArgs| {
+                                                            if e.key == Key::Return {
+                                                                e.set_handled(true);
+                                                                go();
+                                                            }
+                                                        }
+                                                    },
+                                                }
+                                                // Compact DC1–DC5 selector
+                                                Grid {
+                                                    column_definitions: [
+                                                        star(1.0),
+                                                        star(1.0),
+                                                        star(1.0),
+                                                        star(1.0),
+                                                        star(1.0),
+                                                    ],
+                                                    for entry in TELEGRAM_DCS.iter().enumerate() {
+                                                        Button {
+                                                            key: entry.1.label,
+                                                            Grid.column: entry.0 as i32,
+                                                            class: if dc_selected.get() == entry.1.dc_id {
+                                                                "fg-pill-active"
+                                                            } else {
+                                                                "fg-pill"
+                                                            },
+                                                            min_height: 30.0,
+                                                            padding: (4.0, 3.0),
+                                                            margin: (2.0, 0.0, 2.0, 0.0),
+                                                            horizontal_alignment: HorizontalAlignment::Stretch,
+                                                            font_size: 11.0,
+                                                            on_click: {
+                                                                let dc = entry.1.dc_id;
+                                                                move |_| dc_selected.set(dc)
+                                                            },
+                                                            { entry.1.label }
+                                                        }
+                                                    }
                                                 }
                                                 Grid {
                                                     column_definitions: [star(1.0), auto()],
@@ -821,18 +1096,16 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                         font_size: 12.5,
                                                         font_weight: FontWeight::SemiBold,
                                                         on_click: {
-                                                            let st = state.clone();
-                                                            move |_| {
-                                                                let id = api_id_input.get().trim().parse::<i32>().unwrap_or(0);
-                                                                let hash = api_hash_input.get().trim().to_string();
-                                                                st.telegram.save_api_credentials(id, hash, saved_dc);
-                                                                if id > 0 {
-                                                                    show_api_sheet.set(false);
-                                                                    api_prompt_hint.set(None);
-                                                                }
-                                                            }
+                                                            let go = submit_api_keys.clone();
+                                                            move |_| go()
                                                         },
-                                                        "Save API Keys"
+                                                        {
+                                                            if mode == 1 {
+                                                                "Save & Generate QR"
+                                                            } else {
+                                                                "Save API Keys"
+                                                            }
+                                                        }
                                                     }
                                                     Button {
                                                         Grid.column: 1,
@@ -859,7 +1132,10 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                     class: "fg-ghost",
                                     min_height: 32.0,
                                     padding: (12.0, 5.0),
-                                    on_click: move |_| show_api_sheet.update(|v| *v = !*v),
+                                    on_click: move |_| {
+                                        api_validation_err.set(None);
+                                        show_api_sheet.update(|v| *v = !*v);
+                                    },
                                     StackPanel {
                                         orientation: Orientation::Horizontal,
                                         spacing: 6.0,

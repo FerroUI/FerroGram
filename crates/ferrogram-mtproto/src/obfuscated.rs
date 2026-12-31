@@ -11,6 +11,7 @@ pub struct DcEndpoint {
     pub region: &'static str,
     pub tcp_addr: &'static str,
     pub ws_url: &'static str,
+    pub ws_fallback_url: &'static str,
     pub ws_test_url: &'static str,
 }
 
@@ -21,6 +22,7 @@ pub const TELEGRAM_DCS: &[DcEndpoint] = &[
         region: "Miami, US",
         tcp_addr: "149.154.175.53:443",
         ws_url: "wss://pluto.web.telegram.org/apiws",
+        ws_fallback_url: "wss://kws1.web.telegram.org/apiws",
         ws_test_url: "wss://pluto.web.telegram.org/apiws_test",
     },
     DcEndpoint {
@@ -29,6 +31,7 @@ pub const TELEGRAM_DCS: &[DcEndpoint] = &[
         region: "Amsterdam, NL",
         tcp_addr: "149.154.167.51:443",
         ws_url: "wss://venus.web.telegram.org/apiws",
+        ws_fallback_url: "wss://kws2.web.telegram.org/apiws",
         ws_test_url: "wss://venus.web.telegram.org/apiws_test",
     },
     DcEndpoint {
@@ -37,6 +40,7 @@ pub const TELEGRAM_DCS: &[DcEndpoint] = &[
         region: "Miami, US",
         tcp_addr: "149.154.175.100:443",
         ws_url: "wss://aurora.web.telegram.org/apiws",
+        ws_fallback_url: "wss://kws3.web.telegram.org/apiws",
         ws_test_url: "wss://aurora.web.telegram.org/apiws_test",
     },
     DcEndpoint {
@@ -45,6 +49,7 @@ pub const TELEGRAM_DCS: &[DcEndpoint] = &[
         region: "Amsterdam, NL",
         tcp_addr: "149.154.167.91:443",
         ws_url: "wss://vesta.web.telegram.org/apiws",
+        ws_fallback_url: "wss://kws4.web.telegram.org/apiws",
         ws_test_url: "wss://vesta.web.telegram.org/apiws_test",
     },
     DcEndpoint {
@@ -53,6 +58,7 @@ pub const TELEGRAM_DCS: &[DcEndpoint] = &[
         region: "Singapore, SG",
         tcp_addr: "91.108.56.130:443",
         ws_url: "wss://flora.web.telegram.org/apiws",
+        ws_fallback_url: "wss://kws5.web.telegram.org/apiws",
         ws_test_url: "wss://flora.web.telegram.org/apiws_test",
     },
 ];

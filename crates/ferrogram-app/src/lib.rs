@@ -148,6 +148,7 @@ impl ApplicationImpl for FerroGramApp {
                     timer_state.workspace.borrow_mut().tick_voice_call();
                     timer_state.bump();
                 }
+                timer_state.tick_toast_1s();
                 timer_state.telegram.tick_1s();
                 true
             },

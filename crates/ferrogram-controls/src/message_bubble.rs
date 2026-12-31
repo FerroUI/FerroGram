@@ -617,6 +617,25 @@ pub fn MessageBubble(
                                 font_size: 11.0,
                                 on_click: {
                                     let cb = on_action.clone();
+                                    let copy_payload = if !message.text.trim().is_empty() {
+                                        message.text.clone()
+                                    } else {
+                                        excerpt_for_reply.clone()
+                                    };
+                                    move |_| {
+                                        (cb.0)(chat_id, MessageAction::CopyText(copy_payload.clone()));
+                                        show_menu.set(false);
+                                    }
+                                },
+                                "Copy"
+                            }
+                            Button {
+                                class: "fg-pill",
+                                padding: (9.0, 3.0),
+                                margin: (0.0, 0.0, 4.0, 2.0),
+                                font_size: 11.0,
+                                on_click: {
+                                    let cb = on_action.clone();
                                     move |_| {
                                         (cb.0)(chat_id, MessageAction::TogglePin(msg_id));
                                         show_menu.set(false);

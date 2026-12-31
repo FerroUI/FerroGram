@@ -186,7 +186,14 @@ impl FerroGramDockFactory {
         tool.set_can_float(true);
         tool.set_can_drag(true);
         tool.set_can_drop(true);
-        tool.set_keep_pinned_dockable_visible(true);
+        tool.set_keep_pinned_dockable_visible(false);
+        // Set spacious initial overlay bounds so edge-pinned tools (Search, Shared Files,
+        // Telemetry, Voice Stage) never open at FerroDock's 50px minimum sliver.
+        match id {
+            PANE_VOICE_STAGE => tool.set_pinned_bounds(0.0, 0.0, 960.0, 156.0),
+            PANE_CHATS | PANE_CONTACTS => tool.set_pinned_bounds(0.0, 0.0, 320.0, 560.0),
+            _ => tool.set_pinned_bounds(0.0, 0.0, 380.0, 560.0),
+        }
         tool
     }
 
@@ -503,7 +510,7 @@ impl FerroGramDockController {
         }
     }
 
-    /// Finds an existing dockable by ID anywhere in the layout tree.
+    /// Finds an existing dockable by ID inside the active layout tree (non-pinned).
     pub fn find_by_id(&self, target_id: &str) -> Option<Rc<dyn IDockable>> {
         let root = self.factory.root_dock()?;
         let wanted = target_id.to_string();
@@ -515,10 +522,35 @@ impl FerroGramDockController {
         )
     }
 
+    /// Finds an existing edge-pinned dockable by ID across all four pinned strips of the root dock.
+    pub fn find_pinned_by_id(&self, target_id: &str) -> Option<Rc<dyn IDockable>> {
+        let root = self.factory.root_dock()?;
+        let lists = [
+            root.left_pinned_dockables(),
+            root.right_pinned_dockables(),
+            root.top_pinned_dockables(),
+            root.bottom_pinned_dockables(),
+        ];
+        for list in lists.into_iter().flatten() {
+            for item in list.iter() {
+                if let Some(dockable) = item {
+                    if dockable.id() == target_id {
+                        return Some(dockable);
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// Opens or focuses a document tab (`chat:*`, `code:*`, `pdf:*`, `md:*`).
     /// In split presets (`DeveloperIde`, `DocumentStudio`), rich workbenches (`code:*`, `pdf:*`, `md:*`)
     /// open automatically in the right split dock alongside the active chat!
     pub fn open_or_focus_document(&self, id: &str, title: &str) {
+        if let Some(root) = self.factory.root_dock() {
+            self.factory.hide_previewing_dockables(Some(root));
+        }
+
         if let Some(existing) = self.find_by_id(id) {
             self.factory.set_active_dockable(Some(existing.clone()));
             if let Some(root) = self.factory.root_dock() {
@@ -554,11 +586,19 @@ impl FerroGramDockController {
         }
     }
 
-    /// Focuses one of the docked tool panes (e.g. `PANE_SEARCH`, `PANE_SHARED_FILES`).
+    /// Focuses one of the docked or edge-pinned tool panes (e.g. `PANE_SEARCH`, `PANE_SHARED_FILES`,
+    /// `PANE_TELEMETRY`, `PANE_VOICE_STAGE`, `PANE_CHATS`, `PANE_CONTACTS`).
     pub fn focus_tool(&self, id: &str) {
-        if let Some(existing) = self.find_by_id(id) {
-            self.factory.set_active_dockable(Some(existing.clone()));
-            if let Some(root) = self.factory.root_dock() {
+        // First check edge-pinned tool strips so clicking Search / Voice / Telemetry / Shared Files
+        // in the navigation rail smoothly reveals its pinned FerroDock overlay!
+        if let Some(pinned) = self.find_pinned_by_id(id) {
+            self.factory.preview_pinned_dockable(Some(pinned));
+            return;
+        }
+        if let Some(root) = self.factory.root_dock() {
+            self.factory.hide_previewing_dockables(Some(root.clone()));
+            if let Some(existing) = self.find_by_id(id) {
+                self.factory.set_active_dockable(Some(existing.clone()));
                 self.factory
                     .set_focused_dockable(Some(root as Rc<dyn IDock>), Some(existing));
             }
@@ -595,5 +635,55 @@ mod tests {
                 assert!(factory.secondary_document_dock().is_some());
             }
         }
+    }
+
+    #[test]
+    fn dock_focus_tool_opens_edge_pinned_panes_and_hides_on_docked_focus() {
+        let factory = FerroGramDockFactory::new(WorkspacePreset::TelegramClassic);
+        let root = factory.create_layout().expect("layout created");
+        factory.init_layout(root.clone());
+
+        let pinned_ids = [
+            PANE_SHARED_FILES,
+            PANE_SEARCH,
+            PANE_TELEMETRY,
+            PANE_VOICE_STAGE,
+        ];
+        for id in pinned_ids {
+            let lists = [
+                root.left_pinned_dockables(),
+                root.right_pinned_dockables(),
+                root.top_pinned_dockables(),
+                root.bottom_pinned_dockables(),
+            ];
+            let found = lists
+                .into_iter()
+                .flatten()
+                .flat_map(|list| list.iter().collect::<Vec<_>>())
+                .flatten()
+                .find(|d| d.id() == id)
+                .unwrap_or_else(|| panic!("expected pinned pane {id}"));
+
+            let (_, _, pw, ph) = found.get_pinned_bounds();
+            assert!(
+                pw >= 300.0 && ph >= 140.0,
+                "expected spacious pinned_bounds for {id}, got {pw}x{ph}"
+            );
+
+            factory.preview_pinned_dockable(Some(found));
+            let active_pinned = root
+                .pinned_dock()
+                .and_then(|pd| pd.active_dockable())
+                .map(|d| d.id());
+            assert_eq!(active_pinned.as_deref(), Some(id));
+        }
+
+        factory.hide_previewing_dockables(Some(root.clone()));
+        let remaining = root
+            .pinned_dock()
+            .and_then(|pd| pd.visible_dockables())
+            .map(|l| l.count())
+            .unwrap_or(0);
+        assert_eq!(remaining, 0);
     }
 }

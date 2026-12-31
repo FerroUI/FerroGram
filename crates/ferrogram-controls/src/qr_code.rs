@@ -92,16 +92,16 @@ impl VisualImpl for QrCodeControl {
         if n == 0 {
             return;
         }
-        // Standard 3-module quiet zone around the QR symbol
-        let quiet = 3.0;
+        // ISO/IEC 18004 standard 4-module quiet zone around the QR symbol
+        let quiet = 4.0;
         let total_mods = (n as f64) + 2.0 * quiet;
         let cell = side / total_mods;
         let qr_x = origin_x + quiet * cell;
         let qr_y = origin_y + quiet * cell;
 
-        // Center clear circle radius (~11% of QR width, well within ECC-M 15% recovery budget)
+        // Center clear circle radius (~10.2% of QR width -> ~28 modules, <15% of ECC-Q's 25% recovery budget)
         let center_mod = (n as f64) * 0.5;
-        let logo_clear_r = (n as f64) * 0.135;
+        let logo_clear_r = (n as f64) * 0.102;
 
         for y in 0..n {
             for x in 0..n {
@@ -117,19 +117,19 @@ impl VisualImpl for QrCodeControl {
                 let py = qr_y + (y as f64) * cell;
                 // Slight overlap (0.25px) eliminates subpixel hairline cracks between adjacent dark modules
                 let radius = if is_finder_eye(x, y, n) {
-                    (cell * 0.18) as f32
+                    (cell * 0.12) as f32
                 } else {
-                    (cell * 0.28) as f32
+                    (cell * 0.20) as f32
                 };
                 context.fill_rectangle(&ink, Rect::new(px, py, cell + 0.25, cell + 0.25), radius);
             }
         }
 
-        // Centered Telegram emblem badge (white halo + Telegram blue circle + crisp geometric play/plane accent)
-        let badge_r = side * 0.11;
+        // Centered Telegram emblem badge (white halo + Telegram blue circle + crisp geometric bars)
+        let badge_r = side * 0.082;
         let cx = origin_x + side * 0.5;
         let cy = origin_y + side * 0.5;
-        let halo_r = badge_r + 4.0;
+        let halo_r = badge_r + 2.5;
         context.fill_rectangle(
             &white,
             Rect::new(cx - halo_r, cy - halo_r, halo_r * 2.0, halo_r * 2.0),

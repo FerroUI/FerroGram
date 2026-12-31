@@ -4,13 +4,14 @@ use crate::icons::{vector_icon, ICON_CLOSE};
 use crate::state::{AppState, ModalKind, ViewportMode};
 use ferrogram_core::ChatKind;
 use ferrogram_theme::{Radius, ThemePalette, ThemePreset};
+use ferroui_base::input::{Key, KeyEventArgs, PointerPressedEventArgs};
 use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
-use ferroui_base::media::FontWeight;
+use ferroui_base::media::{FontWeight, TextWrapping};
 use ferroui_controls::Dock;
 use ferroui_view::prelude::*;
 use std::rc::Rc;
 
-/// Renders the currently active modal dialog (if any) over a WinUI 3 smoke backdrop.
+/// Renders the currently active modal dialog (if any) over a dismissible WinUI 3 smoke backdrop.
 #[component(rerender)]
 pub fn ModalLayer(state: Rc<AppState>) -> Element {
     let modal = state.active_modal.get();
@@ -27,13 +28,23 @@ pub fn ModalLayer(state: Rc<AppState>) -> Element {
     };
 
     rsx! {
-        Border {
-            background: ThemePalette::color(0x90000000),
-            padding: if is_mobile { (14.0, 16.0) } else { (24.0, 24.0) },
-            Grid {
+        Grid {
+            // Clickable backdrop scrim to dismiss modal cleanly
+            Border {
+                background: ThemePalette::color(0x90000000),
+                on_pointer_pressed: {
+                    let st = state.clone();
+                    move |e: &PointerPressedEventArgs| {
+                        e.set_handled(true);
+                        st.active_modal.set(ModalKind::None);
+                    }
+                },
+            }
+            Border {
+                padding: if is_mobile { (14.0, 16.0) } else { (24.0, 24.0) },
+                horizontal_alignment: if is_mobile { HorizontalAlignment::Stretch } else { HorizontalAlignment::Center },
+                vertical_alignment: VerticalAlignment::Center,
                 Border {
-                    horizontal_alignment: if is_mobile { HorizontalAlignment::Stretch } else { HorizontalAlignment::Center },
-                    vertical_alignment: VerticalAlignment::Center,
                     max_width: 460.0,
                     min_width: if is_mobile { 280.0 } else { 420.0 },
                     background: ThemePalette::color(p.surface_elevated),
@@ -54,8 +65,30 @@ fn NewChatDialog(state: Rc<AppState>, theme: ThemePreset) -> Element {
     let title = use_signal(String::new);
     let desc = use_signal(String::new);
     let kind_idx = use_signal(|| 0u8); // 0=Group, 1=Forum, 2=Channel, 3=Secret
+    let validation_err = use_signal(|| Option::<String>::None);
 
     let kind_labels = ["Group", "Forum", "Channel", "Secret E2E"];
+
+    let submit_create: Rc<dyn Fn()> = {
+        let st = state.clone();
+        Rc::new(move || {
+            let trimmed = title.get().trim().to_string();
+            if trimmed.is_empty() {
+                validation_err.set(Some("Enter a conversation name to create a chat.".to_string()));
+                return;
+            }
+            validation_err.set(None);
+            let kind = match kind_idx.get() {
+                1 => ChatKind::Supergroup { is_forum: true },
+                2 => ChatKind::Channel,
+                3 => ChatKind::SecretChat {
+                    fingerprint: "e4a9:71bc:02ff:9981".to_string(),
+                },
+                _ => ChatKind::Group,
+            };
+            st.create_new_chat(trimmed, kind, desc.get());
+        })
+    };
 
     rsx! {
         StackPanel {
@@ -98,12 +131,37 @@ fn NewChatDialog(state: Rc<AppState>, theme: ThemePreset) -> Element {
                 }
             }
 
+            if let Some(err) = validation_err.get() {
+                Border {
+                    background: ThemePalette::color(0x22F43F5E),
+                    border_brush: ThemePalette::color(p.danger),
+                    border_thickness: 1.0,
+                    corner_radius: Radius::CONTROL,
+                    padding: (10.0, 7.0),
+                    TextBlock {
+                        text: err,
+                        foreground: ThemePalette::color(p.text_primary),
+                        font_size: 11.5,
+                        text_wrapping: TextWrapping::Wrap,
+                    }
+                }
+            }
+
             TextBox {
                 class: "fg-input",
                 placeholder_text: "Chat, group, or channel name",
                 text: title.two_way(),
                 min_height: 40.0,
                 padding: (12.0, 8.0),
+                on_key_down: {
+                    let go = submit_create.clone();
+                    move |e: &KeyEventArgs| {
+                        if e.key == Key::Return {
+                            e.set_handled(true);
+                            go();
+                        }
+                    }
+                },
             }
             TextBox {
                 class: "fg-input",
@@ -111,6 +169,15 @@ fn NewChatDialog(state: Rc<AppState>, theme: ThemePreset) -> Element {
                 text: desc.two_way(),
                 min_height: 40.0,
                 padding: (12.0, 8.0),
+                on_key_down: {
+                    let go = submit_create.clone();
+                    move |e: &KeyEventArgs| {
+                        if e.key == Key::Return {
+                            e.set_handled(true);
+                            go();
+                        }
+                    }
+                },
             }
 
             StackPanel {
@@ -133,18 +200,8 @@ fn NewChatDialog(state: Rc<AppState>, theme: ThemePreset) -> Element {
                     padding: (18.0, 7.0),
                     font_weight: FontWeight::SemiBold,
                     on_click: {
-                        let st = state.clone();
-                        move |_| {
-                            let kind = match kind_idx.get() {
-                                1 => ChatKind::Supergroup { is_forum: true },
-                                2 => ChatKind::Channel,
-                                3 => ChatKind::SecretChat {
-                                    fingerprint: "e4a9:71bc:02ff:9981".to_string(),
-                                },
-                                _ => ChatKind::Group,
-                            };
-                            st.create_new_chat(title.get(), kind, desc.get());
-                        }
+                        let go = submit_create.clone();
+                        move |_| go()
                     },
                     "Create Chat"
                 }

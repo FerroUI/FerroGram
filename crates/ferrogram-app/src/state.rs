@@ -4,12 +4,12 @@
 //! - Responsive Mobile / Tablet / Desktop navigation & viewport state
 //! - `FerroGramDockController` (for desktop multi-pane power mode) and WinUI 3 `FerroGramTheme`
 
-use crate::telegram_service::{storage_get, storage_set, TelegramService};
+use crate::telegram_service::{platform_copy_text, storage_get, storage_set, TelegramService};
 use ferrogram_controls::{ComposerSubmit, MessageAction, OpenArtifactRequest};
 use ferrogram_core::transport::HttpFetcher;
 use ferrogram_core::{
-    Attachment, BotApiClient, ChatId, ChatKind, ConnectionMode, FolderId, TelegramWorkspace,
-    TopicId, UserId,
+    Attachment, BotApiClient, Chat, ChatId, ChatKind, ConnectionMode, DeliveryStatus, FolderId,
+    Message, MessageId, SearchResult, TelegramWorkspace, TopicId, UserId,
 };
 use ferrogram_dock::{
     FerroGramDockController, WorkspacePreset, DOC_INITIAL_CODE, DOC_INITIAL_MARKDOWN,
@@ -20,11 +20,14 @@ use ferroui_base::ferro_thread_local;
 use ferroui_controls::Application;
 use ferroui_view::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
 const SETTINGS_STORAGE_KEY: &str = "ferrogram_settings_v1";
+const DEFAULT_CODE_DOC_ID: &str = "code-progpu-boot";
+const DEFAULT_PDF_DOC_ID: &str = "pdf-progpu-arch";
+const DEFAULT_MD_DOC_ID: &str = "md-progpu-dispatch";
 
 /// Stored code document opened in FerroText (dock tab or mobile detail view).
 #[derive(Clone, Debug)]
@@ -187,9 +190,10 @@ pub struct AppState {
     pub viewport_height: Signal<f64>,
     pub active_modal: Signal<ModalKind>,
     pub toast: Signal<Option<String>>,
-    pub code_docs: RefCell<HashMap<String, OpenCodeDoc>>,
-    pub pdf_docs: RefCell<HashMap<String, OpenPdfDoc>>,
-    pub md_docs: RefCell<HashMap<String, OpenMarkdownDoc>>,
+    toast_ttl: Cell<u8>,
+    pub code_docs: RefCell<BTreeMap<String, OpenCodeDoc>>,
+    pub pdf_docs: RefCell<BTreeMap<String, OpenPdfDoc>>,
+    pub md_docs: RefCell<BTreeMap<String, OpenMarkdownDoc>>,
     pub active_code_id: Signal<String>,
     pub active_pdf_id: Signal<String>,
     pub active_md_id: Signal<String>,
@@ -243,13 +247,13 @@ pub fn active_state() -> Option<Rc<AppState>> {
 fn index_workspace_attachments(
     ws: &TelegramWorkspace,
 ) -> (
-    HashMap<String, OpenCodeDoc>,
-    HashMap<String, OpenPdfDoc>,
-    HashMap<String, OpenMarkdownDoc>,
+    BTreeMap<String, OpenCodeDoc>,
+    BTreeMap<String, OpenPdfDoc>,
+    BTreeMap<String, OpenMarkdownDoc>,
 ) {
-    let mut code_docs = HashMap::new();
-    let mut pdf_docs = HashMap::new();
-    let mut md_docs = HashMap::new();
+    let mut code_docs = BTreeMap::new();
+    let mut pdf_docs = BTreeMap::new();
+    let mut md_docs = BTreeMap::new();
 
     for chat in &ws.chats {
         for msg in &chat.messages {
@@ -379,12 +383,13 @@ impl AppState {
             viewport_height: signal(init_h),
             active_modal: signal(ModalKind::None),
             toast: signal(None),
+            toast_ttl: Cell::new(0),
             code_docs: RefCell::new(code_docs),
             pdf_docs: RefCell::new(pdf_docs),
             md_docs: RefCell::new(md_docs),
-            active_code_id: signal("code-progpu".to_string()),
-            active_pdf_id: signal("pdf-architecture".to_string()),
-            active_md_id: signal("md-release-notes".to_string()),
+            active_code_id: signal(DEFAULT_CODE_DOC_ID.to_string()),
+            active_pdf_id: signal(DEFAULT_PDF_DOC_ID.to_string()),
+            active_md_id: signal(DEFAULT_MD_DOC_ID.to_string()),
             dock: RefCell::new(None),
             renderer_label: RefCell::new(renderer_tag),
         });
@@ -440,6 +445,155 @@ impl AppState {
 
     pub fn notify(&self, message: impl Into<String>) {
         self.toast.set(Some(message.into()));
+        self.toast_ttl.set(7);
+    }
+
+    pub fn clear_toast(&self) {
+        self.toast.set(None);
+        self.toast_ttl.set(0);
+    }
+
+    /// Called once per second by the app timer to auto-dismiss transient toasts.
+    pub fn tick_toast_1s(&self) {
+        let ttl = self.toast_ttl.get();
+        if ttl > 1 {
+            self.toast_ttl.set(ttl - 1);
+        } else if ttl == 1 {
+            self.toast_ttl.set(0);
+            self.toast.set(None);
+        }
+    }
+
+    /// Re-indexes any newly added attachments in `chat_id` (e.g. from `@FerroBot` slash commands).
+    fn index_chat_attachments(&self, chat_id: ChatId) {
+        let ws = self.workspace.borrow();
+        let Some(chat) = ws.chat(chat_id) else {
+            return;
+        };
+        for msg in &chat.messages {
+            if let Some(att) = &msg.attachment {
+                match att {
+                    Attachment::CodeSnippet {
+                        id,
+                        filename,
+                        language,
+                        code,
+                        ..
+                    } => {
+                        let mut map = self.code_docs.borrow_mut();
+                        if !map.contains_key(id) {
+                            map.insert(
+                                id.clone(),
+                                OpenCodeDoc {
+                                    id: id.clone(),
+                                    filename: filename.clone(),
+                                    language: language.clone(),
+                                    code: code.clone(),
+                                },
+                            );
+                        }
+                    }
+                    Attachment::PdfDocument {
+                        id,
+                        title,
+                        filename,
+                        bytes,
+                        ..
+                    } => {
+                        let mut map = self.pdf_docs.borrow_mut();
+                        if !map.contains_key(id) {
+                            map.insert(
+                                id.clone(),
+                                OpenPdfDoc {
+                                    id: id.clone(),
+                                    title: title.clone(),
+                                    filename: filename.clone(),
+                                    bytes: Rc::new(bytes.clone()),
+                                },
+                            );
+                        }
+                    }
+                    Attachment::MarkdownArticle {
+                        id,
+                        title,
+                        markdown,
+                        ..
+                    } => {
+                        let mut map = self.md_docs.borrow_mut();
+                        if !map.contains_key(id) {
+                            map.insert(
+                                id.clone(),
+                                OpenMarkdownDoc {
+                                    id: id.clone(),
+                                    title: title.clone(),
+                                    markdown: markdown.clone(),
+                                },
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Selects a specific open Code/PDF/Markdown document (used by Mobile/Tablet studio switchers).
+    pub fn select_code_doc(&self, id: String) {
+        self.active_code_id.set(id);
+        self.bump();
+    }
+
+    pub fn select_pdf_doc(&self, id: String) {
+        self.active_pdf_id.set(id);
+        self.bump();
+    }
+
+    pub fn select_md_doc(&self, id: String) {
+        self.active_md_id.set(id);
+        self.bump();
+    }
+
+    /// Copies real extracted PDF page text to the clipboard and notifies the user.
+    pub fn handle_pdf_extract(&self, text: String, page_num: usize) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            self.notify(format!("No selectable text on page {page_num}"));
+        } else {
+            platform_copy_text(trimmed);
+            self.notify(format!(
+                "Copied page {page_num} text ({} chars)",
+                trimmed.chars().count()
+            ));
+        }
+    }
+
+    /// Persists per-chat unsent composer draft text cleanly without disrupting live typing.
+    pub fn set_chat_draft(&self, chat_id: ChatId, draft: String) {
+        let changed_emptiness = {
+            let mut ws = self.workspace.borrow_mut();
+            let was_empty = ws.chat(chat_id).map(|c| c.draft.is_empty()).unwrap_or(true);
+            let now_empty = draft.is_empty();
+            ws.set_draft(chat_id, draft);
+            was_empty != now_empty
+        };
+        if changed_emptiness {
+            self.bump();
+        }
+    }
+
+    /// Returns merged local workspace search results + cached live Telegram cloud search hits.
+    pub fn search_merged(&self, query: &str) -> Vec<SearchResult> {
+        let mut results = self.workspace.borrow().search_all(query);
+        if !self.demo_mode.get() && self.telegram.is_authorized() && query.trim().len() >= 2 {
+            let mut seen: HashSet<(ChatId, MessageId)> =
+                results.iter().map(|r| (r.chat_id, r.message_id)).collect();
+            for hit in self.telegram.live_search_results() {
+                if seen.insert((hit.chat_id, hit.message_id)) {
+                    results.push(hit);
+                }
+            }
+        }
+        results
     }
 
     /// Toggles Demo Mode strictly via the Settings switch (or test helper).
@@ -460,14 +614,15 @@ impl AppState {
             *self.code_docs.borrow_mut() = code_docs;
             *self.pdf_docs.borrow_mut() = pdf_docs;
             *self.md_docs.borrow_mut() = md_docs;
-            self.active_code_id.set("code-progpu".to_string());
-            self.active_pdf_id.set("pdf-architecture".to_string());
-            self.active_md_id.set("md-release-notes".to_string());
+            self.active_code_id.set(DEFAULT_CODE_DOC_ID.to_string());
+            self.active_pdf_id.set(DEFAULT_PDF_DOC_ID.to_string());
+            self.active_md_id.set(DEFAULT_MD_DOC_ID.to_string());
             if let Some(dock) = self.dock.borrow().as_ref() {
                 dock.apply_preset(self.layout_preset.get());
             }
             self.notify("Demo Mode ON — showcasing offline workspace");
         } else {
+            self.active_nav.set(NavDestination::Chats);
             let ws = TelegramWorkspace::new_live_empty();
             *self.workspace.borrow_mut() = ws;
             self.code_docs.borrow_mut().clear();
@@ -785,14 +940,23 @@ impl AppState {
         self.bump();
     }
 
-    /// Handles all message-level actions (react, pin, forward, delete, poll vote, bot callback).
+    /// Handles all message-level actions (copy, react, pin, forward, delete, poll vote, bot callback).
     pub fn handle_message_action(&self, chat_id: ChatId, action: MessageAction) {
         let live_tg = !self.demo_mode.get() && self.telegram.is_authorized();
         let mut ws = self.workspace.borrow_mut();
         match action {
+            MessageAction::CopyText(text) => {
+                drop(ws);
+                platform_copy_text(&text);
+                self.notify("Copied message to clipboard");
+                return;
+            }
             MessageAction::TogglePin(mid) => {
                 let pinned = ws.toggle_pin_message(chat_id, mid);
                 drop(ws);
+                if live_tg {
+                    self.telegram.toggle_pin_message(chat_id, mid, !pinned);
+                }
                 self.notify(if pinned {
                     "Pinned message"
                 } else {
@@ -808,6 +972,9 @@ impl AppState {
                     .unwrap_or(ChatId(1005));
                 let _ = ws.forward_message(chat_id, mid, saved_id);
                 drop(ws);
+                if live_tg {
+                    self.telegram.forward_to_saved(chat_id, mid);
+                }
                 self.notify("Forwarded to Saved Messages");
             }
             MessageAction::Delete(mid) => {
@@ -834,6 +1001,8 @@ impl AppState {
             }
             MessageAction::BotCallback(data) => {
                 ws.handle_bot_command(chat_id, &data);
+                drop(ws);
+                self.index_chat_attachments(chat_id);
             }
             MessageAction::Reply(_) | MessageAction::StartEdit(_, _) => {}
         }
@@ -896,6 +1065,8 @@ impl AppState {
                     attachment,
                     scheduled,
                 );
+                // Index any attachment auto-generated by @FerroBot slash commands (/code, /pdf)
+                self.index_chat_attachments(chat_id);
                 self.bump();
 
                 if live_tg && !mirror_text.trim().is_empty() {
@@ -1050,22 +1221,44 @@ impl AppState {
 
     /// Handles chat header quick toggles (back / pin / mute / archive / call / info).
     pub fn handle_chat_toggle(&self, chat_id: ChatId, action: &'static str) {
+        let live_tg = !self.demo_mode.get() && self.telegram.is_authorized();
         match action {
             "back" => {
                 self.navigate_back();
                 return;
             }
             "pin" => {
-                self.workspace.borrow_mut().toggle_pin_chat(chat_id);
-                self.notify("Toggled chat pin");
+                let is_pinned = {
+                    let mut ws = self.workspace.borrow_mut();
+                    ws.toggle_pin_chat(chat_id);
+                    ws.chat(chat_id).map(|c| c.is_pinned).unwrap_or(false)
+                };
+                if live_tg {
+                    self.telegram.toggle_pin_chat(chat_id, is_pinned);
+                }
+                self.notify(if is_pinned { "Pinned chat" } else { "Unpinned chat" });
             }
             "mute" => {
-                self.workspace.borrow_mut().toggle_mute_chat(chat_id);
-                self.notify("Toggled notifications");
+                let is_muted = {
+                    let mut ws = self.workspace.borrow_mut();
+                    ws.toggle_mute_chat(chat_id);
+                    ws.chat(chat_id).map(|c| c.is_muted).unwrap_or(false)
+                };
+                if live_tg {
+                    self.telegram.toggle_mute_chat(chat_id, is_muted);
+                }
+                self.notify(if is_muted { "Muted notifications" } else { "Unmuted notifications" });
             }
             "archive" => {
-                self.workspace.borrow_mut().toggle_archive_chat(chat_id);
-                self.notify("Toggled archive state");
+                let is_archived = {
+                    let mut ws = self.workspace.borrow_mut();
+                    ws.toggle_archive_chat(chat_id);
+                    ws.chat(chat_id).map(|c| c.is_archived).unwrap_or(false)
+                };
+                if live_tg {
+                    self.telegram.toggle_archive_chat(chat_id, is_archived);
+                }
+                self.notify(if is_archived { "Archived chat" } else { "Unarchived chat" });
             }
             "info" => match self.viewport_mode() {
                 ViewportMode::Mobile => {
@@ -1106,17 +1299,96 @@ impl AppState {
         self.bump();
     }
 
-    /// Handles Voice Stage panel controls.
+    /// Handles Voice Stage panel controls and keeps the local speaker card synchronized in real time.
     pub fn handle_voice_control(&self, action: &'static str) {
-        let mut ws = self.workspace.borrow_mut();
-        match action {
-            "mute" => ws.voice_call.self_muted = !ws.voice_call.self_muted,
-            "deafen" => ws.voice_call.self_deafened = !ws.voice_call.self_deafened,
-            "screen" => ws.voice_call.screen_sharing = !ws.voice_call.screen_sharing,
-            "toggle_join" => ws.voice_call.active = !ws.voice_call.active,
-            _ => {}
+        let mut toast_msg: Option<&'static str> = None;
+        {
+            let mut ws = self.workspace.borrow_mut();
+            let my_id = ws.current_user.id;
+            match action {
+                "mute" => {
+                    ws.voice_call.self_muted = !ws.voice_call.self_muted;
+                    let muted = ws.voice_call.self_muted;
+                    let active = ws.voice_call.active;
+                    let deaf = ws.voice_call.self_deafened;
+                    if let Some(me) = ws
+                        .voice_call
+                        .participants
+                        .iter_mut()
+                        .find(|pt| pt.user_id == my_id || pt.name.contains("(You)"))
+                    {
+                        me.is_muted = muted;
+                        me.is_speaking = active && !muted && !deaf;
+                    }
+                    toast_msg = Some(if muted { "Microphone muted" } else { "Microphone live" });
+                }
+                "deafen" => {
+                    ws.voice_call.self_deafened = !ws.voice_call.self_deafened;
+                    let deaf = ws.voice_call.self_deafened;
+                    if deaf {
+                        ws.voice_call.self_muted = true;
+                    }
+                    let muted = ws.voice_call.self_muted;
+                    let active = ws.voice_call.active;
+                    if let Some(me) = ws
+                        .voice_call
+                        .participants
+                        .iter_mut()
+                        .find(|pt| pt.user_id == my_id || pt.name.contains("(You)"))
+                    {
+                        me.is_muted = muted;
+                        me.is_speaking = active && !muted && !deaf;
+                    }
+                    toast_msg = Some(if deaf { "Audio deafened" } else { "Audio active" });
+                }
+                "hand" => {
+                    if let Some(me) = ws
+                        .voice_call
+                        .participants
+                        .iter_mut()
+                        .find(|pt| pt.user_id == my_id || pt.name.contains("(You)"))
+                    {
+                        me.hand_raised = !me.hand_raised;
+                        toast_msg = Some(if me.hand_raised {
+                            "Raised hand on Voice Stage"
+                        } else {
+                            "Lowered hand"
+                        });
+                    }
+                }
+                "screen" => {
+                    ws.voice_call.screen_sharing = !ws.voice_call.screen_sharing;
+                    toast_msg = Some(if ws.voice_call.screen_sharing {
+                        "Screen sharing started"
+                    } else {
+                        "Screen sharing stopped"
+                    });
+                }
+                "toggle_join" => {
+                    ws.voice_call.active = !ws.voice_call.active;
+                    let active = ws.voice_call.active;
+                    let muted = ws.voice_call.self_muted;
+                    let deaf = ws.voice_call.self_deafened;
+                    if let Some(me) = ws
+                        .voice_call
+                        .participants
+                        .iter_mut()
+                        .find(|pt| pt.user_id == my_id || pt.name.contains("(You)"))
+                    {
+                        me.is_speaking = active && !muted && !deaf;
+                    }
+                    toast_msg = Some(if active {
+                        "Joined Voice Stage"
+                    } else {
+                        "Left Voice Stage"
+                    });
+                }
+                _ => {}
+            }
         }
-        drop(ws);
+        if let Some(msg) = toast_msg {
+            self.notify(msg);
+        }
         self.bump();
     }
 
@@ -1128,8 +1400,8 @@ impl AppState {
         default_chat_id: String,
     ) {
         let trimmed_token = token.trim().to_string();
-        if trimmed_token.is_empty() {
-            self.notify("Enter a Telegram Bot token from @BotFather first.");
+        if trimmed_token.is_empty() || !trimmed_token.contains(':') {
+            self.notify("Enter a valid @BotFather token (e.g. 123456789:AAH...).");
             return;
         }
         let client = BotApiClient::new(api_base.clone(), trimmed_token.clone());
@@ -1153,16 +1425,77 @@ impl AppState {
                                         let uname = bot_user
                                             .username
                                             .unwrap_or_else(|| bot_user.first_name.clone());
+                                        let clean_chat = default_chat_id.trim().to_string();
+                                        if this.demo_mode.get() {
+                                            this.demo_mode.set(false);
+                                        }
                                         {
                                             let mut ws = this.workspace.borrow_mut();
                                             ws.connection_mode = ConnectionMode::TelegramBotApi {
                                                 bot_token: trimmed_token,
                                                 bot_username: uname.clone(),
                                                 api_base,
-                                                default_chat_id,
+                                                default_chat_id: clean_chat.clone(),
                                                 connected: true,
                                                 last_update_id: 0,
                                             };
+                                            if ws.chats.is_empty() {
+                                                let cid = ChatId(9001);
+                                                let console_desc = if clean_chat.is_empty() {
+                                                    "Connected via Telegram Bot API HTTPS. Send a message to your bot on Telegram to receive live updates.".to_string()
+                                                } else {
+                                                    format!("Connected via Telegram Bot API HTTPS · Target chat_id {clean_chat}")
+                                                };
+                                                let console_chat = Chat {
+                                                    id: cid,
+                                                    kind: ChatKind::Bot,
+                                                    title: format!("@{uname} · Bot API"),
+                                                    username: format!("@{uname}"),
+                                                    description: console_desc,
+                                                    avatar_color: 0xFF2AABEE,
+                                                    initials: "BT".to_string(),
+                                                    member_count: 1,
+                                                    online_count: 1,
+                                                    is_verified: true,
+                                                    is_pinned: true,
+                                                    is_muted: false,
+                                                    is_archived: false,
+                                                    unread_count: 0,
+                                                    unread_mentions: 0,
+                                                    draft: String::new(),
+                                                    folder_ids: vec![FolderId(0)],
+                                                    topics: vec![],
+                                                    active_topic_id: None,
+                                                    members: vec![],
+                                                    pinned_message_id: None,
+                                                    messages: vec![Message {
+                                                        id: MessageId(1),
+                                                        chat_id: cid,
+                                                        topic_id: None,
+                                                        sender_id: UserId(9001),
+                                                        sender_name: format!("@{uname}"),
+                                                        sender_color: 0xFF2AABEE,
+                                                        is_outgoing: false,
+                                                        timestamp: "Now".to_string(),
+                                                        text: if clean_chat.is_empty() {
+                                                            format!("Connected live as **@{uname}** via Telegram Bot API. Send a message to your bot from Telegram or specify a target `chat_id` to reply directly.")
+                                                        } else {
+                                                            format!("Connected live as **@{uname}** targeting chat `{clean_chat}`. Messages sent here deliver directly via `api.telegram.org`.")
+                                                        },
+                                                        reply_to: None,
+                                                        forwarded_from: None,
+                                                        attachment: None,
+                                                        reactions: vec![],
+                                                        inline_keyboard: vec![],
+                                                        status: DeliveryStatus::Read,
+                                                        edited: false,
+                                                        pinned: false,
+                                                        views: None,
+                                                    }],
+                                                };
+                                                ws.chats.push(console_chat);
+                                                ws.active_chat_id = cid;
+                                            }
                                             ws.push_event(
                                                 "BotAPI",
                                                 "Auth",
@@ -1172,6 +1505,7 @@ impl AppState {
                                             );
                                         }
                                         this.notify(format!("Connected live to @{uname}!"));
+                                        this.poll_bot_api_updates();
                                     }
                                     Err(err) => {
                                         this.notify(format!("Bot API error: {err}"));
@@ -1240,6 +1574,34 @@ impl AppState {
         });
     }
 
+    /// Sends a plain text message to the currently active chat through the full composer pipeline.
+    pub fn send_quick_text(self: &Rc<Self>, text: String) {
+        let active_chat = self.workspace.borrow().active_chat_id;
+        self.handle_composer_submit(
+            active_chat,
+            ComposerSubmit::Send {
+                text,
+                reply_to: None,
+                attachment: None,
+                scheduled: None,
+            },
+        );
+    }
+
+    /// Extracts plain text from page 1 of the active PDF document and dispatches clipboard + toast feedback.
+    pub fn extract_active_pdf_page_1(&self) {
+        let key = self.active_pdf_id.get();
+        let extracted = {
+            let docs = self.pdf_docs.borrow();
+            docs.get(&key)
+                .or_else(|| docs.values().next())
+                .and_then(|d| ferrogram_pdf::ParsedPdfDocument::parse(&d.bytes).ok())
+                .and_then(|parsed| parsed.pages.first().map(|p| p.plain_text()))
+                .unwrap_or_default()
+        };
+        self.handle_pdf_extract(extracted, 1);
+    }
+
     /// Creates a brand new local/demo conversation and opens it.
     pub fn create_new_chat(&self, title: String, kind: ChatKind, description: String) {
         let clean = title.trim().to_string();
@@ -1265,6 +1627,13 @@ impl AppState {
             .map(|d| d.document_tab_count())
             .unwrap_or(0);
         let auth_badge = self.telegram.auth_state.borrow().status_badge();
+        let active_chat = ws.chat(ws.active_chat_id);
+        let my_id = ws.current_user.id;
+        let my_voice = ws
+            .voice_call
+            .participants
+            .iter()
+            .find(|pt| pt.user_id == my_id || pt.name.contains("(You)"));
         serde_json::json!({
             "app": "FerroGram",
             "renderer": self.renderer_label.borrow().clone(),
@@ -1278,19 +1647,118 @@ impl AppState {
             "viewportMode": self.viewport_mode().label(),
             "activeNav": self.active_nav.get().tag(),
             "mobileDetail": format!("{:?}", self.mobile_detail.get()),
+            "activeModal": format!("{:?}", self.active_modal.get()),
             "theme": self.theme_preset.get().label(),
             "compactDensity": self.compact_density.get(),
             "layoutPreset": self.layout_preset.get().label(),
             "chatCount": ws.chats.len(),
             "activeChatId": ws.active_chat_id.0,
-            "activeChatTitle": ws.chat(ws.active_chat_id).map(|c| c.title.clone()).unwrap_or_default(),
+            "activeChatTitle": active_chat.map(|c| c.title.clone()).unwrap_or_default(),
+            "activeChatDraft": active_chat.map(|c| c.draft.clone()).unwrap_or_default(),
+            "activeChatPreview": active_chat.map(|c| c.last_preview()).unwrap_or_default(),
             "totalUnread": ws.total_unread(),
             "openDocumentTabs": tab_count,
             "codeDocs": self.code_docs.borrow().len(),
             "pdfDocs": self.pdf_docs.borrow().len(),
             "markdownDocs": self.md_docs.borrow().len(),
+            "activeCodeId": self.active_code_id.get(),
+            "activePdfId": self.active_pdf_id.get(),
+            "activeMdId": self.active_md_id.get(),
+            "toast": self.toast.get(),
+            "voiceActive": ws.voice_call.active,
+            "voiceMuted": ws.voice_call.self_muted,
+            "voiceHandRaised": my_voice.map(|p| p.hand_raised).unwrap_or(false),
+            "voiceSpeaking": my_voice.map(|p| p.is_speaking).unwrap_or(false),
             "connectionMode": ws.connection_mode.short_label(),
         })
         .to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::telegram_service::validate_api_credentials;
+
+    #[test]
+    fn validate_api_credentials_rejects_bad_inputs_and_accepts_valid_32_hex() {
+        assert!(validate_api_credentials("", "a".repeat(32).as_str()).is_err());
+        assert!(validate_api_credentials("0", "a".repeat(32).as_str()).is_err());
+        assert!(validate_api_credentials("12345", "short").is_err());
+        assert!(validate_api_credentials("12345", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz").is_err());
+        let ok = validate_api_credentials(" 2040 ", "0123456789abcdef0123456789ABCDEF")
+            .expect("valid credentials");
+        assert_eq!(ok.0, 2040);
+        assert_eq!(ok.1, "0123456789abcdef0123456789abcdef");
+    }
+
+    #[test]
+    fn demo_mode_deterministic_docs_drafts_voice_sync_and_toast_expiry() {
+        let state = AppState::new();
+        assert!(!state.demo_mode.get());
+        assert!(!state.is_workspace_unlocked());
+
+        state.set_demo_mode(true);
+        assert!(state.demo_mode.get());
+        assert!(state.is_workspace_unlocked());
+        assert_eq!(state.active_code_id.get(), DEFAULT_CODE_DOC_ID);
+        assert_eq!(state.active_pdf_id.get(), DEFAULT_PDF_DOC_ID);
+        assert_eq!(state.active_md_id.get(), DEFAULT_MD_DOC_ID);
+        assert!(state.code_docs.borrow().contains_key(DEFAULT_CODE_DOC_ID));
+        assert!(state.pdf_docs.borrow().contains_key(DEFAULT_PDF_DOC_ID));
+        assert!(state.md_docs.borrow().contains_key(DEFAULT_MD_DOC_ID));
+
+        // Draft persistence updates Chat::last_preview() cleanly
+        let cid = state.workspace.borrow().active_chat_id;
+        state.set_chat_draft(cid, "Ship ProGPU v0.8".to_string());
+        let preview = state
+            .workspace
+            .borrow()
+            .chat(cid)
+            .expect("active chat")
+            .last_preview();
+        assert_eq!(preview, "Draft: Ship ProGPU v0.8");
+
+        // Voice Stage controls keep local speaker card synchronized
+        state.handle_voice_control("hand");
+        {
+            let ws = state.workspace.borrow();
+            let me = ws
+                .voice_call
+                .participants
+                .iter()
+                .find(|pt| pt.user_id == ws.current_user.id || pt.name.contains("(You)"))
+                .expect("local participant");
+            assert!(me.hand_raised);
+        }
+        state.handle_voice_control("mute");
+        {
+            let ws = state.workspace.borrow();
+            let me = ws
+                .voice_call
+                .participants
+                .iter()
+                .find(|pt| pt.user_id == ws.current_user.id || pt.name.contains("(You)"))
+                .expect("local participant");
+            assert_eq!(me.is_muted, ws.voice_call.self_muted);
+            assert_eq!(
+                me.is_speaking,
+                ws.voice_call.active && !ws.voice_call.self_muted && !ws.voice_call.self_deafened
+            );
+        }
+
+        // Toast auto-dismisses after 7 seconds of ticks
+        state.notify("Temporary status");
+        assert_eq!(state.toast.get().as_deref(), Some("Temporary status"));
+        for _ in 0..7 {
+            state.tick_toast_1s();
+        }
+        assert_eq!(state.toast.get(), None);
+
+        // Turning Demo Mode OFF resets active_nav back to Chats
+        state.navigate(NavDestination::Settings);
+        state.set_demo_mode(false);
+        assert_eq!(state.active_nav.get(), NavDestination::Chats);
+        assert!(!state.is_workspace_unlocked());
     }
 }

@@ -15,17 +15,20 @@ use crate::state::AppState;
 use ferrogram_controls::OpenArtifactRequest;
 use ferrogram_core::{
     Attachment, Chat, ChatFolder, ChatId, ChatKind, ConnectionMode, DeliveryStatus, FolderId,
-    Message, MessageId, PeerPresence, PollOption, Reaction, ReplyPreview, User, UserId,
+    Message, MessageId, PeerPresence, PollOption, Reaction, ReplyPreview, SearchResult, User,
+    UserId,
 };
 use ferrogram_mtproto::tl::{
-    encode_account_get_password, encode_auth_check_password, encode_auth_export_login_token,
-    encode_auth_import_bot_authorization, encode_auth_import_login_token, encode_auth_log_out,
-    encode_auth_send_code, encode_auth_sign_in, encode_auth_sign_up, encode_contacts_get_contacts,
-    encode_messages_delete_messages, encode_messages_edit_message,
+    encode_account_get_password, encode_account_update_notify_settings, encode_auth_check_password,
+    encode_auth_export_login_token, encode_auth_import_bot_authorization,
+    encode_auth_import_login_token, encode_auth_log_out, encode_auth_send_code,
+    encode_auth_sign_in, encode_auth_sign_up, encode_contacts_get_contacts,
+    encode_folders_edit_peer_folders, encode_messages_delete_messages,
+    encode_messages_edit_message, encode_messages_forward_messages,
     encode_messages_get_dialog_filters, encode_messages_get_dialogs, encode_messages_get_history,
     encode_messages_read_history, encode_messages_search_global, encode_messages_send_message,
-    encode_messages_send_reaction, encode_messages_send_vote, encode_upload_get_document_file,
-    encode_users_get_self,
+    encode_messages_send_reaction, encode_messages_send_vote, encode_messages_toggle_dialog_pin,
+    encode_messages_update_pinned_message, encode_upload_get_document_file, encode_users_get_self,
 };
 use ferrogram_mtproto::{
     base64url_encode, compute_srp_2fa, dc_endpoint, encode_qr, random_array, random_i64,
@@ -280,7 +283,9 @@ enum PendingOp {
     SignUp,
     GetPassword,
     CheckPassword,
-    ImportBotAuth,
+    ImportBotAuth {
+        token: String,
+    },
     LogOut,
     GetSelf,
     GetDialogs,
@@ -298,6 +303,11 @@ enum PendingOp {
     SendReaction,
     SendVote,
     ReadHistory,
+    ToggleDialogPin,
+    UpdatePinnedMessage,
+    ForwardMessages,
+    UpdateNotifySettings,
+    EditPeerFolders,
     SearchGlobal {
         query: String,
     },
@@ -322,6 +332,7 @@ pub struct TelegramService {
     client: RefCell<Option<MtProtoClient>>,
     active_conn_id: Cell<u64>,
     socket_open: Cell<bool>,
+    qr_refresh_in_flight: Cell<bool>,
     pending_ops: RefCell<HashMap<u64, PendingOp>>,
     deferred_after_ready: RefCell<Option<DeferredAction>>,
     peers: RefCell<HashMap<ChatId, InputPeer>>,
@@ -329,7 +340,25 @@ pub struct TelegramService {
     poll_options: RefCell<HashMap<(ChatId, MessageId), Vec<Vec<u8>>>>,
     users_cache: RefCell<HashMap<i64, User>>,
     chats_cache: RefCell<HashMap<i64, (String, String, ChatKind, bool)>>,
+    last_search_query: RefCell<String>,
+    live_search_results: RefCell<Vec<SearchResult>>,
     tick_counter: Cell<u64>,
+}
+
+/// Validates user-supplied Telegram `api_id` & `api_hash` from `my.telegram.org/apps`.
+pub fn validate_api_credentials(api_id_raw: &str, api_hash_raw: &str) -> Result<(i32, String), String> {
+    let id = api_id_raw
+        .trim()
+        .parse::<i32>()
+        .map_err(|_| "api_id must be a positive number from my.telegram.org/apps.".to_string())?;
+    if id <= 0 {
+        return Err("api_id must be a positive number from my.telegram.org/apps.".to_string());
+    }
+    let hash = api_hash_raw.trim().to_ascii_lowercase();
+    if hash.len() != 32 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("api_hash must be the exact 32-character hex string from my.telegram.org/apps.".to_string());
+    }
+    Ok((id, hash))
 }
 
 impl TelegramService {
@@ -381,6 +410,7 @@ impl TelegramService {
             client: RefCell::new(None),
             active_conn_id: Cell::new(0),
             socket_open: Cell::new(false),
+            qr_refresh_in_flight: Cell::new(false),
             pending_ops: RefCell::new(HashMap::new()),
             deferred_after_ready: RefCell::new(None),
             peers: RefCell::new(HashMap::new()),
@@ -388,6 +418,8 @@ impl TelegramService {
             poll_options: RefCell::new(HashMap::new()),
             users_cache: RefCell::new(HashMap::new()),
             chats_cache: RefCell::new(HashMap::new()),
+            last_search_query: RefCell::new(String::new()),
+            live_search_results: RefCell::new(Vec::new()),
             tick_counter: Cell::new(0),
         })
     }
@@ -450,13 +482,26 @@ impl TelegramService {
             && self.socket_open.get()
     }
 
-    /// Saves updated `api_id`, `api_hash`, and preferred DC, then reconnects cleanly.
+    /// Saves updated `api_id`, `api_hash`, and preferred DC, then reconnects or refreshes cleanly.
     pub fn save_api_credentials(
         self: &Rc<Self>,
         api_id: i32,
         api_hash: String,
         preferred_dc: i32,
     ) {
+        self.save_api_credentials_with_action(api_id, api_hash, preferred_dc, false);
+    }
+
+    /// Saves updated `api_id`, `api_hash`, and preferred DC; optionally triggers live QR login
+    /// immediately once the encrypted MTProto 2.0 channel is ready.
+    pub fn save_api_credentials_with_action(
+        self: &Rc<Self>,
+        api_id: i32,
+        api_hash: String,
+        preferred_dc: i32,
+        start_qr_after: bool,
+    ) {
+        let prev_dc = self.session.borrow().active_dc;
         {
             let mut s = self.session.borrow_mut();
             s.api_id = api_id;
@@ -471,7 +516,35 @@ impl TelegramService {
         if let Some(app) = self.app() {
             app.notify(format!("Saved Telegram API settings (DC{dc})"));
         }
-        self.connect_dc(dc, None);
+
+        let same_dc_client = self
+            .client
+            .borrow()
+            .as_ref()
+            .map(|c| c.dc_id == dc)
+            .unwrap_or(false);
+
+        if same_dc_client && dc == prev_dc && self.is_transport_ready() {
+            if let Some(c) = self.client.borrow_mut().as_mut() {
+                c.set_api_id(api_id);
+            }
+            if start_qr_after && !self.is_authorized() && self.has_api_credentials() {
+                self.start_qr_login();
+            } else {
+                self.notify_ui();
+            }
+            return;
+        }
+
+        let deferred = if self.is_authorized() {
+            Some(DeferredAction::LoadInitialWorkspace)
+        } else if start_qr_after && self.has_api_credentials() {
+            *self.busy_label.borrow_mut() = Some("Generating live Telegram QR code...".to_string());
+            Some(DeferredAction::ExportQrToken)
+        } else {
+            None
+        };
+        self.connect_dc(dc, deferred);
     }
 
     /// Starts the initial MTProto 2.0 connection on app startup when the user already has an
@@ -496,6 +569,18 @@ impl TelegramService {
         self.connect_dc(dc, deferred);
     }
 
+    fn is_connecting_to_dc(&self, dc_id: i32) -> bool {
+        self.active_conn_id.get() != 0
+            && !self.is_transport_ready()
+            && self
+                .client
+                .borrow()
+                .as_ref()
+                .map(|c| c.dc_id == dc_id)
+                .unwrap_or(false)
+            && matches!(*self.auth_state.borrow(), TelegramAuthState::Connecting { .. })
+    }
+
     /// Opens a fresh MTProto 2.0 socket to `dc_id` (reusing stored DC auth key if available).
     fn connect_dc(self: &Rc<Self>, dc_id: i32, after_ready: Option<DeferredAction>) {
         let prev_conn = self.active_conn_id.get();
@@ -515,6 +600,7 @@ impl TelegramService {
         let conn_id = prev_conn + 1;
         self.active_conn_id.set(conn_id);
         self.socket_open.set(false);
+        self.qr_refresh_in_flight.set(false);
         self.pending_ops.borrow_mut().clear();
         *self.deferred_after_ready.borrow_mut() = after_ready;
 
@@ -682,6 +768,7 @@ impl TelegramService {
                     self.handle_incoming_update(&val);
                 }
                 MtProtoEvent::Error(err) => {
+                    self.qr_refresh_in_flight.set(false);
                     self.set_error(format!("MTProto protocol error: {err}"));
                 }
             }
@@ -694,6 +781,7 @@ impl TelegramService {
             return;
         }
         self.socket_open.set(false);
+        self.qr_refresh_in_flight.set(false);
         self.set_error(format!("Telegram connection error: {err}"));
     }
 
@@ -702,7 +790,14 @@ impl TelegramService {
             return;
         }
         self.socket_open.set(false);
-        if !self.is_authorized() {
+        self.qr_refresh_in_flight.set(false);
+        // Preserve active multi-step sign-in UI (QR code, OTP code, 2FA password, Sign-Up)
+        // across transient socket drops; only transition Connecting/ReadyToSignIn -> Disconnected.
+        let should_mark_disconnected = matches!(
+            *self.auth_state.borrow(),
+            TelegramAuthState::Connecting { .. } | TelegramAuthState::ReadyToSignIn { .. }
+        );
+        if should_mark_disconnected {
             *self.auth_state.borrow_mut() = TelegramAuthState::Disconnected;
         }
         if !reason.is_empty() {
@@ -772,6 +867,21 @@ impl TelegramService {
         Ok(req_id)
     }
 
+    /// Returns seconds remaining before the current QR login token expires (using MTProto server time).
+    pub fn qr_seconds_remaining(&self) -> Option<i64> {
+        let expires_at = match &*self.auth_state.borrow() {
+            TelegramAuthState::QrCodePending { expires_at, .. } => *expires_at,
+            _ => return None,
+        };
+        let now = self
+            .client
+            .borrow()
+            .as_ref()
+            .map(MtProtoClient::server_unix_secs)
+            .unwrap_or_else(now_unix_secs);
+        Some((expires_at - now).max(0))
+    }
+
     // ========================================================================
     // Public Real-Telegram Sign-In & Account Methods
     // ========================================================================
@@ -785,11 +895,19 @@ impl TelegramService {
             );
             return;
         }
+        let (api_id, dc) = {
+            let s = self.session.borrow();
+            (s.api_id, s.active_dc)
+        };
+        if let Some(c) = self.client.borrow_mut().as_mut() {
+            c.set_api_id(api_id);
+        }
         *self.busy_label.borrow_mut() = Some("Generating live Telegram QR code...".to_string());
         if self.is_transport_ready() {
             self.invoke_export_qr_token();
+        } else if self.is_connecting_to_dc(dc) {
+            *self.deferred_after_ready.borrow_mut() = Some(DeferredAction::ExportQrToken);
         } else {
-            let dc = self.session.borrow().active_dc;
             self.connect_dc(dc, Some(DeferredAction::ExportQrToken));
         }
         self.notify_ui();
@@ -801,18 +919,26 @@ impl TelegramService {
             (s.api_id, s.api_hash.clone())
         };
         if api_id <= 0 || api_hash.is_empty() {
+            self.qr_refresh_in_flight.set(false);
             self.set_error("Telegram api_id and api_hash are required for QR sign-in.");
             return;
         }
+        if let Some(c) = self.client.borrow_mut().as_mut() {
+            c.set_api_id(api_id);
+        }
+        self.qr_refresh_in_flight.set(true);
         let q = encode_auth_export_login_token(api_id, &api_hash);
         if let Err(err) = self.send_rpc(q, PendingOp::ExportQrToken) {
+            self.qr_refresh_in_flight.set(false);
             self.set_error(err);
         }
     }
 
     fn invoke_import_qr_token(&self, token: &[u8]) {
+        self.qr_refresh_in_flight.set(true);
         let q = encode_auth_import_login_token(token);
         if let Err(err) = self.send_rpc(q, PendingOp::ImportQrToken) {
+            self.qr_refresh_in_flight.set(false);
             self.set_error(err);
         }
     }
@@ -831,11 +957,19 @@ impl TelegramService {
             );
             return;
         }
+        let (api_id, dc) = {
+            let s = self.session.borrow();
+            (s.api_id, s.active_dc)
+        };
+        if let Some(c) = self.client.borrow_mut().as_mut() {
+            c.set_api_id(api_id);
+        }
         *self.busy_label.borrow_mut() = Some(format!("Sending Telegram code to {phone}..."));
         if self.is_transport_ready() {
             self.invoke_send_phone_code(phone);
+        } else if self.is_connecting_to_dc(dc) {
+            *self.deferred_after_ready.borrow_mut() = Some(DeferredAction::SendPhoneCode(phone));
         } else {
-            let dc = self.session.borrow().active_dc;
             self.connect_dc(dc, Some(DeferredAction::SendPhoneCode(phone)));
         }
         self.notify_ui();
@@ -846,6 +980,9 @@ impl TelegramService {
             let s = self.session.borrow();
             (s.api_id, s.api_hash.clone())
         };
+        if let Some(c) = self.client.borrow_mut().as_mut() {
+            c.set_api_id(api_id);
+        }
         let q = encode_auth_send_code(&phone, api_id, &api_hash);
         if let Err(err) = self.send_rpc(q, PendingOp::SendCode { phone }) {
             self.set_error(err);
@@ -967,15 +1104,23 @@ impl TelegramService {
         }
         if !self.has_api_credentials() {
             self.set_error(
-                "Enter your Telegram api_id and api_hash in API Settings (or use Demo Mode in Settings).",
+                "Enter your Telegram api_id and api_hash in API Settings (or use Bot API HTTPS).",
             );
             return;
+        }
+        let (api_id, dc) = {
+            let s = self.session.borrow();
+            (s.api_id, s.active_dc)
+        };
+        if let Some(c) = self.client.borrow_mut().as_mut() {
+            c.set_api_id(api_id);
         }
         *self.busy_label.borrow_mut() = Some("Authorizing bot session via MTProto...".to_string());
         if self.is_transport_ready() {
             self.invoke_import_bot_token(clean);
+        } else if self.is_connecting_to_dc(dc) {
+            *self.deferred_after_ready.borrow_mut() = Some(DeferredAction::ImportBotToken(clean));
         } else {
-            let dc = self.session.borrow().active_dc;
             self.connect_dc(dc, Some(DeferredAction::ImportBotToken(clean)));
         }
         self.notify_ui();
@@ -986,8 +1131,11 @@ impl TelegramService {
             let s = self.session.borrow();
             (s.api_id, s.api_hash.clone())
         };
+        if let Some(c) = self.client.borrow_mut().as_mut() {
+            c.set_api_id(api_id);
+        }
         let q = encode_auth_import_bot_authorization(api_id, &api_hash, &token);
-        if let Err(err) = self.send_rpc(q, PendingOp::ImportBotAuth) {
+        if let Err(err) = self.send_rpc(q, PendingOp::ImportBotAuth { token }) {
             self.set_error(err);
         }
     }
@@ -995,6 +1143,7 @@ impl TelegramService {
     /// Resets in-progress login step (e.g. back to Phone/QR entry).
     pub fn reset_login_step(&self) {
         self.clear_error();
+        self.qr_refresh_in_flight.set(false);
         *self.busy_label.borrow_mut() = None;
         let dc = self.session.borrow().active_dc;
         if self.is_transport_ready() {
@@ -1018,6 +1167,9 @@ impl TelegramService {
         self.peers.borrow_mut().clear();
         self.docs.borrow_mut().clear();
         self.poll_options.borrow_mut().clear();
+        self.live_search_results.borrow_mut().clear();
+        self.last_search_query.borrow_mut().clear();
+        self.qr_refresh_in_flight.set(false);
         *self.auth_state.borrow_mut() = TelegramAuthState::Disconnected;
         *self.busy_label.borrow_mut() = None;
 
@@ -1164,16 +1316,116 @@ impl TelegramService {
         );
     }
 
-    /// Runs live global Telegram search (`messages.searchGlobal`).
-    pub fn search_global(&self, query: &str) {
-        if !self.is_transport_ready() || !self.is_authorized() || query.trim().len() < 2 {
+    /// Pins or unpins a dialog in Telegram (`messages.toggleDialogPin`).
+    pub fn toggle_pin_chat(&self, chat_id: ChatId, pinned: bool) {
+        if !self.is_transport_ready() || !self.is_authorized() {
             return;
         }
+        let Some(peer) = self.peers.borrow().get(&chat_id).cloned() else {
+            return;
+        };
+        let _ = self.send_rpc(
+            encode_messages_toggle_dialog_pin(&peer, pinned),
+            PendingOp::ToggleDialogPin,
+        );
+    }
+
+    /// Mutes or unmutes a dialog in Telegram (`account.updateNotifySettings`).
+    pub fn toggle_mute_chat(&self, chat_id: ChatId, muted: bool) {
+        if !self.is_transport_ready() || !self.is_authorized() {
+            return;
+        }
+        let Some(peer) = self.peers.borrow().get(&chat_id).cloned() else {
+            return;
+        };
+        let mute_until = if muted { i32::MAX } else { 0 };
+        let _ = self.send_rpc(
+            encode_account_update_notify_settings(&peer, mute_until),
+            PendingOp::UpdateNotifySettings,
+        );
+    }
+
+    /// Archives or unarchives a dialog in Telegram (`folders.editPeerFolders`).
+    pub fn toggle_archive_chat(&self, chat_id: ChatId, archived: bool) {
+        if !self.is_transport_ready() || !self.is_authorized() {
+            return;
+        }
+        let Some(peer) = self.peers.borrow().get(&chat_id).cloned() else {
+            return;
+        };
+        let folder_id = if archived { 1 } else { 0 };
+        let _ = self.send_rpc(
+            encode_folders_edit_peer_folders(&peer, folder_id),
+            PendingOp::EditPeerFolders,
+        );
+    }
+
+    /// Pins or unpins a message in Telegram (`messages.updatePinnedMessage`).
+    pub fn toggle_pin_message(&self, chat_id: ChatId, msg_id: MessageId, unpin: bool) {
+        if !self.is_transport_ready() || !self.is_authorized() {
+            return;
+        }
+        let Some(peer) = self.peers.borrow().get(&chat_id).cloned() else {
+            return;
+        };
+        let _ = self.send_rpc(
+            encode_messages_update_pinned_message(&peer, msg_id.0 as i32, unpin),
+            PendingOp::UpdatePinnedMessage,
+        );
+    }
+
+    /// Forwards a message to Saved Messages (`messages.forwardMessages` with `inputPeerSelf`).
+    pub fn forward_to_saved(&self, from_chat_id: ChatId, msg_id: MessageId) {
+        if !self.is_transport_ready() || !self.is_authorized() {
+            return;
+        }
+        let Some(from_peer) = self.peers.borrow().get(&from_chat_id).cloned() else {
+            return;
+        };
+        let msg_ids = [msg_id.0 as i32];
+        let rand_ids = [random_i64()];
+        let _ = self.send_rpc(
+            encode_messages_forward_messages(
+                &from_peer,
+                &InputPeer::SelfPeer,
+                &msg_ids,
+                &rand_ids,
+            ),
+            PendingOp::ForwardMessages,
+        );
+    }
+
+    /// Runs live global Telegram search (`messages.searchGlobal`) deduplicated against the last query
+    /// so UI renders never trigger an infinite RPC loop.
+    pub fn search_global_debounced(&self, query: &str) {
         let q = query.trim().to_string();
+        if q.len() < 2 {
+            let mut last = self.last_search_query.borrow_mut();
+            if !last.is_empty() {
+                last.clear();
+                self.live_search_results.borrow_mut().clear();
+            }
+            return;
+        }
+        if !self.is_transport_ready() || !self.is_authorized() {
+            return;
+        }
+        {
+            let mut last = self.last_search_query.borrow_mut();
+            if *last == q {
+                return;
+            }
+            *last = q.clone();
+        }
         let _ = self.send_rpc(
             encode_messages_search_global(&q, 25),
             PendingOp::SearchGlobal { query: q },
         );
+    }
+
+    /// Returns cached results from the latest live `messages.searchGlobal` query.
+    pub fn live_search_results(&self) -> Vec<SearchResult> {
+        self.live_search_results.borrow().clone()
     }
 
     /// Downloads a real Telegram document (`upload.getFile`) and opens it in PDF Viewer, FerroText, or Markdown Studio!
@@ -1213,7 +1465,8 @@ impl TelegramService {
         true
     }
 
-    /// Called once per second by the app timer to drive MTProto keepalive pings & QR token expiration refresh.
+    /// Called once per second by the app timer to drive MTProto keepalive pings, live QR countdown,
+    /// and server-clock-accurate QR token auto-refresh.
     pub fn tick_1s(self: &Rc<Self>) {
         let ticks = self.tick_counter.get().wrapping_add(1);
         self.tick_counter.set(ticks);
@@ -1226,15 +1479,33 @@ impl TelegramService {
             self.flush_outbound();
         }
 
-        // Auto-refresh expired QR code login token
-        let qr_expired = match &*self.auth_state.borrow() {
-            TelegramAuthState::QrCodePending { expires_at, .. } => {
-                now_unix_secs() >= (*expires_at - 2)
-            }
-            _ => false,
+        // Drive live QR countdown & auto-refresh expired QR code login token using server time
+        let qr_info = match &*self.auth_state.borrow() {
+            TelegramAuthState::QrCodePending {
+                expires_at, dc_id, ..
+            } => Some((*expires_at, *dc_id)),
+            _ => None,
         };
-        if qr_expired && self.is_transport_ready() && self.has_api_credentials() {
-            self.invoke_export_qr_token();
+        if let Some((expires_at, dc_id)) = qr_info {
+            let server_now = self
+                .client
+                .borrow()
+                .as_ref()
+                .map(MtProtoClient::server_unix_secs)
+                .unwrap_or_else(now_unix_secs);
+            if server_now >= (expires_at - 3)
+                && !self.qr_refresh_in_flight.get()
+                && self.has_api_credentials()
+            {
+                if self.is_transport_ready() {
+                    self.invoke_export_qr_token();
+                } else if !self.is_connecting_to_dc(dc_id) {
+                    self.qr_refresh_in_flight.set(true);
+                    self.connect_dc(dc_id, Some(DeferredAction::ExportQrToken));
+                }
+            }
+            // Keep the QR countdown badge ("Expires in 24s") ticking smoothly every second.
+            self.notify_ui();
         }
     }
 
@@ -1259,18 +1530,32 @@ impl TelegramService {
     }
 
     fn handle_rpc_err(self: &Rc<Self>, op: PendingOp, err: RpcError) {
+        if matches!(op, PendingOp::ExportQrToken | PendingOp::ImportQrToken) {
+            self.qr_refresh_in_flight.set(false);
+        }
+
         // Automatic Telegram DC Migration (PHONE_MIGRATE_X / USER_MIGRATE_X / NETWORK_MIGRATE_X)
         if let Some(target_dc) = err.migrate_dc() {
             let deferred = match op {
                 PendingOp::ExportQrToken => Some(DeferredAction::ExportQrToken),
                 PendingOp::SendCode { phone } => Some(DeferredAction::SendPhoneCode(phone)),
-                PendingOp::ImportBotAuth => None,
+                PendingOp::ImportBotAuth { token } => Some(DeferredAction::ImportBotToken(token)),
                 _ => None,
             };
             if let Some(app) = self.app() {
                 app.notify(format!("Switching to Telegram DC{target_dc}..."));
             }
             self.connect_dc(target_dc, deferred);
+            return;
+        }
+
+        // QR token expired right as user scanned or we refreshed -> seamlessly export a fresh token!
+        if err.message == "AUTH_TOKEN_EXPIRED"
+            && matches!(op, PendingOp::ExportQrToken | PendingOp::ImportQrToken)
+        {
+            *self.busy_label.borrow_mut() = Some("QR token expired — refreshing...".to_string());
+            self.invoke_export_qr_token();
+            self.notify_ui();
             return;
         }
 
@@ -1295,6 +1580,7 @@ impl TelegramService {
     fn handle_rpc_ok(self: &Rc<Self>, op: PendingOp, val: TlValue) {
         match op {
             PendingOp::ExportQrToken | PendingOp::ImportQrToken => {
+                self.qr_refresh_in_flight.set(false);
                 let Some(obj) = val.as_obj() else { return };
                 match obj.name {
                     "auth.loginToken" => {
@@ -1315,6 +1601,8 @@ impl TelegramService {
                     "auth.loginTokenMigrateTo" => {
                         let dc_id = obj.int("dc_id").unwrap_or(2);
                         let token = obj.bytes("token").unwrap_or_default().to_vec();
+                        *self.busy_label.borrow_mut() =
+                            Some(format!("Confirming QR login on DC{dc_id}..."));
                         self.connect_dc(dc_id, Some(DeferredAction::ImportQrToken(token)));
                     }
                     "auth.loginTokenSuccess" => {
@@ -1369,7 +1657,7 @@ impl TelegramService {
                     }
                 }
             }
-            PendingOp::SignUp | PendingOp::CheckPassword | PendingOp::ImportBotAuth => {
+            PendingOp::SignUp | PendingOp::CheckPassword | PendingOp::ImportBotAuth { .. } => {
                 if let Some(obj) = val.as_obj() {
                     self.complete_authorization(obj);
                 }
@@ -1461,14 +1749,61 @@ impl TelegramService {
             | PendingOp::DeleteMessages
             | PendingOp::SendReaction
             | PendingOp::SendVote
-            | PendingOp::ReadHistory => {
+            | PendingOp::ReadHistory
+            | PendingOp::ToggleDialogPin
+            | PendingOp::UpdatePinnedMessage
+            | PendingOp::ForwardMessages
+            | PendingOp::UpdateNotifySettings
+            | PendingOp::EditPeerFolders => {
                 self.notify_ui();
             }
             PendingOp::SearchGlobal { query } => {
                 if let Some(obj) = val.as_obj() {
-                    let count = obj.vec("messages").len();
+                    self.ingest_users_and_chats(obj);
+                    let my_uid = self.session.borrow().user_id.unwrap_or(0);
+                    let mut parsed = Vec::new();
+                    for mv in obj.vec("messages") {
+                        if let Some(m) = mv.as_obj() {
+                            if let Some((cid, msg)) = self.tl_message_to_model(m, my_uid) {
+                                let chat_title = self
+                                    .app()
+                                    .and_then(|a| {
+                                        a.workspace
+                                            .borrow()
+                                            .chat(cid)
+                                            .map(|c| c.title.clone())
+                                    })
+                                    .unwrap_or_else(|| msg.sender_name.clone());
+                                let kind_badge = match &msg.attachment {
+                                    Some(Attachment::PdfDocument { .. }) => "PDF",
+                                    Some(Attachment::CodeSnippet { .. }) => "CODE",
+                                    Some(Attachment::MarkdownArticle { .. }) => "ARTICLE",
+                                    Some(Attachment::VoiceNote { .. }) => "VOICE",
+                                    Some(Attachment::Poll { .. }) => "POLL",
+                                    _ => "CLOUD",
+                                }
+                                .to_string();
+                                let snippet = if !msg.text.is_empty() {
+                                    msg.text.clone()
+                                } else {
+                                    format!("[{kind_badge}]")
+                                };
+                                parsed.push(SearchResult {
+                                    chat_id: cid,
+                                    chat_title,
+                                    message_id: msg.id,
+                                    sender_name: msg.sender_name,
+                                    snippet,
+                                    kind_badge,
+                                    timestamp: msg.timestamp,
+                                });
+                            }
+                        }
+                    }
+                    let count = parsed.len();
+                    *self.live_search_results.borrow_mut() = parsed;
                     if let Some(app) = self.app() {
-                        app.notify(format!("Telegram global search \"{query}\": {count} results"));
+                        app.notify(format!("Telegram search \"{query}\": {count} results"));
                         app.bump();
                     }
                 }
@@ -2000,6 +2335,9 @@ impl TelegramService {
                 if let Some(u) = obj.get("update").and_then(TlValue::as_obj) {
                     self.handle_single_update(u);
                 }
+            }
+            "updateLoginToken" => {
+                self.handle_single_update(obj);
             }
             "updates" | "updatesCombined" => {
                 self.ingest_users_and_chats(obj);

@@ -2,8 +2,8 @@
 //! backed by `FlatTreeDataGridSource`, live container-width sizing, pill search bar,
 //! responsive `WrapPanel` filter chips, and rich 2-line hit cards.
 
-use crate::callbacks::ChatSelectCallback;
-use crate::icons::{vector_icon, ICON_SEARCH};
+use crate::callbacks::{ChatSelectCallback, SearchQueryChangedCallback};
+use crate::icons::{vector_icon, ICON_CLOSE, ICON_SEARCH};
 use ferrogram_core::{ChatId, SearchResult};
 use ferrogram_theme::{Radius, ThemePalette, ThemePreset};
 use ferroui_base::collections::FerroList;
@@ -56,11 +56,21 @@ pub fn GlobalSearchTreeGrid(
     theme: ThemePreset,
     search_provider: SearchQueryProvider,
     on_jump_to_chat: ChatSelectCallback,
+    #[prop(default = None)] on_query_changed: Option<SearchQueryChangedCallback>,
 ) -> Element {
     let p = theme.palette();
     let query = use_signal(|| initial_query.clone());
+    let last_notified_query = use_hook(|| Rc::new(std::cell::RefCell::new(initial_query.clone())));
     let kind_filter = use_signal(|| "ALL".to_string());
     let panel_width = use_signal(|| 0_i32);
+
+    let current_query = query.get();
+    if *last_notified_query.borrow() != current_query {
+        *last_notified_query.borrow_mut() = current_query.clone();
+        if let Some(ref cb) = on_query_changed {
+            (cb.0)(current_query.clone());
+        }
+    }
 
     let measured_w = panel_width.get();
     let effective_w = if measured_w > 120 {
@@ -77,7 +87,7 @@ pub fn GlobalSearchTreeGrid(
     let snippet_limit = ((col_px - 36.0).max(140.0) / 7.2) as usize;
     let title_limit = ((col_px - 150.0).max(90.0) / 8.0) as usize;
 
-    let raw_hits = (search_provider.0)(&query.get());
+    let raw_hits = (search_provider.0)(&current_query);
     let active_kind = kind_filter.get();
     let rows: Vec<Rc<SearchHitRow>> = raw_hits
         .into_iter()
@@ -109,6 +119,7 @@ pub fn GlobalSearchTreeGrid(
             "ARTICLE" => 0xFF8B5CF6,
             "POLL" => 0xFFF59E0B,
             "VOICE" => 0xFF10B981,
+            "CLOUD" => 0xFF0EA5E9,
             _ => p.badge_muted_bg,
         };
         let meta_line = if row.sender_name.is_empty() {
@@ -233,7 +244,7 @@ pub fn GlobalSearchTreeGrid(
                         corner_radius: Radius::CONTROL,
                         padding: (10.0, 1.0, 8.0, 1.0),
                         Grid {
-                            column_definitions: [auto(), star(1.0), auto()],
+                            column_definitions: [auto(), star(1.0), auto(), auto()],
                             Border {
                                 Grid.column: 0,
                                 margin: (0.0, 0.0, 8.0, 0.0),
@@ -251,8 +262,20 @@ pub fn GlobalSearchTreeGrid(
                                 padding: (0.0, 6.0),
                                 vertical_alignment: VerticalAlignment::Center,
                             }
+                            if !current_query.is_empty() {
+                                Button {
+                                    Grid.column: 2,
+                                    class: "fg-ghost",
+                                    min_width: 26.0,
+                                    min_height: 26.0,
+                                    padding: (4.0, 3.0),
+                                    vertical_alignment: VerticalAlignment::Center,
+                                    on_click: move |_| query.set(String::new()),
+                                    { vector_icon(ICON_CLOSE, 13.0, p.text_tertiary) }
+                                }
+                            }
                             Border {
-                                Grid.column: 2,
+                                Grid.column: 3,
                                 background: ThemePalette::color(p.accent_subtle),
                                 corner_radius: Radius::MICRO,
                                 padding: (7.0, 2.0),
