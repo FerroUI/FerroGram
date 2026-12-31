@@ -1,22 +1,28 @@
 //! ProGPU WebGPU WebAssembly browser host for FerroGram.
 //!
-//! Renders the entire Telegram client (WinUI 3 custom theme, FerroDock multi-pane workspace,
-//! 5 TreeDataGrid panels, FerroText code workbench, Markdown Studio, Pure-Rust PDF Viewer,
-//! Voice Stage) onto WebGPU via FerroUI ProGPU with zero Skia/Vello/HarfBuzz/wgpu.
+//! Renders the full mobile & desktop Telegram client (pure-Rust MTProto 2.0 over
+//! `wss://*.web.telegram.org/apiws`, WinUI 3 `NavigationView`, custom theme, `FerroDock`,
+//! 5 `TreeDataGrid` panels, `FerroText`, Markdown Studio, Pure-Rust PDF Viewer, Voice Stage)
+//! onto WebGPU via FerroUI ProGPU with zero Skia/Vello/HarfBuzz/wgpu.
 
 #![cfg_attr(target_os = "emscripten", no_main)]
 
 #[cfg(target_os = "emscripten")]
 mod browser_entry {
     use ferrogram_app::{
-        active_state, configure_ferrogram_fonts, set_http_fetcher, set_initial_preset,
-        set_initial_theme, set_renderer_label, FerroGramApp, ThemePreset, WorkspacePreset,
+        active_state, configure_ferrogram_fonts, set_http_fetcher, set_initial_demo_mode,
+        set_initial_preset, set_initial_theme, set_initial_viewport, set_platform_actions,
+        set_renderer_label, set_socket_bridge, set_storage_bridge, FerroGramApp, NavDestination,
+        PlatformActions, SocketBridge, SocketCallbacks, StorageBridge, ThemePreset,
+        WorkspacePreset,
     };
     use ferrogram_core::{ChatId, HttpMethod, HttpRequest, HttpResponse};
     use ferrogram_dock::{
         DOC_INITIAL_CODE, DOC_INITIAL_MARKDOWN, DOC_INITIAL_PDF, PANE_SEARCH,
     };
+    use ferrogram_mtproto::dc_endpoint;
     use ferrodock::settings::DockSettings;
+    use ferroui_base::ferro_thread_local;
     use ferroui_base::logging::LogEventLevel;
     use ferroui_browser::interop::canvas_helper::{
         RENDER_TARGET_KIND_SOFTWARE, RENDER_TARGET_KIND_WEB_GL, RENDER_TARGET_KIND_WEB_GPU,
@@ -30,6 +36,8 @@ mod browser_entry {
     use ferroui_fonts_inter::AppBuilderExtension as InterFontExtension;
     use ferroui_platform_integration::browser::{register_progpu_renderer, BrowserAppBuilder};
     use ferroui_progpu_integration::ProGpuApplicationExtensions;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
     use std::rc::Rc;
     use wasm_bindgen::prelude::*;
 
@@ -37,9 +45,158 @@ mod browser_entry {
     extern "C" {
         #[wasm_bindgen(js_namespace = globalThis, js_name = ferrogramFetch)]
         fn js_fetch(method: &str, url: &str, body_json: Option<&str>, on_done: &JsValue);
+
+        #[wasm_bindgen(js_namespace = globalThis, js_name = ferrogramWsOpen)]
+        fn js_ws_open(
+            conn_id: f64,
+            ws_url: &str,
+            on_open: &JsValue,
+            on_bytes: &JsValue,
+            on_error: &JsValue,
+            on_close: &JsValue,
+        );
+
+        #[wasm_bindgen(js_namespace = globalThis, js_name = ferrogramWsSend)]
+        fn js_ws_send(conn_id: f64, bytes: &[u8]);
+
+        #[wasm_bindgen(js_namespace = globalThis, js_name = ferrogramWsClose)]
+        fn js_ws_close(conn_id: f64);
+
+        #[wasm_bindgen(js_namespace = globalThis, js_name = ferrogramStorageGet)]
+        fn js_storage_get(key: &str) -> String;
+
+        #[wasm_bindgen(js_namespace = globalThis, js_name = ferrogramStorageHas)]
+        fn js_storage_has(key: &str) -> bool;
+
+        #[wasm_bindgen(js_namespace = globalThis, js_name = ferrogramStorageSet)]
+        fn js_storage_set(key: &str, value: &str);
+
+        #[wasm_bindgen(js_namespace = globalThis, js_name = ferrogramStorageRemove)]
+        fn js_storage_remove(key: &str);
+
+        #[wasm_bindgen(js_namespace = globalThis, js_name = ferrogramCopyText)]
+        fn js_copy_text(text: &str);
+
+        #[wasm_bindgen(js_namespace = globalThis, js_name = ferrogramOpenUrl)]
+        fn js_open_url(url: &str);
+
+        #[wasm_bindgen(js_namespace = globalThis, js_name = ferrogramViewportWidth)]
+        fn js_viewport_width() -> f64;
+
+        #[wasm_bindgen(js_namespace = globalThis, js_name = ferrogramViewportHeight)]
+        fn js_viewport_height() -> f64;
     }
 
-    fn install_browser_http_bridge() {
+    struct JsWsClosures {
+        _on_open: Closure<dyn FnMut()>,
+        _on_bytes: Closure<dyn FnMut(Vec<u8>)>,
+        _on_error: Closure<dyn FnMut(String)>,
+        _on_close: Closure<dyn FnMut(String)>,
+    }
+
+    ferro_thread_local! {
+        static WS_CLOSURES: RefCell<HashMap<u64, JsWsClosures>> = RefCell::new(HashMap::new());
+    }
+
+    struct BrowserSocketBridge;
+
+    impl SocketBridge for BrowserSocketBridge {
+        fn open(&self, conn_id: u64, dc_id: i32, callbacks: SocketCallbacks) {
+            let ws_url = dc_endpoint(dc_id).ws_url;
+            let on_open_cb = callbacks.on_open;
+            let on_bytes_cb = callbacks.on_bytes;
+            let on_error_cb = callbacks.on_error;
+            let on_close_cb = callbacks.on_close;
+
+            let c_open = Closure::wrap(Box::new(move || {
+                (on_open_cb)();
+            }) as Box<dyn FnMut()>);
+
+            let c_bytes = Closure::wrap(Box::new(move |data: Vec<u8>| {
+                (on_bytes_cb)(data);
+            }) as Box<dyn FnMut(Vec<u8>)>);
+
+            let c_err = Closure::wrap(Box::new(move |err: String| {
+                (on_error_cb)(err);
+            }) as Box<dyn FnMut(String)>);
+
+            let c_close = Closure::wrap(Box::new(move |reason: String| {
+                (on_close_cb)(reason);
+                WS_CLOSURES.with(|map| {
+                    map.borrow_mut().remove(&conn_id);
+                });
+            }) as Box<dyn FnMut(String)>);
+
+            js_ws_open(
+                conn_id as f64,
+                ws_url,
+                c_open.as_ref(),
+                c_bytes.as_ref(),
+                c_err.as_ref(),
+                c_close.as_ref(),
+            );
+
+            WS_CLOSURES.with(|map| {
+                map.borrow_mut().insert(
+                    conn_id,
+                    JsWsClosures {
+                        _on_open: c_open,
+                        _on_bytes: c_bytes,
+                        _on_error: c_err,
+                        _on_close: c_close,
+                    },
+                );
+            });
+        }
+
+        fn send(&self, conn_id: u64, bytes: Vec<u8>) {
+            js_ws_send(conn_id as f64, &bytes);
+        }
+
+        fn close(&self, conn_id: u64) {
+            js_ws_close(conn_id as f64);
+            WS_CLOSURES.with(|map| {
+                map.borrow_mut().remove(&conn_id);
+            });
+        }
+    }
+
+    struct BrowserStorageBridge;
+
+    impl StorageBridge for BrowserStorageBridge {
+        fn get(&self, key: &str) -> Option<String> {
+            if js_storage_has(key) {
+                Some(js_storage_get(key))
+            } else {
+                None
+            }
+        }
+
+        fn set(&self, key: &str, value: &str) {
+            js_storage_set(key, value);
+        }
+
+        fn remove(&self, key: &str) {
+            js_storage_remove(key);
+        }
+    }
+
+    struct BrowserPlatformActions;
+
+    impl PlatformActions for BrowserPlatformActions {
+        fn copy_text(&self, text: &str) {
+            js_copy_text(text);
+        }
+
+        fn open_url(&self, url: &str) {
+            js_open_url(url);
+        }
+    }
+
+    fn install_browser_bridges() {
+        set_socket_bridge(Rc::new(BrowserSocketBridge));
+        set_storage_bridge(Rc::new(BrowserStorageBridge));
+        set_platform_actions(Rc::new(BrowserPlatformActions));
         set_http_fetcher(Rc::new(|req: HttpRequest, callback| {
             let method = match req.method {
                 HttpMethod::Get => "GET",
@@ -81,6 +238,10 @@ mod browser_entry {
                 let key = k.trim().to_ascii_lowercase();
                 let val = v.trim();
                 match key.as_str() {
+                    "demo" => {
+                        let enabled = val.eq_ignore_ascii_case("true") || val == "1";
+                        set_initial_demo_mode(enabled);
+                    }
                     "theme" | "themevariant" => {
                         if let Some(preset) = ThemePreset::from_name(val) {
                             set_initial_theme(preset);
@@ -124,8 +285,9 @@ mod browser_entry {
     #[wasm_bindgen(js_name = runMain)]
     pub fn run_main(href: &str) {
         register_progpu_renderer(|builder| builder.use_progpu());
-        install_browser_http_bridge();
+        install_browser_bridges();
         set_renderer_label("ProGPU WebGPU");
+        set_initial_viewport(js_viewport_width(), js_viewport_height());
 
         let (options, managed_windows) = parse_query(href);
         DockSettings::set_use_managed_windows(managed_windows);
@@ -159,6 +321,51 @@ mod browser_entry {
         )
     }
 
+    /// Updates FerroGram's responsive viewport dimensions from JS resize / orientation events.
+    #[wasm_bindgen(js_name = ferrogramSetViewport)]
+    pub fn ferrogram_set_viewport(width: f64, height: f64) -> bool {
+        let Some(st) = active_state() else {
+            return false;
+        };
+        st.update_viewport(width, height);
+        true
+    }
+
+    /// Toggles Demo Mode ON/OFF (mirrors the Settings ToggleSwitch).
+    #[wasm_bindgen(js_name = ferrogramSetDemoMode)]
+    pub fn ferrogram_set_demo_mode(enabled: bool) -> bool {
+        let Some(st) = active_state() else {
+            return false;
+        };
+        st.set_demo_mode(enabled);
+        true
+    }
+
+    /// Opens or closes Settings directly from the Real Telegram Login screen.
+    #[wasm_bindgen(js_name = ferrogramOpenSettingsOnLogin)]
+    pub fn ferrogram_open_settings_on_login(open: bool) -> bool {
+        let Some(st) = active_state() else {
+            return false;
+        };
+        st.show_settings_on_login.set(open);
+        st.bump();
+        true
+    }
+
+    /// Navigates the WinUI 3 NavigationView to a destination tag (`chats`, `contacts`, `search`,
+    /// `code`, `pdf`, `markdown`, `voice`, `telemetry`, `settings`).
+    #[wasm_bindgen(js_name = ferrogramNavigate)]
+    pub fn ferrogram_navigate(tag: &str) -> bool {
+        let Some(st) = active_state() else {
+            return false;
+        };
+        let Some(dest) = NavDestination::from_tag(tag) else {
+            return false;
+        };
+        st.navigate(dest);
+        true
+    }
+
     /// Switches the WinUI 3 custom theme preset from JS / automated tests.
     #[wasm_bindgen(js_name = ferrogramSetTheme)]
     pub fn ferrogram_set_theme(name: &str) -> bool {
@@ -189,7 +396,7 @@ mod browser_entry {
         true
     }
 
-    /// Opens a well-known workbench tab (`code`, `pdf`, `markdown`, `search`, or `chat:<id>`).
+    /// Opens a well-known workbench tab (`code`, `pdf`, `markdown`, `search`, `settings`, or `chat:<id>`).
     #[wasm_bindgen(js_name = ferrogramOpenPane)]
     pub fn ferrogram_open_pane(target: &str) -> bool {
         let Some(st) = active_state() else {
@@ -200,24 +407,32 @@ mod browser_entry {
                 if let Some(d) = st.dock.borrow().as_ref() {
                     d.open_or_focus_document(DOC_INITIAL_CODE, "FerroText: browser_progpu.rs");
                 }
+                st.navigate(NavDestination::FerroText);
                 true
             }
             "pdf" => {
                 if let Some(d) = st.dock.borrow().as_ref() {
                     d.open_or_focus_document(DOC_INITIAL_PDF, "PDF: ProGPU Architecture");
                 }
+                st.navigate(NavDestination::PdfViewer);
                 true
             }
             "markdown" | "md" => {
                 if let Some(d) = st.dock.borrow().as_ref() {
                     d.open_or_focus_document(DOC_INITIAL_MARKDOWN, "Markdown Studio");
                 }
+                st.navigate(NavDestination::MarkdownStudio);
                 true
             }
             "search" => {
                 if let Some(d) = st.dock.borrow().as_ref() {
                     d.focus_tool(PANE_SEARCH);
                 }
+                st.navigate(NavDestination::Search);
+                true
+            }
+            "settings" => {
+                st.navigate(NavDestination::Settings);
                 true
             }
             other if other.starts_with("chat:") => {

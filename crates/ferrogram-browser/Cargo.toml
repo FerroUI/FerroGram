@@ -19,6 +19,7 @@ path = "src/main.rs"
 ferrogram-app = { workspace = true }
 ferrogram-core = { workspace = true }
 ferrogram-dock = { workspace = true }
+ferrogram-mtproto = { workspace = true }
 ferrogram-theme = { workspace = true }
 ferrodock = { workspace = true, features = ["fluent", "reactiveui"] }
 ferroui-base = { workspace = true }

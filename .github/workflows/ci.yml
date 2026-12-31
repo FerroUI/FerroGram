@@ -28,6 +28,7 @@ jobs:
     uses: wieslawsoltes/FerroUI/.github/workflows/app.yml@main
     with:
       test: |
+        -p ferrogram-mtproto
         -p ferrogram-core
         -p ferrogram-theme
         -p ferrogram-pdf

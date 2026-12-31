@@ -1,22 +1,32 @@
-//! Reactive application state coordinator connecting `TelegramWorkspace`, `FerroGramDockController`,
-//! `FerroGramTheme`, and desktop/browser live Telegram Bot API HTTP bridges.
+//! Reactive application state coordinator uniting:
+//! - Live Telegram MTProto 2.0 session ([`TelegramService`])
+//! - Offline Demo Mode showcase workspace (strictly behind the Settings `Demo Mode` switch, OFF by default)
+//! - Responsive Mobile / Tablet / Desktop navigation & viewport state
+//! - `FerroGramDockController` (for desktop multi-pane power mode) and WinUI 3 `FerroGramTheme`
 
+use crate::telegram_service::{storage_get, storage_set, TelegramService};
 use ferrogram_controls::{ComposerSubmit, MessageAction, OpenArtifactRequest};
 use ferrogram_core::transport::HttpFetcher;
 use ferrogram_core::{
     Attachment, BotApiClient, ChatId, ChatKind, ConnectionMode, FolderId, TelegramWorkspace,
     TopicId, UserId,
 };
-use ferrogram_dock::{FerroGramDockController, WorkspacePreset};
+use ferrogram_dock::{
+    FerroGramDockController, WorkspacePreset, DOC_INITIAL_CODE, DOC_INITIAL_MARKDOWN,
+    DOC_INITIAL_PDF, PANE_CHATS, PANE_CONTACTS, PANE_SEARCH, PANE_TELEMETRY, PANE_VOICE_STAGE,
+};
 use ferrogram_theme::{FerroGramTheme, ThemePreset};
 use ferroui_base::ferro_thread_local;
 use ferroui_controls::Application;
 use ferroui_view::prelude::*;
+use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// Stored code document opened in a FerroText dock tab.
+const SETTINGS_STORAGE_KEY: &str = "ferrogram_settings_v1";
+
+/// Stored code document opened in FerroText (dock tab or mobile detail view).
 #[derive(Clone, Debug)]
 pub struct OpenCodeDoc {
     pub id: String,
@@ -25,7 +35,7 @@ pub struct OpenCodeDoc {
     pub code: String,
 }
 
-/// Stored PDF document opened in a PDF Viewer dock tab.
+/// Stored PDF document opened in the Pure-Rust PDF Viewer.
 #[derive(Clone, Debug)]
 pub struct OpenPdfDoc {
     pub id: String,
@@ -34,7 +44,7 @@ pub struct OpenPdfDoc {
     pub bytes: Rc<Vec<u8>>,
 }
 
-/// Stored Markdown article/note opened in a Markdown Studio dock tab.
+/// Stored Markdown article/note opened in Markdown Studio.
 #[derive(Clone, Debug)]
 pub struct OpenMarkdownDoc {
     pub id: String,
@@ -42,50 +52,184 @@ pub struct OpenMarkdownDoc {
     pub markdown: String,
 }
 
+/// Responsive layout tier derived from actual window / browser canvas width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewportMode {
+    /// Narrow phones & portrait tablets (`width < 760px`), e.g. iPhone 390×844.
+    Mobile,
+    /// Landscape phones & compact tablets (`760px <= width < 1140px`), e.g. iPhone 844×390.
+    Tablet,
+    /// Full desktop widescreen (`width >= 1140px`), e.g. 1440×900.
+    Desktop,
+}
+
+impl ViewportMode {
+    pub fn from_width(w: f64) -> Self {
+        if w < 760.0 {
+            Self::Mobile
+        } else if w < 1140.0 {
+            Self::Tablet
+        } else {
+            Self::Desktop
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mobile => "mobile",
+            Self::Tablet => "tablet",
+            Self::Desktop => "desktop",
+        }
+    }
+}
+
+/// Primary WinUI 3 `NavigationView` destinations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavDestination {
+    Chats,
+    Contacts,
+    Search,
+    FerroText,
+    PdfViewer,
+    MarkdownStudio,
+    VoiceStage,
+    Telemetry,
+    Settings,
+}
+
+impl NavDestination {
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Chats => "chats",
+            Self::Contacts => "contacts",
+            Self::Search => "search",
+            Self::FerroText => "code",
+            Self::PdfViewer => "pdf",
+            Self::MarkdownStudio => "markdown",
+            Self::VoiceStage => "voice",
+            Self::Telemetry => "telemetry",
+            Self::Settings => "settings",
+        }
+    }
+
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        match tag {
+            "chats" => Some(Self::Chats),
+            "contacts" => Some(Self::Contacts),
+            "search" => Some(Self::Search),
+            "code" | "ferrotext" => Some(Self::FerroText),
+            "pdf" => Some(Self::PdfViewer),
+            "markdown" | "md" => Some(Self::MarkdownStudio),
+            "voice" => Some(Self::VoiceStage),
+            "telemetry" => Some(Self::Telemetry),
+            "settings" => Some(Self::Settings),
+            _ => None,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Chats => "Chats",
+            Self::Contacts => "Contacts",
+            Self::Search => "Global Search",
+            Self::FerroText => "FerroText IDE",
+            Self::PdfViewer => "PDF Viewer",
+            Self::MarkdownStudio => "Markdown Studio",
+            Self::VoiceStage => "Voice Stage",
+            Self::Telemetry => "Activity Telemetry",
+            Self::Settings => "Settings",
+        }
+    }
+}
+
+/// Pushed full-screen detail view on Mobile (`width < 760px`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MobileDetail {
+    None,
+    Chat(ChatId),
+    SharedFiles(ChatId),
+    Code(String),
+    Pdf(String),
+    Markdown(String),
+}
+
 /// Modal dialog currently displayed over the workspace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModalKind {
     None,
-    ConnectTelegram,
     NewChat,
-    Settings,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct PersistedSettings {
+    demo_mode: bool,
+    theme: String,
+    compact_density: bool,
+    layout_preset: String,
 }
 
 /// Central shared state of a running FerroGram session.
 pub struct AppState {
     pub workspace: RefCell<TelegramWorkspace>,
+    pub telegram: Rc<TelegramService>,
     pub revision: Signal<u64>,
+    /// Offline showcase mode — strictly OFF by default, toggled via Settings switch.
+    pub demo_mode: Signal<bool>,
+    /// When on the Real Telegram Login screen, allows opening Settings directly to flip Demo Mode or configure API keys.
+    pub show_settings_on_login: Signal<bool>,
     pub theme_preset: Signal<ThemePreset>,
     pub compact_density: Signal<bool>,
     pub layout_preset: Signal<WorkspacePreset>,
+    pub active_nav: Signal<NavDestination>,
+    pub mobile_detail: Signal<MobileDetail>,
+    pub tablet_show_inspector: Signal<bool>,
+    pub viewport_width: Signal<f64>,
+    pub viewport_height: Signal<f64>,
     pub active_modal: Signal<ModalKind>,
     pub toast: Signal<Option<String>>,
     pub code_docs: RefCell<HashMap<String, OpenCodeDoc>>,
     pub pdf_docs: RefCell<HashMap<String, OpenPdfDoc>>,
     pub md_docs: RefCell<HashMap<String, OpenMarkdownDoc>>,
+    pub active_code_id: Signal<String>,
+    pub active_pdf_id: Signal<String>,
+    pub active_md_id: Signal<String>,
     pub dock: RefCell<Option<Rc<FerroGramDockController>>>,
     pub renderer_label: RefCell<String>,
 }
 
 ferro_thread_local! {
     static HTTP_FETCHER: RefCell<Option<HttpFetcher>> = const { RefCell::new(None) };
-    static INITIAL_THEME: RefCell<ThemePreset> = const { RefCell::new(ThemePreset::TelegramCobalt) };
-    static INITIAL_PRESET: RefCell<WorkspacePreset> = const { RefCell::new(WorkspacePreset::DeveloperIde) };
+    static INITIAL_THEME: RefCell<Option<ThemePreset>> = const { RefCell::new(None) };
+    static INITIAL_PRESET: RefCell<Option<WorkspacePreset>> = const { RefCell::new(None) };
+    static INITIAL_DEMO_MODE: RefCell<Option<bool>> = const { RefCell::new(None) };
+    static INITIAL_VIEWPORT: RefCell<(f64, f64)> = const { RefCell::new((1440.0, 900.0)) };
     static RENDERER_TAG: RefCell<String> = const { RefCell::new(String::new()) };
     static ACTIVE_STATE: RefCell<Option<Rc<AppState>>> = const { RefCell::new(None) };
 }
 
-/// Registers a platform HTTP bridge (browser `fetch` or desktop HTTP) for live Telegram Bot API calls.
+/// Registers a platform HTTP bridge (browser `fetch` or desktop HTTP) for optional Bot API calls.
 pub fn set_http_fetcher(fetcher: HttpFetcher) {
     HTTP_FETCHER.with(|slot| *slot.borrow_mut() = Some(fetcher));
 }
 
 pub fn set_initial_theme(preset: ThemePreset) {
-    INITIAL_THEME.with(|slot| *slot.borrow_mut() = preset);
+    INITIAL_THEME.with(|slot| *slot.borrow_mut() = Some(preset));
 }
 
 pub fn set_initial_preset(preset: WorkspacePreset) {
-    INITIAL_PRESET.with(|slot| *slot.borrow_mut() = preset);
+    INITIAL_PRESET.with(|slot| *slot.borrow_mut() = Some(preset));
+}
+
+/// Explicitly overrides initial Demo Mode (e.g. `?demo=1` in URL or `--demo` on desktop CLI).
+pub fn set_initial_demo_mode(enabled: bool) {
+    INITIAL_DEMO_MODE.with(|slot| *slot.borrow_mut() = Some(enabled));
+}
+
+/// Sets the initial viewport dimensions known before first layout pass (e.g. browser `innerWidth/Height`).
+pub fn set_initial_viewport(width: f64, height: f64) {
+    if width > 100.0 && height > 100.0 {
+        INITIAL_VIEWPORT.with(|slot| *slot.borrow_mut() = (width, height));
+    }
 }
 
 pub fn set_renderer_label(label: impl Into<String>) {
@@ -96,75 +240,118 @@ pub fn active_state() -> Option<Rc<AppState>> {
     ACTIVE_STATE.with(|slot| slot.borrow().clone())
 }
 
-impl AppState {
-    pub fn new() -> Rc<Self> {
-        let ws = TelegramWorkspace::new();
-        let mut code_docs = HashMap::new();
-        let mut pdf_docs = HashMap::new();
-        let mut md_docs = HashMap::new();
+fn index_workspace_attachments(
+    ws: &TelegramWorkspace,
+) -> (
+    HashMap<String, OpenCodeDoc>,
+    HashMap<String, OpenPdfDoc>,
+    HashMap<String, OpenMarkdownDoc>,
+) {
+    let mut code_docs = HashMap::new();
+    let mut pdf_docs = HashMap::new();
+    let mut md_docs = HashMap::new();
 
-        // Pre-index all embedded attachments so initial FerroDock tabs render immediately!
-        for chat in &ws.chats {
-            for msg in &chat.messages {
-                if let Some(att) = &msg.attachment {
-                    match att {
-                        Attachment::CodeSnippet {
-                            id,
-                            filename,
-                            language,
-                            code,
-                            ..
-                        } => {
-                            code_docs.insert(
-                                id.clone(),
-                                OpenCodeDoc {
-                                    id: id.clone(),
-                                    filename: filename.clone(),
-                                    language: language.clone(),
-                                    code: code.clone(),
-                                },
-                            );
-                        }
-                        Attachment::PdfDocument {
-                            id,
-                            title,
-                            filename,
-                            bytes,
-                            ..
-                        } => {
-                            pdf_docs.insert(
-                                id.clone(),
-                                OpenPdfDoc {
-                                    id: id.clone(),
-                                    title: title.clone(),
-                                    filename: filename.clone(),
-                                    bytes: Rc::new(bytes.clone()),
-                                },
-                            );
-                        }
-                        Attachment::MarkdownArticle {
-                            id,
-                            title,
-                            markdown,
-                            ..
-                        } => {
-                            md_docs.insert(
-                                id.clone(),
-                                OpenMarkdownDoc {
-                                    id: id.clone(),
-                                    title: title.clone(),
-                                    markdown: markdown.clone(),
-                                },
-                            );
-                        }
-                        _ => {}
+    for chat in &ws.chats {
+        for msg in &chat.messages {
+            if let Some(att) = &msg.attachment {
+                match att {
+                    Attachment::CodeSnippet {
+                        id,
+                        filename,
+                        language,
+                        code,
+                        ..
+                    } => {
+                        code_docs.insert(
+                            id.clone(),
+                            OpenCodeDoc {
+                                id: id.clone(),
+                                filename: filename.clone(),
+                                language: language.clone(),
+                                code: code.clone(),
+                            },
+                        );
                     }
+                    Attachment::PdfDocument {
+                        id,
+                        title,
+                        filename,
+                        bytes,
+                        ..
+                    } => {
+                        pdf_docs.insert(
+                            id.clone(),
+                            OpenPdfDoc {
+                                id: id.clone(),
+                                title: title.clone(),
+                                filename: filename.clone(),
+                                bytes: Rc::new(bytes.clone()),
+                            },
+                        );
+                    }
+                    Attachment::MarkdownArticle {
+                        id,
+                        title,
+                        markdown,
+                        ..
+                    } => {
+                        md_docs.insert(
+                            id.clone(),
+                            OpenMarkdownDoc {
+                                id: id.clone(),
+                                title: title.clone(),
+                                markdown: markdown.clone(),
+                            },
+                        );
+                    }
+                    _ => {}
                 }
             }
         }
+    }
+    (code_docs, pdf_docs, md_docs)
+}
 
-        let initial_theme = INITIAL_THEME.with(|s| *s.borrow());
-        let initial_preset = INITIAL_PRESET.with(|s| *s.borrow());
+fn preset_from_name(name: &str) -> WorkspacePreset {
+    match name.to_ascii_lowercase().as_str() {
+        "classic" | "telegramclassic" => WorkspacePreset::TelegramClassic,
+        "docs" | "pdf" | "documentstudio" => WorkspacePreset::DocumentStudio,
+        "focus" | "focuschat" => WorkspacePreset::FocusChat,
+        _ => WorkspacePreset::DeveloperIde,
+    }
+}
+
+impl AppState {
+    pub fn new() -> Rc<Self> {
+        let saved = storage_get(SETTINGS_STORAGE_KEY)
+            .and_then(|json| serde_json::from_str::<PersistedSettings>(&json).ok());
+
+        // Demo mode is strictly OFF by default unless persisted ON or explicitly forced via ?demo=1 / --demo
+        let demo_enabled = INITIAL_DEMO_MODE
+            .with(|s| *s.borrow())
+            .or_else(|| saved.as_ref().map(|p| p.demo_mode))
+            .unwrap_or(false);
+
+        let initial_theme = INITIAL_THEME
+            .with(|s| *s.borrow())
+            .or_else(|| saved.as_ref().and_then(|p| ThemePreset::from_name(&p.theme)))
+            .unwrap_or(ThemePreset::TelegramCobalt);
+
+        let initial_preset = INITIAL_PRESET
+            .with(|s| *s.borrow())
+            .or_else(|| saved.as_ref().map(|p| preset_from_name(&p.layout_preset)))
+            .unwrap_or(WorkspacePreset::DeveloperIde);
+
+        let initial_compact = saved.as_ref().map(|p| p.compact_density).unwrap_or(false);
+        let (init_w, init_h) = INITIAL_VIEWPORT.with(|s| *s.borrow());
+
+        let ws = if demo_enabled {
+            TelegramWorkspace::new()
+        } else {
+            TelegramWorkspace::new_live_empty()
+        };
+        let (code_docs, pdf_docs, md_docs) = index_workspace_attachments(&ws);
+
         let renderer_tag = RENDERER_TAG.with(|s| {
             let v = s.borrow().clone();
             if v.is_empty() {
@@ -174,22 +361,77 @@ impl AppState {
             }
         });
 
+        let telegram = TelegramService::new();
+
         let state = Rc::new(Self {
             workspace: RefCell::new(ws),
+            telegram: telegram.clone(),
             revision: signal(1u64),
+            demo_mode: signal(demo_enabled),
+            show_settings_on_login: signal(false),
             theme_preset: signal(initial_theme),
-            compact_density: signal(false),
+            compact_density: signal(initial_compact),
             layout_preset: signal(initial_preset),
+            active_nav: signal(NavDestination::Chats),
+            mobile_detail: signal(MobileDetail::None),
+            tablet_show_inspector: signal(false),
+            viewport_width: signal(init_w),
+            viewport_height: signal(init_h),
             active_modal: signal(ModalKind::None),
             toast: signal(None),
             code_docs: RefCell::new(code_docs),
             pdf_docs: RefCell::new(pdf_docs),
             md_docs: RefCell::new(md_docs),
+            active_code_id: signal("code-progpu".to_string()),
+            active_pdf_id: signal("pdf-architecture".to_string()),
+            active_md_id: signal("md-release-notes".to_string()),
             dock: RefCell::new(None),
             renderer_label: RefCell::new(renderer_tag),
         });
+        telegram.attach_app(&state);
         ACTIVE_STATE.with(|slot| *slot.borrow_mut() = Some(state.clone()));
+
+        // Start MTProto 2.0 connection immediately on startup if a platform socket bridge is registered
+        telegram.connect_if_needed();
+
         state
+    }
+
+    pub fn viewport_mode(&self) -> ViewportMode {
+        ViewportMode::from_width(self.viewport_width.get())
+    }
+
+    pub fn is_workspace_unlocked(&self) -> bool {
+        self.demo_mode.get()
+            || self.telegram.is_authorized()
+            || matches!(
+                self.workspace.borrow().connection_mode,
+                ConnectionMode::TelegramBotApi { connected: true, .. }
+            )
+    }
+
+    pub fn update_viewport(&self, width: f64, height: f64) {
+        if width < 100.0 || height < 100.0 {
+            return;
+        }
+        let prev_w = self.viewport_width.get();
+        let prev_h = self.viewport_height.get();
+        if (prev_w - width).abs() >= 2.0 || (prev_h - height).abs() >= 2.0 {
+            self.viewport_width.set(width);
+            self.viewport_height.set(height);
+        }
+    }
+
+    pub fn persist_settings(&self) {
+        let settings = PersistedSettings {
+            demo_mode: self.demo_mode.get(),
+            theme: self.theme_preset.get().short_name().to_string(),
+            compact_density: self.compact_density.get(),
+            layout_preset: self.layout_preset.get().short_label().to_string(),
+        };
+        if let Ok(json) = serde_json::to_string(&settings) {
+            storage_set(SETTINGS_STORAGE_KEY, &json);
+        }
     }
 
     pub fn bump(&self) {
@@ -198,6 +440,131 @@ impl AppState {
 
     pub fn notify(&self, message: impl Into<String>) {
         self.toast.set(Some(message.into()));
+    }
+
+    /// Toggles Demo Mode strictly via the Settings switch (or test helper).
+    /// When enabled, loads the full offline showcase workspace (`TelegramWorkspace::new()`);
+    /// when disabled, returns to the live Telegram workspace (or Login screen if signed out).
+    pub fn set_demo_mode(&self, enabled: bool) {
+        if self.demo_mode.get() == enabled {
+            return;
+        }
+        self.demo_mode.set(enabled);
+        self.show_settings_on_login.set(false);
+        self.mobile_detail.set(MobileDetail::None);
+
+        if enabled {
+            let ws = TelegramWorkspace::new();
+            let (code_docs, pdf_docs, md_docs) = index_workspace_attachments(&ws);
+            *self.workspace.borrow_mut() = ws;
+            *self.code_docs.borrow_mut() = code_docs;
+            *self.pdf_docs.borrow_mut() = pdf_docs;
+            *self.md_docs.borrow_mut() = md_docs;
+            self.active_code_id.set("code-progpu".to_string());
+            self.active_pdf_id.set("pdf-architecture".to_string());
+            self.active_md_id.set("md-release-notes".to_string());
+            if let Some(dock) = self.dock.borrow().as_ref() {
+                dock.apply_preset(self.layout_preset.get());
+            }
+            self.notify("Demo Mode ON — showcasing offline workspace");
+        } else {
+            let ws = TelegramWorkspace::new_live_empty();
+            *self.workspace.borrow_mut() = ws;
+            self.code_docs.borrow_mut().clear();
+            self.pdf_docs.borrow_mut().clear();
+            self.md_docs.borrow_mut().clear();
+            if self.telegram.is_authorized() {
+                self.telegram.sync_full_workspace();
+                self.notify("Demo Mode OFF — syncing live Telegram");
+            } else {
+                self.notify("Demo Mode OFF — sign in to real Telegram");
+            }
+        }
+        self.persist_settings();
+        self.bump();
+    }
+
+    /// Navigates to a top-level `NavigationView` destination across Desktop, Tablet, and Mobile.
+    pub fn navigate(&self, dest: NavDestination) {
+        self.active_nav.set(dest);
+        self.mobile_detail.set(MobileDetail::None);
+
+        // On Desktop wide mode, map tool destinations onto FerroDock tabs when leaving Settings
+        if self.viewport_mode() == ViewportMode::Desktop {
+            if let Some(dock) = self.dock.borrow().as_ref() {
+                match dest {
+                    NavDestination::Chats => dock.focus_tool(PANE_CHATS),
+                    NavDestination::Contacts => dock.focus_tool(PANE_CONTACTS),
+                    NavDestination::Search => dock.focus_tool(PANE_SEARCH),
+                    NavDestination::FerroText => {
+                        let key = self.active_code_id.get();
+                        let pane_id = if self.code_docs.borrow().contains_key(&key) {
+                            format!("code:{key}")
+                        } else {
+                            DOC_INITIAL_CODE.to_string()
+                        };
+                        dock.open_or_focus_document(&pane_id, "FerroText IDE");
+                    }
+                    NavDestination::PdfViewer => {
+                        let key = self.active_pdf_id.get();
+                        let pane_id = if self.pdf_docs.borrow().contains_key(&key) {
+                            format!("pdf:{key}")
+                        } else {
+                            DOC_INITIAL_PDF.to_string()
+                        };
+                        dock.open_or_focus_document(&pane_id, "PDF Viewer");
+                    }
+                    NavDestination::MarkdownStudio => {
+                        let key = self.active_md_id.get();
+                        let pane_id = if self.md_docs.borrow().contains_key(&key) {
+                            format!("md:{key}")
+                        } else {
+                            DOC_INITIAL_MARKDOWN.to_string()
+                        };
+                        dock.open_or_focus_document(&pane_id, "Markdown Studio");
+                    }
+                    NavDestination::VoiceStage => dock.focus_tool(PANE_VOICE_STAGE),
+                    NavDestination::Telemetry => dock.focus_tool(PANE_TELEMETRY),
+                    NavDestination::Settings => {}
+                }
+            }
+        }
+        self.bump();
+    }
+
+    /// Pops one level back on mobile detail stack or returns from Settings.
+    pub fn navigate_back(&self) {
+        if !self.is_workspace_unlocked() && self.show_settings_on_login.get() {
+            self.show_settings_on_login.set(false);
+            self.bump();
+            return;
+        }
+        match self.mobile_detail.get() {
+            MobileDetail::SharedFiles(_)
+            | MobileDetail::Code(_)
+            | MobileDetail::Pdf(_)
+            | MobileDetail::Markdown(_) => {
+                if self.active_nav.get() == NavDestination::Chats {
+                    let active_cid = self.workspace.borrow().active_chat_id;
+                    if matches!(self.mobile_detail.get(), MobileDetail::SharedFiles(_)) {
+                        self.mobile_detail.set(MobileDetail::Chat(active_cid));
+                    } else {
+                        self.mobile_detail.set(MobileDetail::None);
+                    }
+                } else {
+                    self.mobile_detail.set(MobileDetail::None);
+                }
+            }
+            MobileDetail::Chat(_) => {
+                self.mobile_detail.set(MobileDetail::None);
+            }
+            MobileDetail::None => {
+                if self.active_nav.get() != NavDestination::Chats {
+                    self.active_nav.set(NavDestination::Chats);
+                }
+            }
+        }
+        self.bump();
     }
 
     /// Switches the WinUI 3 custom theme preset dynamically across the whole app.
@@ -214,19 +581,23 @@ impl AppState {
             2,
             "OK",
         );
+        self.persist_settings();
         self.notify(format!("Theme: {}", preset.label()));
         self.bump();
     }
 
-    /// Toggles between WinUI 3 Normal and Compact density modes.
-    pub fn toggle_density(&self) {
-        let next = !self.compact_density.get();
-        self.compact_density.set(next);
+    /// Sets WinUI 3 Normal vs Compact density explicitly.
+    pub fn set_compact_density(&self, compact: bool) {
+        if self.compact_density.get() == compact {
+            return;
+        }
+        self.compact_density.set(compact);
         let preset = self.theme_preset.get();
         if let Some(app) = Application::current() {
-            FerroGramTheme::apply(&app, preset, next);
+            FerroGramTheme::apply(&app, preset, compact);
         }
-        self.notify(if next {
+        self.persist_settings();
+        self.notify(if compact {
             "Density: WinUI 3 Compact"
         } else {
             "Density: WinUI 3 Normal"
@@ -234,7 +605,12 @@ impl AppState {
         self.bump();
     }
 
-    /// Applies one of the 4 FerroDock workspace presets.
+    /// Toggles between WinUI 3 Normal and Compact density modes.
+    pub fn toggle_density(&self) {
+        self.set_compact_density(!self.compact_density.get());
+    }
+
+    /// Applies one of the 4 FerroDock workspace presets (used on Desktop wide mode).
     pub fn set_layout_preset(&self, preset: WorkspacePreset) {
         self.layout_preset.set(preset);
         if let Some(dock) = self.dock.borrow().as_ref() {
@@ -247,17 +623,19 @@ impl AppState {
             4,
             "OK",
         );
+        self.persist_settings();
         self.notify(format!("Layout: {}", preset.label()));
         self.bump();
     }
 
-    /// Selects a chat folder in the Chats TreeDataGrid.
+    /// Selects a chat folder in the Chats list.
     pub fn select_folder(&self, folder_id: FolderId) {
         self.workspace.borrow_mut().active_folder_id = folder_id;
         self.bump();
     }
 
-    /// Selects a chat (and optional forum topic) and opens/focuses its FerroDock document tab.
+    /// Selects a chat (and optional forum topic), pushes detail view on Mobile, opens dock tab on Desktop,
+    /// and fetches real Telegram history when connected live!
     pub fn open_chat(&self, chat_id: ChatId, topic_id: Option<TopicId>) {
         let title = {
             let mut ws = self.workspace.borrow_mut();
@@ -266,8 +644,20 @@ impl AppState {
                 .map(|c| c.title.clone())
                 .unwrap_or_else(|| format!("Chat {}", chat_id.0))
         };
-        if let Some(dock) = self.dock.borrow().as_ref() {
+        if self.active_nav.get() == NavDestination::Settings
+            || self.active_nav.get() == NavDestination::Contacts
+            || self.active_nav.get() == NavDestination::Search
+        {
+            self.active_nav.set(NavDestination::Chats);
+        }
+        if self.viewport_mode() == ViewportMode::Mobile {
+            self.mobile_detail.set(MobileDetail::Chat(chat_id));
+        } else if let Some(dock) = self.dock.borrow().as_ref() {
             dock.open_or_focus_document(&format!("chat:{}", chat_id.0), &title);
+        }
+        // Fetch live Telegram message history if signed into real Telegram
+        if !self.demo_mode.get() && self.telegram.is_authorized() {
+            self.telegram.load_chat_history(chat_id);
         }
         self.bump();
     }
@@ -278,8 +668,8 @@ impl AppState {
         self.open_chat(chat_id, None);
     }
 
-    /// Opens a Code Snippet (FerroText), PDF Document (PDF Viewer), or Markdown Article
-    /// (Markdown Studio) in its own dedicated FerroDock tab!
+    /// Opens a Code Snippet (FerroText), PDF Document (PDF Viewer), or Markdown Article (Markdown Studio).
+    /// If the attachment is a real Telegram cloud document not yet downloaded, initiates live `upload.getFile`!
     pub fn open_artifact(&self, req: OpenArtifactRequest) {
         match req {
             OpenArtifactRequest::Code {
@@ -288,19 +678,35 @@ impl AppState {
                 language,
                 code,
             } => {
+                if !self.demo_mode.get()
+                    && code.starts_with("// Tap 'Open in FerroText' to download")
+                    && self.telegram.download_document(&id)
+                {
+                    return;
+                }
                 let tab_title = format!("FerroText: {filename}");
                 let pane_id = format!("code:{id}");
+                self.active_code_id.set(id.clone());
                 self.code_docs.borrow_mut().insert(
                     id.clone(),
                     OpenCodeDoc {
-                        id,
+                        id: id.clone(),
                         filename,
                         language,
                         code,
                     },
                 );
-                if let Some(dock) = self.dock.borrow().as_ref() {
-                    dock.open_or_focus_document(&pane_id, &tab_title);
+                match self.viewport_mode() {
+                    ViewportMode::Mobile => self.mobile_detail.set(MobileDetail::Code(id)),
+                    ViewportMode::Tablet => self.active_nav.set(NavDestination::FerroText),
+                    ViewportMode::Desktop => {
+                        if self.active_nav.get() == NavDestination::Settings {
+                            self.active_nav.set(NavDestination::Chats);
+                        }
+                        if let Some(dock) = self.dock.borrow().as_ref() {
+                            dock.open_or_focus_document(&pane_id, &tab_title);
+                        }
+                    }
                 }
                 self.notify(format!("Opened {tab_title}"));
             }
@@ -310,19 +716,32 @@ impl AppState {
                 filename,
                 bytes,
             } => {
+                if !self.demo_mode.get() && bytes.is_empty() && self.telegram.download_document(&id) {
+                    return;
+                }
                 let tab_title = format!("PDF: {title}");
                 let pane_id = format!("pdf:{id}");
+                self.active_pdf_id.set(id.clone());
                 self.pdf_docs.borrow_mut().insert(
                     id.clone(),
                     OpenPdfDoc {
-                        id,
+                        id: id.clone(),
                         title,
                         filename,
                         bytes,
                     },
                 );
-                if let Some(dock) = self.dock.borrow().as_ref() {
-                    dock.open_or_focus_document(&pane_id, &tab_title);
+                match self.viewport_mode() {
+                    ViewportMode::Mobile => self.mobile_detail.set(MobileDetail::Pdf(id)),
+                    ViewportMode::Tablet => self.active_nav.set(NavDestination::PdfViewer),
+                    ViewportMode::Desktop => {
+                        if self.active_nav.get() == NavDestination::Settings {
+                            self.active_nav.set(NavDestination::Chats);
+                        }
+                        if let Some(dock) = self.dock.borrow().as_ref() {
+                            dock.open_or_focus_document(&pane_id, &tab_title);
+                        }
+                    }
                 }
                 self.notify(format!("Opened {tab_title}"));
             }
@@ -331,18 +750,34 @@ impl AppState {
                 title,
                 markdown,
             } => {
+                if !self.demo_mode.get()
+                    && markdown.is_empty()
+                    && self.telegram.download_document(&id)
+                {
+                    return;
+                }
                 let tab_title = format!("MD: {title}");
                 let pane_id = format!("md:{id}");
+                self.active_md_id.set(id.clone());
                 self.md_docs.borrow_mut().insert(
                     id.clone(),
                     OpenMarkdownDoc {
-                        id,
+                        id: id.clone(),
                         title,
                         markdown,
                     },
                 );
-                if let Some(dock) = self.dock.borrow().as_ref() {
-                    dock.open_or_focus_document(&pane_id, &tab_title);
+                match self.viewport_mode() {
+                    ViewportMode::Mobile => self.mobile_detail.set(MobileDetail::Markdown(id)),
+                    ViewportMode::Tablet => self.active_nav.set(NavDestination::MarkdownStudio),
+                    ViewportMode::Desktop => {
+                        if self.active_nav.get() == NavDestination::Settings {
+                            self.active_nav.set(NavDestination::Chats);
+                        }
+                        if let Some(dock) = self.dock.borrow().as_ref() {
+                            dock.open_or_focus_document(&pane_id, &tab_title);
+                        }
+                    }
                 }
                 self.notify(format!("Opened {tab_title}"));
             }
@@ -352,6 +787,7 @@ impl AppState {
 
     /// Handles all message-level actions (react, pin, forward, delete, poll vote, bot callback).
     pub fn handle_message_action(&self, chat_id: ChatId, action: MessageAction) {
+        let live_tg = !self.demo_mode.get() && self.telegram.is_authorized();
         let mut ws = self.workspace.borrow_mut();
         match action {
             MessageAction::TogglePin(mid) => {
@@ -364,20 +800,37 @@ impl AppState {
                 });
             }
             MessageAction::ForwardToSaved(mid) => {
-                let _ = ws.forward_message(chat_id, mid, ChatId(1005));
+                let saved_id = ws
+                    .chats
+                    .iter()
+                    .find(|c| matches!(c.kind, ChatKind::SavedMessages))
+                    .map(|c| c.id)
+                    .unwrap_or(ChatId(1005));
+                let _ = ws.forward_message(chat_id, mid, saved_id);
                 drop(ws);
                 self.notify("Forwarded to Saved Messages");
             }
             MessageAction::Delete(mid) => {
                 ws.delete_message(chat_id, mid);
                 drop(ws);
+                if live_tg {
+                    self.telegram.delete_message(mid);
+                }
                 self.notify("Deleted message");
             }
             MessageAction::ToggleReaction(mid, emoji) => {
                 ws.toggle_reaction(chat_id, mid, &emoji);
+                drop(ws);
+                if live_tg {
+                    self.telegram.send_reaction(chat_id, mid, Some(&emoji));
+                }
             }
             MessageAction::VotePoll(mid, idx) => {
                 ws.vote_poll(chat_id, mid, idx);
+                drop(ws);
+                if live_tg {
+                    self.telegram.send_poll_vote(chat_id, mid, idx);
+                }
             }
             MessageAction::BotCallback(data) => {
                 ws.handle_bot_command(chat_id, &data);
@@ -387,8 +840,9 @@ impl AppState {
         self.bump();
     }
 
-    /// Handles sending or editing a message from the composer (and optionally mirrors via Bot API).
+    /// Handles sending or editing a message from the composer (dispatches live via MTProto 2.0 or Bot API).
     pub fn handle_composer_submit(self: &Rc<Self>, chat_id: ChatId, submit: ComposerSubmit) {
+        let live_tg = !self.demo_mode.get() && self.telegram.is_authorized();
         match submit {
             ComposerSubmit::Send {
                 text,
@@ -396,7 +850,6 @@ impl AppState {
                 attachment,
                 scheduled,
             } => {
-                // Index newly sent attachments so clicking them opens directly in FerroDock
                 if let Some(att) = &attachment {
                     match att {
                         Attachment::CodeSnippet { id, filename, language, code, .. } => {
@@ -435,12 +888,25 @@ impl AppState {
                     }
                 }
                 let mirror_text = text.clone();
-                self.workspace
-                    .borrow_mut()
-                    .send_message(chat_id, text, reply_to, attachment, scheduled);
+                let reply_to_id = reply_to.as_ref().map(|r| r.message_id);
+                let local_mid = self.workspace.borrow_mut().send_message(
+                    chat_id,
+                    text,
+                    reply_to,
+                    attachment,
+                    scheduled,
+                );
                 self.bump();
 
-                // If connected to a live Telegram Bot API session, forward text to Telegram!
+                if live_tg && !mirror_text.trim().is_empty() {
+                    if let Some(mid) = local_mid {
+                        self.telegram
+                            .send_text_message(chat_id, mid, &mirror_text, reply_to_id);
+                    }
+                    return;
+                }
+
+                // Optional Bot API HTTP mirroring if signed in via Bot API HTTP
                 let live_cfg = match &self.workspace.borrow().connection_mode {
                     ConnectionMode::TelegramBotApi {
                         bot_token,
@@ -495,9 +961,13 @@ impl AppState {
                 message_id,
                 new_text,
             } => {
+                let edit_copy = new_text.clone();
                 self.workspace
                     .borrow_mut()
                     .edit_message(chat_id, message_id, new_text);
+                if live_tg {
+                    self.telegram.edit_message(chat_id, message_id, &edit_copy);
+                }
                 self.notify("Message edited");
                 self.bump();
             }
@@ -517,7 +987,8 @@ impl AppState {
                 code: code.clone(),
             },
         );
-        self.workspace.borrow_mut().send_message(
+        let msg_text = format!("Shared `{filename}` from **FerroText** (`{language}`):\n```{language}\n{code}\n```");
+        let mid = self.workspace.borrow_mut().send_message(
             active_chat,
             format!("Shared `{filename}` from **FerroText** (`{language}`):"),
             None,
@@ -530,6 +1001,12 @@ impl AppState {
             }),
             None,
         );
+        if !self.demo_mode.get() && self.telegram.is_authorized() {
+            if let Some(mid) = mid {
+                self.telegram
+                    .send_text_message(active_chat, mid, &msg_text, None);
+            }
+        }
         self.notify(format!("Sent {filename} to active chat"));
         self.bump();
     }
@@ -538,6 +1015,7 @@ impl AppState {
     pub fn publish_markdown_from_studio(&self, title: String, markdown: String) {
         let active_chat = self.workspace.borrow().active_chat_id;
         let id = format!("md-wb-{}", self.revision.get());
+        let plain_copy = format!("{title}\n\n{markdown}");
         self.md_docs.borrow_mut().insert(
             id.clone(),
             OpenMarkdownDoc {
@@ -546,7 +1024,7 @@ impl AppState {
                 markdown: markdown.clone(),
             },
         );
-        self.workspace.borrow_mut().send_message(
+        let mid = self.workspace.borrow_mut().send_message(
             active_chat,
             format!("Published **Markdown Studio** note: *{title}*"),
             None,
@@ -554,19 +1032,29 @@ impl AppState {
                 id,
                 title: title.clone(),
                 subtitle: "Authored live in FerroGram Markdown Studio".to_string(),
-                author: "Alex Nowak".to_string(),
+                author: self.workspace.borrow().current_user.full_name(),
                 read_minutes: 2,
                 markdown,
             }),
             None,
         );
+        if !self.demo_mode.get() && self.telegram.is_authorized() {
+            if let Some(mid) = mid {
+                self.telegram
+                    .send_text_message(active_chat, mid, &plain_copy, None);
+            }
+        }
         self.notify(format!("Posted \"{title}\" to active chat"));
         self.bump();
     }
 
-    /// Handles chat header quick toggles (pin / mute / archive / call).
+    /// Handles chat header quick toggles (back / pin / mute / archive / call / info).
     pub fn handle_chat_toggle(&self, chat_id: ChatId, action: &'static str) {
         match action {
+            "back" => {
+                self.navigate_back();
+                return;
+            }
             "pin" => {
                 self.workspace.borrow_mut().toggle_pin_chat(chat_id);
                 self.notify("Toggled chat pin");
@@ -579,6 +1067,19 @@ impl AppState {
                 self.workspace.borrow_mut().toggle_archive_chat(chat_id);
                 self.notify("Toggled archive state");
             }
+            "info" => match self.viewport_mode() {
+                ViewportMode::Mobile => {
+                    self.mobile_detail.set(MobileDetail::SharedFiles(chat_id));
+                }
+                ViewportMode::Tablet => {
+                    self.tablet_show_inspector.update(|v| *v = !*v);
+                }
+                ViewportMode::Desktop => {
+                    if let Some(dock) = self.dock.borrow().as_ref() {
+                        dock.focus_tool(ferrogram_dock::PANE_SHARED_FILES);
+                    }
+                }
+            },
             "call" => {
                 {
                     let mut ws = self.workspace.borrow_mut();
@@ -590,8 +1091,13 @@ impl AppState {
                     ws.voice_call.chat_id = chat_id;
                     ws.voice_call.title = title;
                 }
-                if let Some(dock) = self.dock.borrow().as_ref() {
-                    dock.focus_tool(ferrogram_dock::PANE_VOICE_STAGE);
+                if self.viewport_mode() == ViewportMode::Desktop {
+                    if let Some(dock) = self.dock.borrow().as_ref() {
+                        dock.focus_tool(PANE_VOICE_STAGE);
+                    }
+                } else {
+                    self.active_nav.set(NavDestination::VoiceStage);
+                    self.mobile_detail.set(MobileDetail::None);
                 }
                 self.notify("Joined Voice Stage");
             }
@@ -713,9 +1219,13 @@ impl AppState {
                             Ok(resp) if resp.status < 300 => {
                                 match BotApiClient::parse_updates(&resp.body) {
                                     Ok(updates) => {
-                                        let count =
-                                            this.workspace.borrow_mut().ingest_bot_api_updates(updates);
-                                        this.notify(format!("Synced {count} new Telegram update(s)"));
+                                        let count = this
+                                            .workspace
+                                            .borrow_mut()
+                                            .ingest_bot_api_updates(updates);
+                                        this.notify(format!(
+                                            "Synced {count} new Telegram update(s)"
+                                        ));
                                     }
                                     Err(err) => this.notify(format!("Sync parse error: {err}")),
                                 }
@@ -730,7 +1240,7 @@ impl AppState {
         });
     }
 
-    /// Creates a brand new conversation and opens its FerroDock tab.
+    /// Creates a brand new local/demo conversation and opens it.
     pub fn create_new_chat(&self, title: String, kind: ChatKind, description: String) {
         let clean = title.trim().to_string();
         if clean.is_empty() {
@@ -754,9 +1264,20 @@ impl AppState {
             .as_ref()
             .map(|d| d.document_tab_count())
             .unwrap_or(0);
+        let auth_badge = self.telegram.auth_state.borrow().status_badge();
         serde_json::json!({
             "app": "FerroGram",
             "renderer": self.renderer_label.borrow().clone(),
+            "demoMode": self.demo_mode.get(),
+            "workspaceUnlocked": self.is_workspace_unlocked(),
+            "isAuthorized": self.telegram.is_authorized(),
+            "mtprotoStatus": auth_badge,
+            "showSettingsOnLogin": self.show_settings_on_login.get(),
+            "viewportWidth": self.viewport_width.get(),
+            "viewportHeight": self.viewport_height.get(),
+            "viewportMode": self.viewport_mode().label(),
+            "activeNav": self.active_nav.get().tag(),
+            "mobileDetail": format!("{:?}", self.mobile_detail.get()),
             "theme": self.theme_preset.get().label(),
             "compactDensity": self.compact_density.get(),
             "layoutPreset": self.layout_preset.get().label(),

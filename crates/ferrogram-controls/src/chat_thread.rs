@@ -21,6 +21,8 @@ use std::rc::Rc;
 pub fn ChatThreadView(
     chat: Chat,
     theme: ThemePreset,
+    show_back_button: bool,
+    compact_mode: bool,
     on_select_topic: ChatSelectCallback,
     on_message_action: MessageActionCallback,
     on_composer_submit: ComposerSubmitCallback,
@@ -54,13 +56,29 @@ pub fn ChatThreadView(
     }));
 
     let subtitle = match &chat.kind {
-        ChatKind::Private => format!("{} · online", chat.username),
-        ChatKind::Bot => format!("{} · interactive bot", chat.username),
-        ChatKind::SavedMessages => "Synced cloud messages, notes & pinned artifacts".to_string(),
-        ChatKind::SecretChat { fingerprint } => format!("◆ E2E Encrypted · Key {fingerprint}"),
-        ChatKind::Channel => format!("{} · {} subscribers", chat.username, chat.member_count),
+        ChatKind::Private => {
+            if chat.username.is_empty() {
+                "online".to_string()
+            } else {
+                format!("{} · online", chat.username)
+            }
+        }
+        ChatKind::Bot => format!("{} · bot", chat.username),
+        ChatKind::SavedMessages => "Cloud messages & saved notes".to_string(),
+        ChatKind::SecretChat { fingerprint } => format!("E2E · {fingerprint}"),
+        ChatKind::Channel => {
+            if chat.member_count > 0 {
+                format!("{} subscribers", chat.member_count)
+            } else {
+                "Channel".to_string()
+            }
+        }
         ChatKind::Group | ChatKind::Supergroup { .. } => {
-            format!("{} members, {} online", chat.member_count, chat.online_count)
+            if chat.member_count > 0 {
+                format!("{} members, {} online", chat.member_count, chat.online_count)
+            } else {
+                "Group".to_string()
+            }
         }
     };
 
@@ -79,27 +97,45 @@ pub fn ChatThreadView(
             row_definitions: [auto(), auto(), auto(), star(1.0), auto()],
             background: ThemePalette::color(p.window_bg),
 
-            // ── 1. WinUI 3 Chat Header ───────────────────────────────────────────────────────
+            // ── 1. WinUI 3 Responsive Chat Header ────────────────────────────────────────────
             Border {
                 Grid.row: 0,
                 background: ThemePalette::color(p.header_bg),
                 border_brush: ThemePalette::color(p.border_subtle),
                 border_thickness: (0.0, 0.0, 0.0, 1.0),
-                padding: (12.0, 8.0),
+                padding: if compact_mode { (8.0, 6.0) } else { (12.0, 8.0) },
                 Grid {
-                    column_definitions: [star(1.0), auto()],
+                    column_definitions: [auto(), star(1.0), auto()],
+                    if show_back_button {
+                        Button {
+                            Grid.column: 0,
+                            class: "fg-ghost",
+                            min_width: 40.0,
+                            min_height: 40.0,
+                            padding: (8.0, 6.0),
+                            margin: (0.0, 0.0, 6.0, 0.0),
+                            font_size: 16.0,
+                            font_weight: FontWeight::Bold,
+                            on_click: {
+                                let cb = on_chat_toggle.clone();
+                                move |_| (cb.0)(chat_id, "back")
+                            },
+                            "←"
+                        }
+                    }
+
                     Border {
-                        Grid.column: 0,
+                        Grid.column: 1,
                         clip_to_bounds: true,
                         vertical_alignment: VerticalAlignment::Center,
                         StackPanel {
                             orientation: Orientation::Horizontal,
-                            spacing: 10.0,
+                            spacing: if compact_mode { 8.0 } else { 10.0 },
                             vertical_alignment: VerticalAlignment::Center,
                             AvatarBadge {
                                 initials: chat.initials.clone(),
                                 color_hex: chat.avatar_color,
-                                size: 36.0,
+                                size: if compact_mode { 34.0 } else { 36.0 },
                                 is_online: chat.online_count > 0,
                                 has_story: chat.is_verified,
                                 theme: theme,
@@ -115,7 +151,7 @@ pub fn ChatThreadView(
                                         text: chat.title.clone(),
                                         foreground: ThemePalette::color(p.text_primary),
                                         font_weight: FontWeight::SemiBold,
-                                        font_size: 14.0,
+                                        font_size: if compact_mode { 13.5 } else { 14.0 },
                                     }
                                     if chat.is_verified {
                                         Border {
@@ -130,16 +166,18 @@ pub fn ChatThreadView(
                                             }
                                         }
                                     }
-                                    Border {
-                                        background: ThemePalette::color(p.card_bg),
-                                        border_brush: ThemePalette::color(p.border_subtle),
-                                        border_thickness: 1.0,
-                                        corner_radius: 5.0,
-                                        padding: (5.0, 1.0),
-                                        TextBlock {
-                                            text: chat.kind.label(),
-                                            foreground: ThemePalette::color(p.text_secondary),
-                                            font_size: 9.5,
+                                    if !compact_mode {
+                                        Border {
+                                            background: ThemePalette::color(p.card_bg),
+                                            border_brush: ThemePalette::color(p.border_subtle),
+                                            border_thickness: 1.0,
+                                            corner_radius: 5.0,
+                                            padding: (5.0, 1.0),
+                                            TextBlock {
+                                                text: chat.kind.label(),
+                                                foreground: ThemePalette::color(p.text_secondary),
+                                                font_size: 9.5,
+                                            }
                                         }
                                     }
                                 }
@@ -153,59 +191,75 @@ pub fn ChatThreadView(
                     }
 
                     StackPanel {
-                        Grid.column: 1,
+                        Grid.column: 2,
                         orientation: Orientation::Horizontal,
                         spacing: 4.0,
-                        margin: (8.0, 0.0, 0.0, 0.0),
+                        margin: (6.0, 0.0, 0.0, 0.0),
                         vertical_alignment: VerticalAlignment::Center,
-                        Button {
-                            class: if chat.is_pinned { "fg-pill-active" } else { "fg-ghost" },
-                            padding: (6.0, 4.0),
-                            font_size: 11.0,
-                            on_click: {
-                                let cb = on_chat_toggle.clone();
-                                move |_| (cb.0)(chat_id, "pin")
-                            },
-                            if chat.is_pinned { "★" } else { "Pin" }
+                        if !compact_mode {
+                            Button {
+                                class: if chat.is_pinned { "fg-pill-active" } else { "fg-ghost" },
+                                padding: (7.0, 4.0),
+                                font_size: 11.0,
+                                on_click: {
+                                    let cb = on_chat_toggle.clone();
+                                    move |_| (cb.0)(chat_id, "pin")
+                                },
+                                if chat.is_pinned { "★" } else { "Pin" }
+                            }
+                            Button {
+                                class: if chat.is_muted { "fg-pill-active" } else { "fg-ghost" },
+                                padding: (7.0, 4.0),
+                                font_size: 11.0,
+                                on_click: {
+                                    let cb = on_chat_toggle.clone();
+                                    move |_| (cb.0)(chat_id, "mute")
+                                },
+                                if chat.is_muted { "Muted" } else { "Mute" }
+                            }
                         }
-                        Button {
-                            class: if chat.is_muted { "fg-pill-active" } else { "fg-ghost" },
-                            padding: (7.0, 4.0),
-                            font_size: 11.0,
-                            on_click: {
-                                let cb = on_chat_toggle.clone();
-                                move |_| (cb.0)(chat_id, "mute")
-                            },
-                            if chat.is_muted { "∅" } else { "Mute" }
+                        if compact_mode {
+                            Button {
+                                class: "fg-ghost",
+                                min_height: 36.0,
+                                padding: (9.0, 5.0),
+                                font_size: 11.5,
+                                on_click: {
+                                    let cb = on_chat_toggle.clone();
+                                    move |_| (cb.0)(chat_id, "info")
+                                },
+                                "Files"
+                            }
                         }
                         Button {
                             class: "fg-ghost",
-                            padding: (7.0, 4.0),
-                            font_size: 11.0,
+                            min_height: if compact_mode { 36.0 } else { 28.0 },
+                            padding: if compact_mode { (9.0, 5.0) } else { (7.0, 4.0) },
+                            font_size: 11.5,
                             on_click: {
                                 let cb = on_chat_toggle.clone();
                                 move |_| (cb.0)(chat_id, "call")
                             },
-                            "● Call"
+                            "Call"
                         }
                     }
                 }
             }
 
-            // ── 2. Forum Topics Bar (for Supergroup Forums) ──────────────────────────────────
+            // ── 2. Forum Topics Bar (WrapPanel so mobile/landscape never clip!) ──────────────
             if !chat.topics.is_empty() {
                 Border {
                     Grid.row: 1,
                     background: ThemePalette::color(p.sidebar_bg),
                     border_brush: ThemePalette::color(p.border_subtle),
                     border_thickness: (0.0, 0.0, 0.0, 1.0),
-                    padding: (12.0, 5.0),
-                    StackPanel {
+                    padding: if compact_mode { (8.0, 4.0) } else { (12.0, 5.0) },
+                    WrapPanel {
                         orientation: Orientation::Horizontal,
-                        spacing: 6.0,
                         Button {
                             class: if chat.active_topic_id.is_none() { "fg-pill-active" } else { "fg-pill" },
                             padding: (8.0, 3.0),
+                            margin: (0.0, 0.0, 5.0, 3.0),
                             font_size: 11.5,
                             on_click: {
                                 let cb = on_select_topic.clone();
@@ -218,6 +272,7 @@ pub fn ChatThreadView(
                                 key: topic.id.0 as i64,
                                 class: if chat.active_topic_id == Some(topic.id) { "fg-pill-active" } else { "fg-pill" },
                                 padding: (8.0, 3.0),
+                                margin: (0.0, 0.0, 5.0, 3.0),
                                 font_size: 11.5,
                                 on_click: {
                                     let tid = topic.id;
@@ -244,7 +299,7 @@ pub fn ChatThreadView(
                     background: ThemePalette::color(p.surface_bg),
                     border_brush: ThemePalette::color(p.border_subtle),
                     border_thickness: (0.0, 0.0, 0.0, 1.0),
-                    padding: (12.0, 6.0),
+                    padding: if compact_mode { (10.0, 5.0) } else { (12.0, 6.0) },
                     Grid {
                         column_definitions: [auto(), star(1.0)],
                         Border {
@@ -255,28 +310,31 @@ pub fn ChatThreadView(
                             corner_radius: 1.5,
                             background: ThemePalette::color(p.accent),
                         }
-                        StackPanel {
+                        Border {
                             Grid.column: 1,
-                            spacing: 1.0,
-                            TextBlock {
-                                text: format!("Pinned Message · {}", pinned.sender_name),
-                                foreground: ThemePalette::color(p.accent_light),
-                                font_weight: FontWeight::SemiBold,
-                                font_size: 11.0,
-                            }
-                            TextBlock {
-                                text: pinned
-                                    .text
-                                    .lines()
-                                    .next()
-                                    .unwrap_or("Pinned attachment")
-                                    .replace("**", "")
-                                    .replace('`', "")
-                                    .chars()
-                                    .take(86)
-                                    .collect::<String>(),
-                                foreground: ThemePalette::color(p.text_secondary),
-                                font_size: 11.5,
+                            clip_to_bounds: true,
+                            StackPanel {
+                                spacing: 1.0,
+                                TextBlock {
+                                    text: format!("Pinned · {}", pinned.sender_name),
+                                    foreground: ThemePalette::color(p.accent_light),
+                                    font_weight: FontWeight::SemiBold,
+                                    font_size: 11.0,
+                                }
+                                TextBlock {
+                                    text: pinned
+                                        .text
+                                        .lines()
+                                        .next()
+                                        .unwrap_or("Pinned attachment")
+                                        .replace("**", "")
+                                        .replace('`', "")
+                                        .chars()
+                                        .take(if compact_mode { 44 } else { 86 })
+                                        .collect::<String>(),
+                                    foreground: ThemePalette::color(p.text_secondary),
+                                    font_size: 11.5,
+                                }
                             }
                         }
                     }
@@ -289,13 +347,13 @@ pub fn ChatThreadView(
                 vertical_scroll_bar_visibility: ScrollBarVisibility::Auto,
                 horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
                 StackPanel {
-                    margin: (18.0, 14.0),
+                    margin: if compact_mode { (10.0, 10.0) } else { (18.0, 14.0) },
                     spacing: 6.0,
                     if visible_messages.is_empty() {
                         Border {
                             class: "fg-card",
-                            padding: (20.0, 16.0),
-                            margin: (0.0, 24.0),
+                            padding: (16.0, 14.0),
+                            margin: (0.0, 20.0),
                             StackPanel {
                                 spacing: 4.0,
                                 TextBlock {
@@ -334,6 +392,7 @@ pub fn ChatThreadView(
                     reply_to: reply_state.get(),
                     editing: edit_state.get(),
                     theme: theme,
+                    compact_mode: compact_mode,
                     on_submit: on_composer_submit,
                     on_cancel_context: cancel_ctx,
                 }

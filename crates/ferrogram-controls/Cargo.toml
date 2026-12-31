@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 ferrogram-core = { workspace = true }
 ferrogram-markdown = { workspace = true }
+ferrogram-mtproto = { workspace = true }
 ferrogram-theme = { workspace = true }
 ferroui-base = { workspace = true }
 ferroui-controls = { workspace = true }
