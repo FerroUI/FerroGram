@@ -6,14 +6,16 @@ use ferroui_base::interactivity::InteractiveImpl;
 use ferroui_base::layout::{LayoutableImpl, Orientation, VerticalAlignment};
 use ferroui_base::media::immutable::ImmutableSolidColorBrush;
 use ferroui_base::media::{DrawingContext, FontWeight, IBrush, TextWrapping};
+use ferroui_base::threading::{DispatcherPriority, DispatcherTimer};
 use ferroui_base::{
     ferro_class, ferro_class_info, ferro_impl_classes, instantiate, FerroObjectImpl, Rect, Ref,
-    Size, StyledElementImpl, VisualImpl,
+    Size, StyledElementImpl, Visual, VisualImpl,
 };
 use ferroui_controls::{Control, ControlImpl};
 use ferroui_view::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 /// Custom ProGPU-rendered audio waveform bars control (`ferro_class!`).
 #[repr(C)]
@@ -38,9 +40,9 @@ ferro_impl_classes!(
 impl LayoutableImpl for AudioWaveformControl {
     fn measure_override(_this: &Self, available_size: Size) -> Size {
         let w = if available_size.width.is_finite() && available_size.width > 40.0 {
-            available_size.width.min(240.0)
+            available_size.width.clamp(80.0, 220.0)
         } else {
-            190.0
+            160.0
         };
         Size::new(w, 28.0)
     }
@@ -102,8 +104,8 @@ impl AudioWaveformControl {
     }
 }
 
-/// Interactive Telegram Voice Note player card with ProGPU waveform, play/pause toggle,
-/// speed selector (`1x` / `1.5x` / `2x`), and collapsible voice transcript.
+/// Interactive Telegram Voice Note player card with ProGPU waveform, timer-driven playback,
+/// interactive click-to-scrub, speed selector (`1×` / `1.5×` / `2×`), and collapsible transcript.
 #[component(rerender)]
 pub fn VoiceNotePlayer(
     duration_secs: u32,
@@ -113,9 +115,16 @@ pub fn VoiceNotePlayer(
 ) -> Element {
     let p = theme.palette();
     let playing = use_signal(|| false);
-    let progress = use_signal(|| 0.28_f32);
+    let progress = use_signal(|| 0.0_f32);
     let speed_idx = use_signal(|| 0u8);
     let show_transcript = use_signal(|| false);
+    let play_generation = use_hook(|| Rc::new(Cell::new(0u64)));
+    let alive = use_hook(|| {
+        let flag = Rc::new(Cell::new(true));
+        let f = flag.clone();
+        ferroui_view::on_cleanup(move || f.set(false));
+        flag
+    });
 
     let speed_label = match speed_idx.get() {
         1 => "1.5×",
@@ -130,8 +139,14 @@ pub fn VoiceNotePlayer(
         p.accent_light,
         p.border_strong,
     );
+    let wf_visual: Ref<Visual> = wf_control.clone().upcast();
 
-    let elapsed = ((duration_secs as f32) * progress.get()).round() as u32;
+    let dur = duration_secs.max(1);
+    let elapsed = ((dur as f32) * progress.get()).round().min(dur as f32) as u32;
+    let el_min = elapsed / 60;
+    let el_sec = elapsed % 60;
+    let dur_min = dur / 60;
+    let dur_sec = dur % 60;
 
     rsx! {
         Border {
@@ -142,21 +157,56 @@ pub fn VoiceNotePlayer(
             padding: (10.0, 8.0),
             StackPanel {
                 spacing: 6.0,
-                StackPanel {
-                    orientation: Orientation::Horizontal,
-                    spacing: 10.0,
-                    vertical_alignment: VerticalAlignment::Center,
+                Grid {
+                    column_definitions: [auto(), star(1.0), auto(), auto()],
                     Button {
+                        Grid.column: 0,
                         class: "fg-accent",
                         width: 36.0,
                         height: 36.0,
                         corner_radius: Radius::CONTROL,
                         padding: 0.0,
-                        on_click: move |_| {
-                            let next = !playing.get();
-                            playing.set(next);
-                            if next {
-                                progress.update(|v| *v = (*v + 0.18).fract().max(0.15));
+                        vertical_alignment: VerticalAlignment::Center,
+                        margin: (0.0, 0.0, 8.0, 0.0),
+                        on_click: {
+                            let alive_flag = alive.clone();
+                            let gen_counter = play_generation.clone();
+                            move |_| {
+                                let next = !playing.get();
+                                let next_gen = gen_counter.get().wrapping_add(1);
+                                gen_counter.set(next_gen);
+                                playing.set(next);
+                                if next {
+                                    if progress.get() >= 0.99 {
+                                        progress.set(0.0);
+                                    }
+                                    let a = alive_flag.clone();
+                                    let gc = gen_counter.clone();
+                                    let _timer = DispatcherTimer::run(
+                                        move || {
+                                            if !a.get() || gc.get() != next_gen || !playing.get() {
+                                                return false;
+                                            }
+                                            let mult = match speed_idx.get() {
+                                                1 => 1.5_f32,
+                                                2 => 2.0_f32,
+                                                _ => 1.0_f32,
+                                            };
+                                            let step = (0.10 * mult) / (dur as f32);
+                                            let updated = progress.get() + step;
+                                            if updated >= 1.0 {
+                                                progress.set(1.0);
+                                                playing.set(false);
+                                                return false;
+                                            }
+                                            progress.set(updated);
+                                            true
+                                        },
+                                        Duration::from_millis(100),
+                                        DispatcherPriority::NORMAL,
+                                    )
+                                    .detach();
+                                }
                             }
                         },
                         {
@@ -172,36 +222,57 @@ pub fn VoiceNotePlayer(
                         }
                     }
                     StackPanel {
+                        Grid.column: 1,
                         spacing: 3.0,
-                        { Element::Existing(wf_control.upcast()) }
+                        vertical_alignment: VerticalAlignment::Center,
+                        margin: (0.0, 0.0, 6.0, 0.0),
+                        Border {
+                            background: ThemePalette::color(0x00000000),
+                            clip_to_bounds: true,
+                            on_pointer_pressed: {
+                                let vis = wf_visual.clone();
+                                move |e: &ferroui_base::input::PointerPressedEventArgs| {
+                                    let pos = e.get_position(Some(&vis));
+                                    let w = vis.bounds().size().width.max(40.0);
+                                    let frac = (pos.x / w).clamp(0.0, 1.0) as f32;
+                                    progress.set(frac);
+                                }
+                            },
+                            { Element::Existing(wf_control.upcast()) }
+                        }
                         StackPanel {
                             orientation: Orientation::Horizontal,
-                            spacing: 8.0,
+                            spacing: 6.0,
                             TextBlock {
-                                text: format!("0:{elapsed:02} / 0:{duration_secs:02}"),
+                                text: format!("{el_min}:{el_sec:02} / {dur_min}:{dur_sec:02}"),
                                 foreground: ThemePalette::color(p.text_secondary),
-                                font_size: 11.0,
+                                font_size: 10.5,
                             }
                             TextBlock {
-                                text: if playing.get() { "Playing · ProGPU Audio" } else { "Voice Note" },
+                                text: if playing.get() { "Playing" } else if progress.get() >= 0.99 { "Played" } else { "Voice" },
                                 foreground: ThemePalette::color(p.accent_light),
-                                font_size: 11.0,
+                                font_size: 10.5,
                                 font_weight: FontWeight::SemiBold,
                             }
                         }
                     }
                     Button {
+                        Grid.column: 2,
                         class: "fg-pill",
                         padding: (6.0, 2.0),
                         font_size: 10.5,
+                        vertical_alignment: VerticalAlignment::Center,
+                        margin: (0.0, 0.0, 4.0, 0.0),
                         on_click: move |_| speed_idx.update(|i| *i = (*i + 1) % 3),
                         { speed_label }
                     }
                     if transcript.is_some() {
                         Button {
+                            Grid.column: 3,
                             class: if show_transcript.get() { "fg-pill-active" } else { "fg-pill" },
-                            padding: (7.0, 2.0),
+                            padding: (6.0, 2.0),
                             font_size: 10.5,
+                            vertical_alignment: VerticalAlignment::Center,
                             on_click: move |_| show_transcript.update(|v| *v = !*v),
                             "→A"
                         }

@@ -226,7 +226,41 @@ impl StorageBridge for DesktopStorageBridge {
 struct DesktopPlatformActions;
 
 impl PlatformActions for DesktopPlatformActions {
-    fn copy_text(&self, _text: &str) {}
+    fn copy_text(&self, text: &str) {
+        use std::process::{Command, Stdio};
+        let pipe = |prog: &str, args: &[&str]| -> bool {
+            let Ok(mut child) = Command::new(prog)
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            else {
+                return false;
+            };
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            child.wait().map(|s| s.success()).unwrap_or(false)
+        };
+        #[cfg(target_os = "macos")]
+        {
+            let _ = pipe("pbcopy", &[]);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if !pipe("wl-copy", &[])
+                && !pipe("xclip", &["-selection", "clipboard"])
+                && !pipe("xsel", &["--clipboard", "--input"])
+            {
+                let _ = text;
+            }
+        }
+        #[cfg(windows)]
+        {
+            let _ = pipe("clip", &[]);
+        }
+    }
 
     fn open_url(&self, url: &str) {
         #[cfg(target_os = "macos")]

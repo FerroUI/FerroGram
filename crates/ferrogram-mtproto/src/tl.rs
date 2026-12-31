@@ -987,3 +987,69 @@ pub fn encode_upload_get_document_file(
     w.write_i32(limit);
     w.into_bytes()
 }
+
+/// `messages.toggleDialogPin#a731e257 flags:# pinned:flags.0?true peer:InputDialogPeer = Bool`
+pub fn encode_messages_toggle_dialog_pin(peer: &InputPeer, pinned: bool) -> Vec<u8> {
+    let mut w = TlWriter::new();
+    w.write_u32(0xa731_e257);
+    w.write_u32(if pinned { 1 } else { 0 });
+    // inputDialogPeer#fcaafeb7 peer:InputPeer
+    w.write_u32(0xfcaa_feb7);
+    peer.write(&mut w);
+    w.into_bytes()
+}
+
+/// `messages.updatePinnedMessage#d2aaf7ec flags:# silent:flags.0?true unpin:flags.1?true pm_oneside:flags.2?true peer:InputPeer id:int = Updates`
+pub fn encode_messages_update_pinned_message(peer: &InputPeer, msg_id: i32, unpin: bool) -> Vec<u8> {
+    let mut w = TlWriter::new();
+    w.write_u32(0xd2aa_f7ec);
+    let flags = if unpin { 1u32 << 1 } else { 0 };
+    w.write_u32(flags);
+    peer.write(&mut w);
+    w.write_i32(msg_id);
+    w.into_bytes()
+}
+
+/// `messages.forwardMessages#13704a7c` forwarding one or more message IDs between peers.
+pub fn encode_messages_forward_messages(
+    from_peer: &InputPeer,
+    to_peer: &InputPeer,
+    msg_ids: &[i32],
+    random_ids: &[i64],
+) -> Vec<u8> {
+    let mut w = TlWriter::new();
+    w.write_u32(0x1370_4a7c);
+    w.write_u32(0); // flags
+    from_peer.write(&mut w);
+    w.write_vec_i32(msg_ids);
+    w.write_vec_i64(random_ids);
+    to_peer.write(&mut w);
+    w.into_bytes()
+}
+
+/// `account.updateNotifySettings#84be5b93 peer:InputNotifyPeer settings:InputPeerNotifySettings = Bool`
+pub fn encode_account_update_notify_settings(peer: &InputPeer, mute_until: i32) -> Vec<u8> {
+    let mut w = TlWriter::new();
+    w.write_u32(0x84be_5b93);
+    // inputNotifyPeer#b8bc5b0c
+    w.write_u32(0xb8bc_5b0c);
+    peer.write(&mut w);
+    // inputPeerNotifySettings#cacb6ae2 flags:# mute_until:flags.2?int
+    w.write_u32(0xcacb_6ae2);
+    w.write_u32(1u32 << 2);
+    w.write_i32(mute_until);
+    w.into_bytes()
+}
+
+/// `folders.editPeerFolders#6847d0ab folder_peers:Vector<InputFolderPeer> = Updates` (`folder_id = 1` archives, `0` unarchives).
+pub fn encode_folders_edit_peer_folders(peer: &InputPeer, folder_id: i32) -> Vec<u8> {
+    let mut w = TlWriter::new();
+    w.write_u32(0x6847_d0ab);
+    w.write_u32(CTOR_VECTOR);
+    w.write_u32(1);
+    // inputFolderPeer#fbd2c296 peer:InputPeer folder_id:int
+    w.write_u32(0xfbd2_c296);
+    peer.write(&mut w);
+    w.write_i32(folder_id);
+    w.into_bytes()
+}

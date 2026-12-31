@@ -3,9 +3,8 @@
 use crate::callbacks::{MessageAction, MessageActionCallback};
 use ferrogram_core::{ChatId, MessageId, PollOption};
 use ferrogram_theme::{Radius, ThemePalette, ThemePreset};
-use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
+use ferroui_base::layout::{HorizontalAlignment, VerticalAlignment};
 use ferroui_base::media::{FontWeight, TextWrapping};
-use ferroui_controls::Dock;
 use ferroui_view::prelude::*;
 
 /// Interactive Telegram Poll / Quiz card.
@@ -70,9 +69,31 @@ pub fn PollCard(
                         },
                         StackPanel {
                             spacing: 4.0,
-                            DockPanel {
+                            Grid {
+                                column_definitions: [auto(), star(1.0), auto()],
                                 TextBlock {
-                                    DockPanel.dock: Dock::Right,
+                                    Grid.column: 0,
+                                    text: if entry.1.chosen_by_me { "✓" } else { "○" },
+                                    foreground: if entry.1.chosen_by_me {
+                                        ThemePalette::color(p.accent_light)
+                                    } else {
+                                        ThemePalette::color(p.text_tertiary)
+                                    },
+                                    font_weight: FontWeight::Bold,
+                                    font_size: 12.0,
+                                    vertical_alignment: VerticalAlignment::Top,
+                                    margin: (0.0, 1.0, 6.0, 0.0),
+                                }
+                                TextBlock {
+                                    Grid.column: 1,
+                                    text: entry.1.text.clone(),
+                                    foreground: ThemePalette::color(p.text_primary),
+                                    font_size: 12.5,
+                                    text_wrapping: TextWrapping::Wrap,
+                                    margin: (0.0, 0.0, 8.0, 0.0),
+                                }
+                                TextBlock {
+                                    Grid.column: 2,
                                     text: {
                                         let pct = if total_votes > 0 {
                                             ((entry.1.votes as f64 / total_votes as f64) * 100.0).round() as u32
@@ -88,27 +109,7 @@ pub fn PollCard(
                                     },
                                     font_weight: FontWeight::SemiBold,
                                     font_size: 11.5,
-                                    vertical_alignment: VerticalAlignment::Center,
-                                }
-                                StackPanel {
-                                    orientation: Orientation::Horizontal,
-                                    spacing: 6.0,
-                                    TextBlock {
-                                        text: if entry.1.chosen_by_me { "✓" } else { "○" },
-                                        foreground: if entry.1.chosen_by_me {
-                                            ThemePalette::color(p.accent_light)
-                                        } else {
-                                            ThemePalette::color(p.text_tertiary)
-                                        },
-                                        font_weight: FontWeight::Bold,
-                                        font_size: 12.0,
-                                    }
-                                    TextBlock {
-                                        text: entry.1.text.clone(),
-                                        foreground: ThemePalette::color(p.text_primary),
-                                        font_size: 12.5,
-                                        text_wrapping: TextWrapping::Wrap,
-                                    }
+                                    vertical_alignment: VerticalAlignment::Top,
                                 }
                             }
                             ProgressBar {

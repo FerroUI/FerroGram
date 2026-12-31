@@ -10,9 +10,9 @@
 //!     workspace (`5 TreeDataGrid` views, `FerroText`, `PDF Viewer`, `Markdown Studio`, `Voice Stage`)
 
 use crate::icons::{
-    make_nav_icon, vector_icon, ICON_BACK, ICON_CHATS, ICON_CODE, ICON_CONTACTS, ICON_MARKDOWN,
-    ICON_PALETTE, ICON_PDF, ICON_PLUS, ICON_SEARCH, ICON_SETTINGS, ICON_STUDIO, ICON_TELEGRAM,
-    ICON_TELEMETRY, ICON_VOICE,
+    make_nav_icon, vector_icon, ICON_BACK, ICON_CHATS, ICON_CLOSE, ICON_CODE, ICON_CONTACTS,
+    ICON_MARKDOWN, ICON_PALETTE, ICON_PDF, ICON_PLUS, ICON_SEARCH, ICON_SETTINGS, ICON_STUDIO,
+    ICON_TELEGRAM, ICON_TELEMETRY, ICON_VOICE,
 };
 use crate::login::LoginView;
 use crate::modals::ModalLayer;
@@ -22,9 +22,9 @@ use ferrogram_code::{CodeActionCallback, CodeWorkbenchView};
 use ferrogram_controls::search_tree_grid::SearchQueryProvider;
 use ferrogram_controls::{
     ActivityTelemetryGrid, ChatSelectCallback, ChatThreadView, ChatToggleCallback, ChatTreeGrid,
-    ComposerSubmitCallback, ContactSelectCallback, ContactsTreeGrid, FolderSelectCallback,
-    GlobalSearchTreeGrid, MessageActionCallback, OpenArtifactCallback, SharedFilesTreeGrid,
-    VoiceControlCallback, VoiceStagePanel,
+    ComposerSubmitCallback, ContactSelectCallback, ContactsTreeGrid, DraftChangedCallback,
+    FolderSelectCallback, GlobalSearchTreeGrid, MessageActionCallback, OpenArtifactCallback,
+    SearchQueryChangedCallback, SharedFilesTreeGrid, VoiceControlCallback, VoiceStagePanel,
 };
 use ferrogram_core::ChatId;
 use ferrogram_dock::{
@@ -32,7 +32,7 @@ use ferrogram_dock::{
     PANE_SHARED_FILES, PANE_TELEMETRY, PANE_VOICE_STAGE,
 };
 use ferrogram_markdown::{MarkdownPublishCallback, MarkdownStudioView};
-use ferrogram_pdf::PdfDocumentViewer;
+use ferrogram_pdf::{PdfDocumentViewer, PdfExtractCallback};
 use ferrogram_theme::{Radius, ThemePalette};
 use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
 use ferroui_base::media::FontWeight;
@@ -64,15 +64,15 @@ fn DockPaneView(state: Rc<AppState>, pane_id: String) -> Element {
         }
         id if id.starts_with("code:") => {
             let key = id.trim_start_matches("code:");
-            render_code_workbench(&state, Some(key))
+            render_code_workbench(&state, Some(key), false)
         }
         id if id.starts_with("pdf:") => {
             let key = id.trim_start_matches("pdf:");
-            render_pdf_viewer(&state, Some(key))
+            render_pdf_viewer(&state, Some(key), false)
         }
         id if id.starts_with("md:") => {
             let key = id.trim_start_matches("md:");
-            render_markdown_studio(&state, Some(key))
+            render_markdown_studio(&state, Some(key), false)
         }
         other => rsx! {
             Border { padding: 16.0,
@@ -134,13 +134,17 @@ fn render_shared_files(state: &Rc<AppState>, override_chat: Option<ChatId>) -> E
         (ws.chat(cid).cloned(), ws.collect_shared_artifacts(cid))
     };
     if let Some(chat) = chat_opt {
-        let st = state.clone();
+        let st_art = state.clone();
+        let st_contact = state.clone();
+        let st_jump = state.clone();
         rsx! {
             SharedFilesTreeGrid {
                 chat: chat,
                 artifacts: artifacts,
                 theme: theme,
-                on_open_artifact: OpenArtifactCallback::new(move |req| st.open_artifact(req)),
+                on_open_artifact: OpenArtifactCallback::new(move |req| st_art.open_artifact(req)),
+                on_open_contact: Some(ContactSelectCallback::new(move |uid| st_contact.open_contact(uid))),
+                on_jump_to_chat: Some(ChatSelectCallback::new(move |cid, tid| st_jump.open_chat(cid, tid))),
             }
         }
     } else {
@@ -159,18 +163,19 @@ fn render_shared_files(state: &Rc<AppState>, override_chat: Option<ChatId>) -> E
 fn render_search_grid(state: &Rc<AppState>) -> Element {
     let theme = state.theme_preset.get();
     let st_provider = state.clone();
+    let st_query = state.clone();
     let st_jump = state.clone();
     rsx! {
         GlobalSearchTreeGrid {
             initial_query: String::new(),
             theme: theme,
-            search_provider: SearchQueryProvider(Rc::new(move |q| {
-                if !st_provider.demo_mode.get() && st_provider.telegram.is_authorized() {
-                    st_provider.telegram.search_global(q);
-                }
-                st_provider.workspace.borrow().search_all(q)
-            })),
+            search_provider: SearchQueryProvider(Rc::new(move |q| st_provider.search_merged(q))),
             on_jump_to_chat: ChatSelectCallback::new(move |cid, tid| st_jump.open_chat(cid, tid)),
+            on_query_changed: Some(SearchQueryChangedCallback::new(move |q| {
+                if !st_query.demo_mode.get() && st_query.telegram.is_authorized() {
+                    st_query.telegram.search_global_debounced(&q);
+                }
+            })),
         }
     }
 }
@@ -223,6 +228,7 @@ fn render_chat_thread(
         let st_comp = state.clone();
         let st_art = state.clone();
         let st_tog = state.clone();
+        let st_draft = state.clone();
         rsx! {
             ChatThreadView {
                 chat: chat,
@@ -234,6 +240,7 @@ fn render_chat_thread(
                 on_composer_submit: ComposerSubmitCallback::new(move |cid, sub| st_comp.handle_composer_submit(cid, sub)),
                 on_open_artifact: OpenArtifactCallback::new(move |req| st_art.open_artifact(req)),
                 on_chat_toggle: ChatToggleCallback::new(move |cid, act| st_tog.handle_chat_toggle(cid, act)),
+                on_draft_changed: Some(DraftChangedCallback::new(move |cid, text| st_draft.set_chat_draft(cid, text))),
             }
         }
     } else {
@@ -263,16 +270,27 @@ fn render_chat_thread(
     }
 }
 
-fn render_code_workbench(state: &Rc<AppState>, key_override: Option<&str>) -> Element {
+fn render_code_workbench(
+    state: &Rc<AppState>,
+    key_override: Option<&str>,
+    show_doc_switcher: bool,
+) -> Element {
     let theme = state.theme_preset.get();
+    let p = theme.palette();
     let key = key_override
         .map(str::to_string)
         .unwrap_or_else(|| state.active_code_id.get());
-    let doc_opt = {
+    let (doc_opt, all_docs): (Option<_>, Vec<(String, String)>) = {
         let map = state.code_docs.borrow();
-        map.get(&key).or_else(|| map.values().next()).cloned()
+        let chosen = map.get(&key).or_else(|| map.values().next()).cloned();
+        let list = map
+            .values()
+            .map(|d| (d.id.clone(), d.filename.clone()))
+            .collect();
+        (chosen, list)
     };
-    if let Some(doc) = doc_opt {
+    let active_id = doc_opt.as_ref().map(|d| d.id.clone()).unwrap_or_default();
+    let body: Element = if let Some(doc) = doc_opt {
         let st = state.clone();
         rsx! {
             CodeWorkbenchView {
@@ -300,20 +318,72 @@ fn render_code_workbench(state: &Rc<AppState>, key_override: Option<&str>) -> El
                 }))),
             }
         }
+    };
+
+    if show_doc_switcher && all_docs.len() > 1 {
+        rsx! {
+            Grid {
+                row_definitions: [auto(), star(1.0)],
+                Border {
+                    Grid.row: 0,
+                    background: ThemePalette::color(p.sidebar_bg),
+                    border_brush: ThemePalette::color(p.divider),
+                    border_thickness: (0.0, 0.0, 0.0, 1.0),
+                    padding: (10.0, 5.0),
+                    WrapPanel {
+                        orientation: Orientation::Horizontal,
+                        for entry in all_docs {
+                            Button {
+                                key: entry.0.clone(),
+                                class: if entry.0 == active_id { "fg-pill-active" } else { "fg-ghost" },
+                                min_height: 28.0,
+                                padding: (9.0, 3.0),
+                                margin: (0.0, 0.0, 5.0, 2.0),
+                                font_size: 11.0,
+                                on_click: {
+                                    let st = state.clone();
+                                    let did = entry.0.clone();
+                                    move |_| st.select_code_doc(did.clone())
+                                },
+                                TextBlock {
+                                    text: entry.1,
+                                    foreground: ThemePalette::color(p.text_primary),
+                                    font_size: 11.0,
+                                }
+                            }
+                        }
+                    }
+                }
+                Border { Grid.row: 1, { body } }
+            }
+        }
+    } else {
+        body
     }
 }
 
-fn render_pdf_viewer(state: &Rc<AppState>, key_override: Option<&str>) -> Element {
+fn render_pdf_viewer(
+    state: &Rc<AppState>,
+    key_override: Option<&str>,
+    show_doc_switcher: bool,
+) -> Element {
     let theme = state.theme_preset.get();
     let p = theme.palette();
     let key = key_override
         .map(str::to_string)
         .unwrap_or_else(|| state.active_pdf_id.get());
-    let doc_opt = {
+    let (doc_opt, all_docs): (Option<_>, Vec<(String, String)>) = {
         let map = state.pdf_docs.borrow();
-        map.get(&key).or_else(|| map.values().next()).cloned()
+        let chosen = map.get(&key).or_else(|| map.values().next()).cloned();
+        let list = map
+            .values()
+            .map(|d| (d.id.clone(), d.title.clone()))
+            .collect();
+        (chosen, list)
     };
-    if let Some(doc) = doc_opt {
+    let active_id = doc_opt.as_ref().map(|d| d.id.clone()).unwrap_or_default();
+    let body: Element = if let Some(doc) = doc_opt {
+        let st_ext = state.clone();
         rsx! {
             PdfDocumentViewer {
                 doc_id: doc.id,
@@ -321,6 +391,9 @@ fn render_pdf_viewer(state: &Rc<AppState>, key_override: Option<&str>) -> Elemen
                 filename: doc.filename,
                 bytes: doc.bytes,
                 theme: theme,
+                on_extract_text: Some(PdfExtractCallback(Rc::new(move |text, page| {
+                    st_ext.handle_pdf_extract(text, page);
+                }))),
             }
         }
     } else {
@@ -346,20 +419,72 @@ fn render_pdf_viewer(state: &Rc<AppState>, key_override: Option<&str>) -> Elemen
                 }
             }
         }
+    };
+
+    if show_doc_switcher && all_docs.len() > 1 {
+        rsx! {
+            Grid {
+                row_definitions: [auto(), star(1.0)],
+                Border {
+                    Grid.row: 0,
+                    background: ThemePalette::color(p.sidebar_bg),
+                    border_brush: ThemePalette::color(p.divider),
+                    border_thickness: (0.0, 0.0, 0.0, 1.0),
+                    padding: (10.0, 5.0),
+                    WrapPanel {
+                        orientation: Orientation::Horizontal,
+                        for entry in all_docs {
+                            Button {
+                                key: entry.0.clone(),
+                                class: if entry.0 == active_id { "fg-pill-active" } else { "fg-ghost" },
+                                min_height: 28.0,
+                                padding: (9.0, 3.0),
+                                margin: (0.0, 0.0, 5.0, 2.0),
+                                font_size: 11.0,
+                                on_click: {
+                                    let st = state.clone();
+                                    let did = entry.0.clone();
+                                    move |_| st.select_pdf_doc(did.clone())
+                                },
+                                TextBlock {
+                                    text: entry.1,
+                                    foreground: ThemePalette::color(p.text_primary),
+                                    font_size: 11.0,
+                                }
+                            }
+                        }
+                    }
+                }
+                Border { Grid.row: 1, { body } }
+            }
+        }
+    } else {
+        body
     }
 }
 
-fn render_markdown_studio(state: &Rc<AppState>, key_override: Option<&str>) -> Element {
+fn render_markdown_studio(
+    state: &Rc<AppState>,
+    key_override: Option<&str>,
+    show_doc_switcher: bool,
+) -> Element {
     let theme = state.theme_preset.get();
+    let p = theme.palette();
     let key = key_override
         .map(str::to_string)
         .unwrap_or_else(|| state.active_md_id.get());
-    let doc_opt = {
+    let (doc_opt, all_docs): (Option<_>, Vec<(String, String)>) = {
         let map = state.md_docs.borrow();
-        map.get(&key).or_else(|| map.values().next()).cloned()
+        let chosen = map.get(&key).or_else(|| map.values().next()).cloned();
+        let list = map
+            .values()
+            .map(|d| (d.id.clone(), d.title.clone()))
+            .collect();
+        (chosen, list)
     };
+    let active_id = doc_opt.as_ref().map(|d| d.id.clone()).unwrap_or_default();
     let st = state.clone();
-    if let Some(doc) = doc_opt {
+    let body: Element = if let Some(doc) = doc_opt {
         rsx! {
             MarkdownStudioView {
                 doc_id: doc.id,
@@ -383,6 +508,47 @@ fn render_markdown_studio(state: &Rc<AppState>, key_override: Option<&str>) -> E
                 }))),
             }
         }
+    };
+
+    if show_doc_switcher && all_docs.len() > 1 {
+        rsx! {
+            Grid {
+                row_definitions: [auto(), star(1.0)],
+                Border {
+                    Grid.row: 0,
+                    background: ThemePalette::color(p.sidebar_bg),
+                    border_brush: ThemePalette::color(p.divider),
+                    border_thickness: (0.0, 0.0, 0.0, 1.0),
+                    padding: (10.0, 5.0),
+                    WrapPanel {
+                        orientation: Orientation::Horizontal,
+                        for entry in all_docs {
+                            Button {
+                                key: entry.0.clone(),
+                                class: if entry.0 == active_id { "fg-pill-active" } else { "fg-ghost" },
+                                min_height: 28.0,
+                                padding: (9.0, 3.0),
+                                margin: (0.0, 0.0, 5.0, 2.0),
+                                font_size: 11.0,
+                                on_click: {
+                                    let st = state.clone();
+                                    let did = entry.0.clone();
+                                    move |_| st.select_md_doc(did.clone())
+                                },
+                                TextBlock {
+                                    text: entry.1,
+                                    foreground: ThemePalette::color(p.text_primary),
+                                    font_size: 11.0,
+                                }
+                            }
+                        }
+                    }
+                }
+                Border { Grid.row: 1, { body } }
+            }
+        }
+    } else {
+        body
     }
 }
 
@@ -542,7 +708,6 @@ fn NavigationContentHost(
     let detail = state.mobile_detail.get();
     let compact = state.compact_density.get();
     let active_layout = state.layout_preset.get();
-    let toast = state.toast.get();
     let demo_on = state.demo_mode.get();
 
     let (unread_total, active_chat_id, conn_label) = {
@@ -573,21 +738,21 @@ fn NavigationContentHost(
                         Grid {
                             row_definitions: [auto(), star(1.0)],
                             Border { Grid.row: 0, MobileDetailHeader { state: state.clone(), title: "FerroText Code IDE".to_string() } }
-                            Border { Grid.row: 1, { render_code_workbench(&state, Some(&id)) } }
+                            Border { Grid.row: 1, { render_code_workbench(&state, Some(&id), false) } }
                         }
                     },
                     MobileDetail::Pdf(id) => rsx! {
                         Grid {
                             row_definitions: [auto(), star(1.0)],
                             Border { Grid.row: 0, MobileDetailHeader { state: state.clone(), title: "ProGPU PDF Viewer".to_string() } }
-                            Border { Grid.row: 1, { render_pdf_viewer(&state, Some(&id)) } }
+                            Border { Grid.row: 1, { render_pdf_viewer(&state, Some(&id), false) } }
                         }
                     },
                     MobileDetail::Markdown(id) => rsx! {
                         Grid {
                             row_definitions: [auto(), star(1.0)],
                             Border { Grid.row: 0, MobileDetailHeader { state: state.clone(), title: "Markdown Studio".to_string() } }
-                            Border { Grid.row: 1, { render_markdown_studio(&state, Some(&id)) } }
+                            Border { Grid.row: 1, { render_markdown_studio(&state, Some(&id), false) } }
                         }
                     },
                     MobileDetail::None => Element::Empty,
@@ -608,9 +773,9 @@ fn NavigationContentHost(
                 NavDestination::Chats => render_chats_grid(&state, true),
                 NavDestination::Contacts => render_contacts_grid(&state),
                 NavDestination::Search => render_search_grid(&state),
-                NavDestination::FerroText => render_code_workbench(&state, None),
-                NavDestination::PdfViewer => render_pdf_viewer(&state, None),
-                NavDestination::MarkdownStudio => render_markdown_studio(&state, None),
+                NavDestination::FerroText => render_code_workbench(&state, None, true),
+                NavDestination::PdfViewer => render_pdf_viewer(&state, None, true),
+                NavDestination::MarkdownStudio => render_markdown_studio(&state, None, true),
                 NavDestination::VoiceStage => render_voice_stage(&state),
                 NavDestination::Telemetry => render_telemetry_grid(&state),
                 NavDestination::Settings => rsx! { SettingsView { state: state.clone(), show_back_to_login: false, show_header: false } },
@@ -803,9 +968,9 @@ fn NavigationContentHost(
                 }
                 NavDestination::Contacts => render_contacts_grid(&state),
                 NavDestination::Search => render_search_grid(&state),
-                NavDestination::FerroText => render_code_workbench(&state, None),
-                NavDestination::PdfViewer => render_pdf_viewer(&state, None),
-                NavDestination::MarkdownStudio => render_markdown_studio(&state, None),
+                NavDestination::FerroText => render_code_workbench(&state, None, true),
+                NavDestination::PdfViewer => render_pdf_viewer(&state, None, true),
+                NavDestination::MarkdownStudio => render_markdown_studio(&state, None, true),
                 NavDestination::VoiceStage => render_voice_stage(&state),
                 NavDestination::Telemetry => render_telemetry_grid(&state),
                 NavDestination::Settings => rsx! { SettingsView { state: state.clone(), show_back_to_login: false, show_header: false } },
@@ -1037,30 +1202,13 @@ fn NavigationContentHost(
                                     }
                                 }
 
-                                // Right Minimal Quick Actions (Subtle Toast + Theme Swatch + Crisp WinUI 3 New Chat)
+                                // Right Minimal Quick Actions (Theme Swatch + Crisp WinUI 3 New Chat)
                                 StackPanel {
                                     Grid.column: 1,
                                     orientation: Orientation::Horizontal,
                                     spacing: 7.0,
                                     margin: (10.0, 0.0, 0.0, 0.0),
                                     vertical_alignment: VerticalAlignment::Center,
-
-                                    if let Some(msg) = toast {
-                                        Button {
-                                            class: "fg-ghost",
-                                            min_height: 30.0,
-                                            padding: (9.0, 4.0),
-                                            on_click: {
-                                                let st = state.clone();
-                                                move |_| st.toast.set(None)
-                                            },
-                                            TextBlock {
-                                                text: msg,
-                                                foreground: ThemePalette::color(p.text_secondary),
-                                                font_size: 11.0,
-                                            }
-                                        }
-                                    }
 
                                     Button {
                                         class: "fg-pill",
@@ -1331,6 +1479,8 @@ pub fn MainShell(state: Rc<AppState>) -> Element {
     let p = theme.palette();
     let unlocked = state.is_workspace_unlocked();
     let show_login_settings = state.show_settings_on_login.get();
+    let toast_msg = state.toast.get();
+    let is_mobile = state.viewport_mode() == ViewportMode::Mobile;
 
     let st_resize = state.clone();
 
@@ -1350,6 +1500,43 @@ pub fn MainShell(state: Rc<AppState>) -> Element {
                 }
             } else {
                 NavigationWorkspaceShell { state: state.clone() }
+            }
+
+            // Unified Fluent 2 Floating Toast Pill anchored top-center clear of composer & nav bars
+            if let Some(msg) = toast_msg {
+                Border {
+                    horizontal_alignment: HorizontalAlignment::Center,
+                    vertical_alignment: VerticalAlignment::Top,
+                    margin: (16.0, if !unlocked { 64.0 } else if is_mobile { 60.0 } else { 54.0 }, 16.0, 0.0),
+                    background: ThemePalette::color(p.surface_elevated),
+                    border_brush: ThemePalette::color(p.accent),
+                    border_thickness: 1.0,
+                    corner_radius: Radius::SURFACE,
+                    padding: (14.0, 7.0),
+                    StackPanel {
+                        orientation: Orientation::Horizontal,
+                        spacing: 10.0,
+                        vertical_alignment: VerticalAlignment::Center,
+                        TextBlock {
+                            text: msg,
+                            foreground: ThemePalette::color(p.text_primary),
+                            font_size: 12.0,
+                            font_weight: FontWeight::Medium,
+                            vertical_alignment: VerticalAlignment::Center,
+                        }
+                        Button {
+                            class: "fg-ghost",
+                            min_width: 24.0,
+                            min_height: 24.0,
+                            padding: (3.0, 3.0),
+                            on_click: {
+                                let st = state.clone();
+                                move |_| st.clear_toast()
+                            },
+                            { vector_icon(ICON_CLOSE, 13.0, p.text_secondary) }
+                        }
+                    }
+                }
             }
 
             // Responsive Modal Overlay (New Chat dialog)

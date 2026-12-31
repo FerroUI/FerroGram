@@ -12,6 +12,7 @@ pub use canvas::PdfPageCanvas;
 pub use parser::{ParsedPdfDocument, ParsedPdfPage, PdfInfo, PdfOutlineEntry, PdfSearchHit};
 
 use ferrogram_theme::{Radius, ThemePalette, ThemePreset};
+use ferroui_base::input::{Key, KeyEventArgs};
 use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
 use ferroui_base::media::FontWeight;
 use ferroui_controls::primitives::ScrollBarVisibility;
@@ -19,8 +20,18 @@ use ferroui_controls_pdf::PdfView;
 use ferroui_view::prelude::*;
 use std::rc::Rc;
 
+/// Callback invoked when the user extracts plain text from the active PDF page.
+#[derive(Clone)]
+pub struct PdfExtractCallback(pub Rc<dyn Fn(String, usize)>);
+impl PartialEq for PdfExtractCallback {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// Reusable declarative PDF document viewer component with responsive toolbar, adaptive zoom,
-/// collapsible outline sidebar, page thumbnails, metadata panel, and full-text search highlights.
+/// collapsible outline sidebar, page thumbnails, metadata panel, real text extraction, and
+/// full-text search highlights.
 #[component(rerender)]
 pub fn PdfDocumentViewer(
     doc_id: String,
@@ -28,16 +39,12 @@ pub fn PdfDocumentViewer(
     filename: String,
     bytes: Rc<Vec<u8>>,
     theme: ThemePreset,
+    #[prop(default = None)] on_extract_text: Option<PdfExtractCallback>,
 ) -> Element {
     let p = theme.palette();
 
     let last_doc_id = use_signal(|| doc_id.clone());
     let parsed_doc_sig = use_signal(|| ParsedPdfDocument::parse(&bytes));
-    if last_doc_id.get() != doc_id {
-        last_doc_id.set(doc_id.clone());
-        parsed_doc_sig.set(ParsedPdfDocument::parse(&bytes));
-    }
-
     let panel_width = use_signal(|| 0_i32);
     let current_page = use_signal(|| 0usize);
     let user_zoom = use_signal(|| Option::<u32>::None);
@@ -48,7 +55,15 @@ pub fn PdfDocumentViewer(
         let probe = PdfView::new();
         probe.load_from_bytes(bytes.as_slice().to_vec(), None).is_ok()
     });
-    let copied_notice = use_signal(|| false);
+    let copied_page_marker = use_signal(|| Option::<(String, usize)>::None);
+
+    if last_doc_id.get() != doc_id {
+        last_doc_id.set(doc_id.clone());
+        parsed_doc_sig.set(ParsedPdfDocument::parse(&bytes));
+        current_page.set(0);
+        active_match_idx.set(0);
+        copied_page_marker.set(None);
+    }
 
     let measured_w = panel_width.get();
     let is_narrow = measured_w > 0 && measured_w < 700;
@@ -67,9 +82,10 @@ pub fn PdfDocumentViewer(
     let zoom_factor = (zoom_pct as f64) / 100.0;
 
     let doc_result = parsed_doc_sig.get();
+    let query_text = search_query.get();
     let (page_count, search_hits, info, outlines) = match &doc_result {
         Ok(doc) => {
-            let hits = doc.search(&search_query.get());
+            let hits = doc.search(&query_text);
             (doc.pages.len(), hits, doc.info.clone(), doc.outlines.clone())
         }
         Err(_) => (0, Vec::new(), PdfInfo::default(), Vec::new()),
@@ -85,6 +101,15 @@ pub fn PdfDocumentViewer(
         0
     } else {
         active_match_idx.get().min(hit_count - 1)
+    };
+    let is_extracted_here = copied_page_marker.get() == Some((doc_id.clone(), clamped_page));
+    let current_page_text = match &doc_result {
+        Ok(doc) => doc
+            .pages
+            .get(clamped_page)
+            .map(ParsedPdfPage::plain_text)
+            .unwrap_or_default(),
+        Err(_) => String::new(),
     };
 
     let engine_label = if use_pdfium.get() {
@@ -117,7 +142,11 @@ pub fn PdfDocumentViewer(
                 horizontal_scroll_bar_visibility: ScrollBarVisibility::Auto,
                 vertical_scroll_bar_visibility: ScrollBarVisibility::Auto,
                 Border {
-                    padding: if is_narrow { 10.0 } else { 20.0 },
+                    padding: if is_narrow {
+                        (10.0, 10.0, 10.0, 24.0)
+                    } else {
+                        (18.0, 16.0, 18.0, 30.0)
+                    },
                     background: ThemePalette::color(p.window_bg),
                     StackPanel {
                         horizontal_alignment: HorizontalAlignment::Center,
@@ -142,6 +171,17 @@ pub fn PdfDocumentViewer(
                 }
             }
         }
+    };
+
+    let jump_next_match: Rc<dyn Fn()> = {
+        let hits = search_hits.clone();
+        Rc::new(move || {
+            if !hits.is_empty() {
+                let next = (active_match_idx.get() + 1) % hits.len();
+                active_match_idx.set(next);
+                current_page.set(hits[next].page_index);
+            }
+        })
     };
 
     rsx! {
@@ -182,7 +222,7 @@ pub fn PdfDocumentViewer(
                                     padding: (9.0, 3.0),
                                     font_size: 11.0,
                                     on_click: move |_| user_sidebar.set(Some(!sidebar_open)),
-                                    if sidebar_open { "Outline" } else { "Outline" }
+                                    "Outline"
                                 }
                                 if !is_narrow {
                                     Border {
@@ -280,7 +320,7 @@ pub fn PdfDocumentViewer(
                         }
                     }
 
-                    // Row 2: Flexible Search Input + Match Counter + Engine Badge / Extract
+                    // Row 2: Flexible Search Input + Match Counter + Engine Badge / Real Text Extract
                     Grid {
                         column_definitions: [star(1.0), auto()],
                         Grid {
@@ -295,6 +335,15 @@ pub fn PdfDocumentViewer(
                                 text: search_query.two_way(),
                                 font_size: 12.0,
                                 padding: (10.0, 4.0),
+                                on_key_down: {
+                                    let jump = jump_next_match.clone();
+                                    move |e: &KeyEventArgs| {
+                                        if e.key == Key::Return {
+                                            e.set_handled(true);
+                                            jump();
+                                        }
+                                    }
+                                },
                             }
                             if hit_count > 0 {
                                 StackPanel {
@@ -316,17 +365,20 @@ pub fn PdfDocumentViewer(
                                         padding: (7.0, 2.0),
                                         font_size: 10.5,
                                         on_click: {
-                                            let hits = search_hits.clone();
-                                            move |_| {
-                                                if !hits.is_empty() {
-                                                    let next = (active_match_idx.get() + 1) % hits.len();
-                                                    active_match_idx.set(next);
-                                                    current_page.set(hits[next].page_index);
-                                                }
-                                            }
+                                            let jump = jump_next_match.clone();
+                                            move |_| jump()
                                         },
                                         "Find"
                                     }
+                                }
+                            } else if !query_text.trim().is_empty() {
+                                TextBlock {
+                                    Grid.column: 1,
+                                    text: "0 matches",
+                                    foreground: ThemePalette::color(p.text_tertiary),
+                                    font_size: 11.0,
+                                    margin: (6.0, 0.0, 0.0, 0.0),
+                                    vertical_alignment: VerticalAlignment::Center,
                                 }
                             }
                         }
@@ -353,12 +405,22 @@ pub fn PdfDocumentViewer(
                                 }
                             }
                             Button {
-                                class: "fg-pill",
+                                class: if is_extracted_here { "fg-pill-active" } else { "fg-pill" },
                                 min_height: 30.0,
                                 padding: (10.0, 3.0),
                                 font_size: 11.0,
-                                on_click: move |_| copied_notice.set(true),
-                                if copied_notice.get() { "✓ Extracted" } else { "Extract" }
+                                on_click: {
+                                    let cb = on_extract_text.clone();
+                                    let text = current_page_text.clone();
+                                    let did = doc_id.clone();
+                                    move |_| {
+                                        copied_page_marker.set(Some((did.clone(), clamped_page)));
+                                        if let Some(ref handler) = cb {
+                                            (handler.0)(text.clone(), clamped_page + 1);
+                                        }
+                                    }
+                                },
+                                if is_extracted_here { "✓ Copied" } else { "Extract" }
                             }
                         }
                     }
@@ -511,5 +573,10 @@ mod tests {
         let hits = doc.search("progpu");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].page_index, 0);
+        let extracted = doc.pages[0].plain_text();
+        assert!(
+            extracted.contains("Hello ProGPU"),
+            "expected extracted plain_text to contain 'Hello ProGPU', got {extracted:?}"
+        );
     }
 }

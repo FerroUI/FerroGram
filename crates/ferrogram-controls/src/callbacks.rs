@@ -8,6 +8,7 @@ use std::rc::Rc;
 pub enum MessageAction {
     Reply(ReplyPreview),
     StartEdit(MessageId, String),
+    CopyText(String),
     TogglePin(MessageId),
     ForwardToSaved(MessageId),
     Delete(MessageId),
@@ -80,3 +81,5 @@ rc_callback!(ComposerSubmitCallback, ChatId, ComposerSubmit);
 rc_callback!(OpenArtifactCallback, OpenArtifactRequest);
 rc_callback!(ChatToggleCallback, ChatId, &'static str);
 rc_callback!(VoiceControlCallback, &'static str);
+rc_callback!(DraftChangedCallback, ChatId, String);
+rc_callback!(SearchQueryChangedCallback, String);

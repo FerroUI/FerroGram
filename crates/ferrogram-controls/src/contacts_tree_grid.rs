@@ -4,7 +4,7 @@
 
 use crate::avatar::AvatarBadge;
 use crate::callbacks::ContactSelectCallback;
-use crate::icons::{vector_icon, ICON_CONTACTS, ICON_SEARCH};
+use crate::icons::{vector_icon, ICON_CLOSE, ICON_CONTACTS, ICON_SEARCH};
 use ferrogram_core::{User, UserId};
 use ferrogram_theme::{Radius, ThemePalette, ThemePreset};
 use ferroui_base::collections::FerroList;
@@ -73,7 +73,8 @@ pub fn ContactsTreeGrid(
     let filter = use_signal(String::new);
     let panel_width = use_signal(|| 0_i32);
 
-    let q = filter.get().trim().to_ascii_lowercase();
+    let filter_raw = filter.get();
+    let q = filter_raw.trim().to_ascii_lowercase();
     let rows: Vec<Rc<ContactRow>> = users
         .iter()
         .filter(|u| {
@@ -299,7 +300,7 @@ pub fn ContactsTreeGrid(
                         corner_radius: Radius::CONTROL,
                         padding: (10.0, 1.0, 8.0, 1.0),
                         Grid {
-                            column_definitions: [auto(), star(1.0)],
+                            column_definitions: [auto(), star(1.0), auto()],
                             Border {
                                 Grid.column: 0,
                                 margin: (0.0, 0.0, 8.0, 0.0),
@@ -316,6 +317,18 @@ pub fn ContactsTreeGrid(
                                 font_size: 13.5,
                                 padding: (0.0, 6.0),
                                 vertical_alignment: VerticalAlignment::Center,
+                            }
+                            if !filter_raw.is_empty() {
+                                Button {
+                                    Grid.column: 2,
+                                    class: "fg-ghost",
+                                    min_width: 26.0,
+                                    min_height: 26.0,
+                                    padding: (4.0, 3.0),
+                                    vertical_alignment: VerticalAlignment::Center,
+                                    on_click: move |_| filter.set(String::new()),
+                                    { vector_icon(ICON_CLOSE, 13.0, p.text_tertiary) }
+                                }
                             }
                         }
                     }

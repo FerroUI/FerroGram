@@ -7,22 +7,24 @@
 
 use crate::avatar::AvatarBadge;
 use crate::callbacks::{
-    ChatSelectCallback, ChatToggleCallback, ComposerSubmitCallback, MessageAction,
-    MessageActionCallback, OpenArtifactCallback,
+    ChatSelectCallback, ChatToggleCallback, ComposerSubmitCallback, DraftChangedCallback,
+    MessageAction, MessageActionCallback, OpenArtifactCallback,
 };
 use crate::composer::{CancelContextCallback, MessageComposer};
 use crate::icons::{
-    vector_icon, ICON_BACK, ICON_BELL, ICON_BELL_OFF, ICON_CALL, ICON_FOLDER, ICON_PIN,
+    vector_icon, ICON_BACK, ICON_BELL, ICON_BELL_OFF, ICON_CALL, ICON_CLOSE, ICON_FOLDER, ICON_PIN,
 };
 use crate::message_bubble::MessageBubble;
 use crate::wallpaper::{ChatWallpaper, WallpaperVariant};
-use ferrogram_core::{Chat, ChatKind, MessageId, ReplyPreview};
+use ferrogram_core::{Chat, ChatId, ChatKind, MessageId, ReplyPreview};
 use ferrogram_theme::{Radius, ThemePalette, ThemePreset};
 use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
 use ferroui_base::media::FontWeight;
+use ferroui_base::threading::{DispatcherPriority, DispatcherTimer};
 use ferroui_controls::primitives::ScrollBarVisibility;
 use ferroui_view::prelude::*;
 use std::rc::Rc;
+use std::time::Duration;
 
 /// Full interactive Telegram conversation view with ProGPU atmospheric wallpaper.
 #[component(rerender)]
@@ -36,6 +38,7 @@ pub fn ChatThreadView(
     on_composer_submit: ComposerSubmitCallback,
     on_open_artifact: OpenArtifactCallback,
     on_chat_toggle: ChatToggleCallback,
+    #[prop(default = None)] on_draft_changed: Option<DraftChangedCallback>,
 ) -> Element {
     let p = theme.palette();
     let chat_id = chat.id;
@@ -43,6 +46,16 @@ pub fn ChatThreadView(
     let reply_state = use_signal(|| Option::<ReplyPreview>::None);
     let edit_state = use_signal(|| Option::<(MessageId, String)>::None);
     let topics_expanded = use_signal(|| false);
+    let last_chat_id = use_hook(|| Rc::new(std::cell::Cell::new(chat_id)));
+    let scroll_ref = use_hook(|| NodeRef::<ferroui_controls::ScrollViewer>::new());
+    let last_scroll_key = use_hook(|| Rc::new(std::cell::Cell::new((ChatId(0), 0usize))));
+
+    if last_chat_id.get() != chat_id {
+        last_chat_id.set(chat_id);
+        reply_state.set(None);
+        edit_state.set(None);
+        topics_expanded.set(false);
+    }
 
     let wrapped_action = MessageActionCallback::new({
         let parent_cb = on_message_action.clone();
@@ -102,10 +115,28 @@ pub fn ChatThreadView(
         .unwrap_or_else(|| format!("All Topics ({})", chat.topics.len()));
 
     let visible_messages = chat.visible_messages();
+    let msg_count = visible_messages.len();
     let show_sender = matches!(
         chat.kind,
         ChatKind::Group | ChatKind::Supergroup { .. } | ChatKind::Channel
     );
+
+    // Smoothly scroll to the latest message whenever entering a chat or receiving/sending a new message
+    let cur_scroll_key = (chat_id, msg_count);
+    if last_scroll_key.get() != cur_scroll_key {
+        last_scroll_key.set(cur_scroll_key);
+        let sr = scroll_ref;
+        DispatcherTimer::run_once(
+            move || {
+                if let Some(sv) = sr.get_untracked() {
+                    sv.scroll_to_end();
+                }
+            },
+            Duration::from_millis(24),
+            DispatcherPriority::RENDER,
+        )
+        .detach();
+    }
 
     rsx! {
         Grid {
@@ -364,7 +395,7 @@ pub fn ChatThreadView(
                 }
             }
 
-            // ── 3. Whisper-Clean Pinned Message Banner ────────────────────────────────────────
+            // ── 3. Interactive Pinned Message Banner (with Unpin button) ──────────────────────
             if let Some(pinned) = pinned_msg {
                 Border {
                     Grid.row: 2,
@@ -373,7 +404,7 @@ pub fn ChatThreadView(
                     border_thickness: (0.0, 0.0, 0.0, 1.0),
                     padding: if compact_mode { (12.0, 6.0) } else { (16.0, 6.0) },
                     Grid {
-                        column_definitions: [auto(), star(1.0)],
+                        column_definitions: [auto(), star(1.0), auto()],
                         Border {
                             Grid.column: 0,
                             width: 3.0,
@@ -385,6 +416,7 @@ pub fn ChatThreadView(
                         Border {
                             Grid.column: 1,
                             clip_to_bounds: true,
+                            vertical_alignment: VerticalAlignment::Center,
                             StackPanel {
                                 spacing: 1.0,
                                 TextBlock {
@@ -420,6 +452,21 @@ pub fn ChatThreadView(
                                 }
                             }
                         }
+                        Button {
+                            Grid.column: 2,
+                            class: "fg-ghost",
+                            min_width: 28.0,
+                            min_height: 28.0,
+                            padding: (5.0, 4.0),
+                            margin: (6.0, 0.0, 0.0, 0.0),
+                            vertical_alignment: VerticalAlignment::Center,
+                            on_click: {
+                                let cb = on_message_action.clone();
+                                let pid = pinned.id;
+                                move |_| (cb.0)(chat_id, MessageAction::TogglePin(pid))
+                            },
+                            { vector_icon(ICON_CLOSE, 13.0, p.text_tertiary) }
+                        }
                     }
                 }
             }
@@ -440,6 +487,7 @@ pub fn ChatThreadView(
 
                     ScrollViewer {
                         Grid.row: 0,
+                        node_ref: scroll_ref,
                         vertical_scroll_bar_visibility: ScrollBarVisibility::Auto,
                         horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
                         StackPanel {
@@ -493,12 +541,14 @@ pub fn ChatThreadView(
                         MessageComposer {
                             chat_id: chat_id,
                             chat_title: chat.title,
+                            initial_draft: chat.draft,
                             reply_to: reply_state.get(),
                             editing: edit_state.get(),
                             theme: theme,
                             compact_mode: compact_mode,
                             on_submit: on_composer_submit,
                             on_cancel_context: cancel_ctx,
+                            on_draft_changed: on_draft_changed,
                         }
                     }
                 }

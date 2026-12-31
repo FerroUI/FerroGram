@@ -265,6 +265,24 @@ impl MtProtoClient {
         self.time_offset
     }
 
+    /// Updates `api_id` on an existing client and ensures `invokeWithLayer(initConnection(...))`
+    /// is sent on the next RPC call if the API ID changed.
+    pub fn set_api_id(&mut self, api_id: i32) {
+        if self.api_id != api_id {
+            self.api_id = api_id;
+            self.connection_initialized = false;
+        }
+    }
+
+    /// Returns Telegram server time in Unix seconds using the negotiated `time_offset`.
+    pub fn server_unix_secs(&self) -> i64 {
+        let local_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(1_767_139_200);
+        local_secs + (self.time_offset as i64)
+    }
+
     /// Drains all encrypted transport frames ready to be sent over WebSocket or TCP.
     pub fn drain_outbound(&mut self) -> Vec<Vec<u8>> {
         if !self.pending_acks.is_empty() && self.is_ready() {
@@ -325,13 +343,13 @@ impl MtProtoClient {
             match pkt {
                 Err(code) => {
                     if code == -404 {
-                        // Auth key invalid/unknown on this DC: restart DH handshake cleanly
+                        // Auth key invalid/unknown on this DC: restart DH handshake cleanly.
+                        // Any in-flight pending RPCs will be re-enqueued once `dh_gen_ok` arrives.
                         self.auth_key = None;
                         self.connection_initialized = false;
+                        self.seq_no = 0;
+                        self.session_id = random_i64();
                         self.start_dh_handshake();
-                        events.push(MtProtoEvent::Error(
-                            "MTProto transport -404 (auth key expired); regenerating key".to_string(),
-                        ));
                     } else {
                         events.push(MtProtoEvent::Error(format!(
                             "MTProto transport error code {code}"
@@ -502,8 +520,12 @@ impl MtProtoClient {
                     pq_u64 = (pq_u64 << 8) | (b as u64);
                 }
                 let (p_val, q_val) = factorize_pq(pq_u64);
-                let p_bytes = (p_val as u32).to_be_bytes();
-                let q_bytes = (q_val as u32).to_be_bytes();
+                let p_raw = (p_val as u32).to_be_bytes();
+                let q_raw = (q_val as u32).to_be_bytes();
+                let p_start = p_raw.iter().position(|&b| b != 0).unwrap_or(p_raw.len() - 1);
+                let q_start = q_raw.iter().position(|&b| b != 0).unwrap_or(q_raw.len() - 1);
+                let p_bytes = &p_raw[p_start..];
+                let q_bytes = &q_raw[q_start..];
 
                 let fingerprints: Vec<i64> = obj
                     .vec("server_public_key_fingerprints")
@@ -674,6 +696,31 @@ impl MtProtoClient {
                     server_salt,
                     time_offset,
                 });
+
+                // If a stale persisted auth key triggered a -404 re-handshake while RPCs were
+                // in flight, re-enqueue those RPCs seamlessly under the fresh authorization key.
+                if !self.pending.is_empty() {
+                    let retry_list: Vec<PendingRpc> =
+                        self.pending.drain().map(|(_, p)| p).collect();
+                    for mut p in retry_list {
+                        let wrap = !self.connection_initialized && self.api_id > 0;
+                        p.needs_init_wrap = wrap;
+                        let wire_query = if wrap {
+                            self.connection_initialized = true;
+                            encode_invoke_with_layer_init(
+                                self.api_id,
+                                &self.device_model,
+                                &self.system_version,
+                                &self.app_version,
+                                &p.raw_query,
+                            )
+                        } else {
+                            p.raw_query.clone()
+                        };
+                        let new_msg_id = self.enqueue_encrypted(&wire_query, true);
+                        self.pending.insert(new_msg_id, p);
+                    }
+                }
                 Ok(())
             }
             _ => Err("unexpected handshake message".to_string()),
@@ -737,6 +784,10 @@ impl MtProtoClient {
                             .unwrap_or(server_secs);
                         self.time_offset = (server_secs - local_secs) as i32;
                         self.last_msg_id = 0;
+                    } else if err_code == 32 || err_code == 33 {
+                        self.session_id = random_i64();
+                        self.seq_no = 0;
+                        self.connection_initialized = false;
                     }
                     if let Some(bad_id) = obj.long("bad_msg_id") {
                         self.resend_pending(bad_id);

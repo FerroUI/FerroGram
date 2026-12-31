@@ -50,6 +50,7 @@ mod browser_entry {
         fn js_ws_open(
             conn_id: f64,
             ws_url: &str,
+            fallback_url: &str,
             on_open: &JsValue,
             on_bytes: &JsValue,
             on_error: &JsValue,
@@ -102,7 +103,9 @@ mod browser_entry {
 
     impl SocketBridge for BrowserSocketBridge {
         fn open(&self, conn_id: u64, dc_id: i32, callbacks: SocketCallbacks) {
-            let ws_url = dc_endpoint(dc_id).ws_url;
+            let ep = dc_endpoint(dc_id);
+            let ws_url = ep.ws_url;
+            let fallback_url = ep.ws_fallback_url;
             let on_open_cb = callbacks.on_open;
             let on_bytes_cb = callbacks.on_bytes;
             let on_error_cb = callbacks.on_error;
@@ -130,6 +133,7 @@ mod browser_entry {
             js_ws_open(
                 conn_id as f64,
                 ws_url,
+                fallback_url,
                 c_open.as_ref(),
                 c_bytes.as_ref(),
                 c_err.as_ref(),
@@ -421,6 +425,14 @@ mod browser_entry {
         let Some(st) = active_state() else {
             return false;
         };
+        use ferrogram_app::ModalKind;
+        use ferrogram_dock::{PANE_SHARED_FILES, PANE_TELEMETRY, PANE_VOICE_STAGE};
+        if let Some(draft_text) = target.strip_prefix("draft:") {
+            let active_chat = st.workspace.borrow().active_chat_id;
+            st.set_chat_draft(active_chat, draft_text.to_string());
+            st.bump();
+            return true;
+        }
         match target.to_ascii_lowercase().as_str() {
             "code" | "ferrotext" => {
                 if let Some(d) = st.dock.borrow().as_ref() {
@@ -450,8 +462,38 @@ mod browser_entry {
                 st.navigate(NavDestination::Search);
                 true
             }
+            "voice" => {
+                if let Some(d) = st.dock.borrow().as_ref() {
+                    d.focus_tool(PANE_VOICE_STAGE);
+                }
+                st.navigate(NavDestination::VoiceStage);
+                true
+            }
+            "telemetry" => {
+                if let Some(d) = st.dock.borrow().as_ref() {
+                    d.focus_tool(PANE_TELEMETRY);
+                }
+                st.navigate(NavDestination::Telemetry);
+                true
+            }
+            "shared" => {
+                if let Some(d) = st.dock.borrow().as_ref() {
+                    d.focus_tool(PANE_SHARED_FILES);
+                }
+                true
+            }
             "settings" => {
                 st.navigate(NavDestination::Settings);
+                true
+            }
+            "modal:new_chat" => {
+                st.active_modal.set(ModalKind::NewChat);
+                st.bump();
+                true
+            }
+            "modal:close" => {
+                st.active_modal.set(ModalKind::None);
+                st.bump();
                 true
             }
             other if other.starts_with("chat:") => {
@@ -461,21 +503,39 @@ mod browser_entry {
                 }
                 false
             }
+            other if other.starts_with("voice:") => {
+                let act = match other.trim_start_matches("voice:") {
+                    "mute" => "mute",
+                    "deafen" => "deafen",
+                    "hand" => "hand",
+                    "screen" => "screen",
+                    "toggle_join" => "toggle_join",
+                    _ => return false,
+                };
+                st.handle_voice_control(act);
+                true
+            }
+            other if other.starts_with("draft:") => {
+                let active_chat = st.workspace.borrow().active_chat_id;
+                st.set_chat_draft(active_chat, other.trim_start_matches("draft:").to_string());
+                st.bump();
+                true
+            }
+            "pdf:extract" => {
+                st.extract_active_pdf_page_1();
+                true
+            }
             _ => false,
         }
     }
 
-    /// Sends a text message to the active chat (for end-to-end browser verification).
+    /// Sends a text message to the active chat via the full composer submit pipeline.
     #[wasm_bindgen(js_name = ferrogramSendMessage)]
     pub fn ferrogram_send_message(text: &str) -> bool {
         let Some(st) = active_state() else {
             return false;
         };
-        let active_chat = st.workspace.borrow().active_chat_id;
-        st.workspace
-            .borrow_mut()
-            .send_message(active_chat, text.to_string(), None, None, None);
-        st.bump();
+        st.send_quick_text(text.to_string());
         true
     }
 }

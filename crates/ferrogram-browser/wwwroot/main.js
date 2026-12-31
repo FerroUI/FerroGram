@@ -24,58 +24,111 @@ globalThis.ferrogramFetch = async (method, url, bodyJson, onDone) => {
 // ── 2. Native Browser MTProto 2.0 WebSocket Bridge (wss://*.web.telegram.org/apiws) ──
 const wsRegistry = new Map();
 
-globalThis.ferrogramWsOpen = (connId, wsUrl, onOpen, onBytes, onError, onClose) => {
-    try {
-        const ws = new WebSocket(wsUrl, "binary");
-        ws.binaryType = "arraybuffer";
-        wsRegistry.set(connId, ws);
+globalThis.ferrogramWsOpen = (connId, wsUrl, fallbackUrl, onOpen, onBytes, onError, onClose) => {
+    const urls = fallbackUrl && fallbackUrl !== wsUrl ? [wsUrl, fallbackUrl] : [wsUrl];
+    let attempt = 0;
 
-        ws.addEventListener("open", () => {
-            if (wsRegistry.get(connId) === ws) {
-                onOpen();
-            }
-        });
-        ws.addEventListener("message", (event) => {
-            if (wsRegistry.get(connId) !== ws) return;
-            if (event.data instanceof ArrayBuffer) {
-                onBytes(new Uint8Array(event.data));
-            } else if (event.data instanceof Blob) {
-                event.data.arrayBuffer().then((buf) => {
-                    if (wsRegistry.get(connId) === ws) {
-                        onBytes(new Uint8Array(buf));
-                    }
-                });
-            }
-        });
-        ws.addEventListener("error", () => {
-            if (wsRegistry.get(connId) === ws) {
-                onError(`WebSocket error connecting to ${wsUrl}`);
-            }
-        });
-        ws.addEventListener("close", (event) => {
-            if (wsRegistry.get(connId) === ws) {
+    const connectNext = () => {
+        const currentUrl = urls[attempt];
+        try {
+            const ws = new WebSocket(currentUrl, "binary");
+            ws.binaryType = "arraybuffer";
+            let opened = false;
+            let settled = false;
+
+            const timer = setTimeout(() => {
+                if (opened || settled) return;
+                settled = true;
+                try {
+                    ws.close();
+                } catch (_) {}
+                if (wsRegistry.get(connId)?.ws !== ws) return;
+                if (attempt + 1 < urls.length) {
+                    attempt += 1;
+                    connectNext();
+                } else {
+                    wsRegistry.delete(connId);
+                    onError(`Connection timed out (${currentUrl})`);
+                }
+            }, 10000);
+
+            wsRegistry.set(connId, { ws, timer });
+
+            ws.addEventListener("open", () => {
+                clearTimeout(timer);
+                if (wsRegistry.get(connId)?.ws === ws) {
+                    opened = true;
+                    onOpen();
+                }
+            });
+            ws.addEventListener("message", (event) => {
+                if (wsRegistry.get(connId)?.ws !== ws) return;
+                if (event.data instanceof ArrayBuffer) {
+                    onBytes(new Uint8Array(event.data));
+                } else if (event.data instanceof Blob) {
+                    event.data.arrayBuffer().then((buf) => {
+                        if (wsRegistry.get(connId)?.ws === ws) {
+                            onBytes(new Uint8Array(buf));
+                        }
+                    });
+                }
+            });
+            ws.addEventListener("error", () => {
+                clearTimeout(timer);
+                if (wsRegistry.get(connId)?.ws !== ws || settled) return;
+                if (!opened && attempt + 1 < urls.length) {
+                    settled = true;
+                    attempt += 1;
+                    try {
+                        ws.close();
+                    } catch (_) {}
+                    connectNext();
+                    return;
+                }
+                settled = true;
+                onError(`WebSocket error connecting to ${currentUrl}`);
+            });
+            ws.addEventListener("close", (event) => {
+                clearTimeout(timer);
+                if (wsRegistry.get(connId)?.ws !== ws) return;
+                if (!opened && !settled && attempt + 1 < urls.length) {
+                    settled = true;
+                    attempt += 1;
+                    connectNext();
+                    return;
+                }
                 wsRegistry.delete(connId);
                 onClose(event.reason || `closed (${event.code})`);
+            });
+        } catch (err) {
+            if (attempt + 1 < urls.length) {
+                attempt += 1;
+                connectNext();
+            } else {
+                onError(String(err && err.message ? err.message : err));
             }
-        });
-    } catch (err) {
-        onError(String(err && err.message ? err.message : err));
-    }
+        }
+    };
+
+    connectNext();
 };
 
 globalThis.ferrogramWsSend = (connId, bytes) => {
-    const ws = wsRegistry.get(connId);
+    const entry = wsRegistry.get(connId);
+    const ws = entry && entry.ws;
     if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(bytes);
+        // Copy out of WASM linear/shared memory into a standalone Uint8Array before sending
+        ws.send(new Uint8Array(bytes));
     }
 };
 
 globalThis.ferrogramWsClose = (connId) => {
-    const ws = wsRegistry.get(connId);
-    if (ws) {
+    const entry = wsRegistry.get(connId);
+    if (entry) {
+        clearTimeout(entry.timer);
         wsRegistry.delete(connId);
         try {
-            ws.close();
+            entry.ws.close();
         } catch (_) {}
     }
 };
@@ -111,11 +164,28 @@ globalThis.ferrogramStorageRemove = (key) => {
 };
 
 globalThis.ferrogramCopyText = (text) => {
+    const fallbackCopy = () => {
+        try {
+            const ta = document.createElement("textarea");
+            ta.value = text;
+            ta.setAttribute("readonly", "");
+            ta.style.position = "fixed";
+            ta.style.left = "-9999px";
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand("copy");
+            document.body.removeChild(ta);
+        } catch (_) {}
+    };
     try {
         if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(text).catch(() => {});
+            navigator.clipboard.writeText(text).catch(fallbackCopy);
+        } else {
+            fallbackCopy();
         }
-    } catch (_) {}
+    } catch (_) {
+        fallbackCopy();
+    }
 };
 
 globalThis.ferrogramOpenUrl = (url) => {

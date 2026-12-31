@@ -4,7 +4,7 @@
 
 use crate::avatar::AvatarBadge;
 use crate::callbacks::{ChatSelectCallback, FolderSelectCallback};
-use crate::icons::{vector_icon, ICON_BELL_OFF, ICON_PIN, ICON_SEARCH};
+use crate::icons::{vector_icon, ICON_BELL_OFF, ICON_CLOSE, ICON_PIN, ICON_SEARCH};
 use ferrogram_core::{Chat, ChatFolder, ChatId, FolderId, TopicId};
 use ferrogram_theme::{Radius, ThemePalette, ThemePreset};
 use ferroui_base::collections::FerroList;
@@ -25,6 +25,7 @@ pub struct ChatTreeRow {
     pub topic_id: Option<TopicId>,
     pub title: String,
     pub preview: String,
+    pub is_draft: bool,
     pub timestamp: String,
     pub initials: String,
     pub avatar_color: u32,
@@ -72,6 +73,7 @@ impl ChatTreeRow {
                     topic_id: Some(t.id),
                     title: format!("# {}", truncate(&t.title, topic_title_limit)),
                     preview: truncate(&t.last_message_preview, topic_preview_limit),
+                    is_draft: false,
                     timestamp: t.last_timestamp.clone(),
                     initials: t.icon_badge.clone(),
                     avatar_color: t.icon_color,
@@ -92,6 +94,7 @@ impl ChatTreeRow {
             topic_id: None,
             title: truncate(&chat.title, title_limit),
             preview: truncate(&chat.last_preview(), preview_limit),
+            is_draft: !chat.draft.trim().is_empty(),
             timestamp: chat.last_timestamp(),
             initials: chat.initials.clone(),
             avatar_color: chat.avatar_color,
@@ -163,7 +166,8 @@ pub fn ChatTreeGrid(
     let title_limit = ((text_budget_px / if touch_friendly { 8.6 } else { 7.8 }) as usize).clamp(14, 40);
     let preview_limit = ((text_budget_px / if touch_friendly { 6.8 } else { 6.4 }) as usize).clamp(18, 64);
 
-    let q = filter.get().trim().to_ascii_lowercase();
+    let filter_raw = filter.get();
+    let q = filter_raw.trim().to_ascii_lowercase();
     let rows: Vec<Rc<ChatTreeRow>> = chats
         .iter()
         .filter(|c| {
@@ -301,11 +305,14 @@ pub fn ChatTreeGrid(
                             }
                             TextBlock {
                                 text: row.preview.clone(),
-                                foreground: if row.is_active {
+                                foreground: if row.is_draft {
+                                    ThemePalette::color(p.danger)
+                                } else if row.is_active {
                                     ThemePalette::color(p.text_primary)
                                 } else {
                                     ThemePalette::color(p.text_secondary)
                                 },
+                                font_weight: if row.is_draft { FontWeight::Medium } else { FontWeight::Normal },
                                 font_size: preview_size,
                             }
                         }
@@ -388,7 +395,7 @@ pub fn ChatTreeGrid(
             row_definitions: [auto(), auto(), star(1.0)],
             background: ThemePalette::color(p.sidebar_bg),
 
-            // 1. Crisp WinUI 3 Search Input
+            // 1. Crisp WinUI 3 Search Input with Clear Button
             Border {
                 Grid.row: 0,
                 padding: if touch_friendly { (12.0, 10.0, 12.0, 6.0) } else { (10.0, 10.0, 10.0, 6.0) },
@@ -399,7 +406,7 @@ pub fn ChatTreeGrid(
                     corner_radius: Radius::CONTROL,
                     padding: (10.0, 1.0, 8.0, 1.0),
                     Grid {
-                        column_definitions: [auto(), star(1.0)],
+                        column_definitions: [auto(), star(1.0), auto()],
                         Border {
                             Grid.column: 0,
                             margin: (0.0, 0.0, 8.0, 0.0),
@@ -416,6 +423,18 @@ pub fn ChatTreeGrid(
                             font_size: if touch_friendly { 14.0 } else { 13.0 },
                             padding: (0.0, 6.0),
                             vertical_alignment: VerticalAlignment::Center,
+                        }
+                        if !filter_raw.is_empty() {
+                            Button {
+                                Grid.column: 2,
+                                class: "fg-ghost",
+                                min_width: 26.0,
+                                min_height: 26.0,
+                                padding: (4.0, 3.0),
+                                vertical_alignment: VerticalAlignment::Center,
+                                on_click: move |_| filter.set(String::new()),
+                                { vector_icon(ICON_CLOSE, 13.0, p.text_tertiary) }
+                            }
                         }
                     }
                 }
