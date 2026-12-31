@@ -56,17 +56,17 @@ pub fn SettingsView(state: Rc<AppState>, show_back_to_login: bool) -> Element {
             Border {
                 Grid.row: 0,
                 background: ThemePalette::color(p.header_bg),
-                border_brush: ThemePalette::color(p.border_subtle),
+                border_brush: ThemePalette::color(p.divider),
                 border_thickness: (0.0, 0.0, 0.0, 1.0),
-                padding: if is_mobile { (12.0, 10.0) } else { (20.0, 12.0) },
+                padding: if is_mobile { (12.0, 10.0) } else { (22.0, 13.0) },
                 DockPanel {
                     if show_back_to_login {
                         Button {
                             DockPanel.dock: Dock::Left,
                             class: "fg-pill",
-                            min_height: 38.0,
-                            padding: (12.0, 6.0),
-                            margin: (0.0, 0.0, 12.0, 0.0),
+                            min_height: 36.0,
+                            padding: (13.0, 6.0),
+                            margin: (0.0, 0.0, 14.0, 0.0),
                             on_click: {
                                 let st = state.clone();
                                 move |_| {
@@ -80,7 +80,7 @@ pub fn SettingsView(state: Rc<AppState>, show_back_to_login: bool) -> Element {
                                 vertical_alignment: VerticalAlignment::Center,
                                 { vector_icon(ICON_BACK, 16.0, p.text_primary) }
                                 TextBlock {
-                                    text: "Back to Sign In",
+                                    text: "Sign In",
                                     foreground: ThemePalette::color(p.text_primary),
                                     font_size: 12.5,
                                     font_weight: FontWeight::SemiBold,
@@ -93,7 +93,7 @@ pub fn SettingsView(state: Rc<AppState>, show_back_to_login: bool) -> Element {
                         vertical_alignment: VerticalAlignment::Center,
                         StackPanel {
                             orientation: Orientation::Horizontal,
-                            spacing: 8.0,
+                            spacing: 9.0,
                             vertical_alignment: VerticalAlignment::Center,
                             { vector_icon(ICON_SETTINGS, 19.0, p.accent_light) }
                             StackPanel {
@@ -119,14 +119,14 @@ pub fn SettingsView(state: Rc<AppState>, show_back_to_login: bool) -> Element {
                 }
             }
 
-            // ── Scrollable Settings Cards ────────────────────────────────────────────────────
+            // ── Scrollable Centered Settings Cards ───────────────────────────────────────────
             ScrollViewer {
                 Grid.row: 1,
                 Border {
                     padding: pad_outer,
                     StackPanel {
-                        max_width: 740.0,
-                        horizontal_alignment: HorizontalAlignment::Stretch,
+                        max_width: 720.0,
+                        horizontal_alignment: HorizontalAlignment::Center,
                         spacing: 14.0,
 
                         // 1. DEMO MODE CARD (Strictly controlled by this WinUI 3 ToggleSwitch!)

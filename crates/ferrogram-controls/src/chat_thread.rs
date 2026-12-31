@@ -1,5 +1,9 @@
-//! Reusable declarative `ChatThreadView` combining WinUI 3 chat header, Supergroup Forum Topic
-//! switcher, pinned message banner, scrollable message stream, and `MessageComposer`.
+//! Modern Telegram × WinUI 3 `ChatThreadView` uniting:
+//! - Crisp icon-driven chat header (pure-ProGPU `PathIcon` Back, Call, Files, Pin, Mute)
+//! - Sleek single-row collapsible Forum Topics filter bar (zero 3-row vertical bloat!)
+//! - Subtle pinned message strip
+//! - Bespoke ProGPU atmospheric Telegram wallpaper behind the scrollable message stream
+//! - Floating rounded pill `MessageComposer`
 
 use crate::avatar::AvatarBadge;
 use crate::callbacks::{
@@ -7,16 +11,20 @@ use crate::callbacks::{
     MessageActionCallback, OpenArtifactCallback,
 };
 use crate::composer::{CancelContextCallback, MessageComposer};
+use crate::icons::{
+    vector_icon, ICON_BACK, ICON_BELL, ICON_BELL_OFF, ICON_CALL, ICON_FOLDER, ICON_PIN,
+};
 use crate::message_bubble::MessageBubble;
+use crate::wallpaper::{ChatWallpaper, WallpaperVariant};
 use ferrogram_core::{Chat, ChatKind, MessageId, ReplyPreview};
 use ferrogram_theme::{ThemePalette, ThemePreset};
-use ferroui_base::layout::{Orientation, VerticalAlignment};
+use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
 use ferroui_base::media::FontWeight;
 use ferroui_controls::primitives::ScrollBarVisibility;
 use ferroui_view::prelude::*;
 use std::rc::Rc;
 
-/// Full interactive Telegram conversation view, hosted inside any FerroDock `Document` tab.
+/// Full interactive Telegram conversation view with ProGPU atmospheric wallpaper.
 #[component(rerender)]
 pub fn ChatThreadView(
     chat: Chat,
@@ -34,6 +42,7 @@ pub fn ChatThreadView(
 
     let reply_state = use_signal(|| Option::<ReplyPreview>::None);
     let edit_state = use_signal(|| Option::<(MessageId, String)>::None);
+    let topics_expanded = use_signal(|| false);
 
     let wrapped_action = MessageActionCallback::new({
         let parent_cb = on_message_action.clone();
@@ -65,7 +74,7 @@ pub fn ChatThreadView(
         }
         ChatKind::Bot => format!("{} · bot", chat.username),
         ChatKind::SavedMessages => "Cloud messages & saved notes".to_string(),
-        ChatKind::SecretChat { fingerprint } => format!("E2E · {fingerprint}"),
+        ChatKind::SecretChat { fingerprint } => format!("End-to-end encrypted · {fingerprint}"),
         ChatKind::Channel => {
             if chat.member_count > 0 {
                 format!("{} subscribers", chat.member_count)
@@ -86,6 +95,12 @@ pub fn ChatThreadView(
         .pinned_message_id
         .and_then(|pid| chat.messages.iter().find(|m| m.id == pid));
 
+    let active_topic_title = chat
+        .active_topic_id
+        .and_then(|tid| chat.topics.iter().find(|t| t.id == tid))
+        .map(|t| format!("# {}", t.title))
+        .unwrap_or_else(|| format!("All Topics ({})", chat.topics.len()));
+
     let visible_messages = chat.visible_messages();
     let show_sender = matches!(
         chat.kind,
@@ -94,33 +109,32 @@ pub fn ChatThreadView(
 
     rsx! {
         Grid {
-            row_definitions: [auto(), auto(), auto(), star(1.0), auto()],
+            row_definitions: [auto(), auto(), auto(), star(1.0)],
             background: ThemePalette::color(p.window_bg),
 
-            // ── 1. WinUI 3 Responsive Chat Header ────────────────────────────────────────────
+            // ── 1. Clean Telegram Chat Header (Pure ProGPU Vector Icons) ──────────────────────
             Border {
                 Grid.row: 0,
                 background: ThemePalette::color(p.header_bg),
-                border_brush: ThemePalette::color(p.border_subtle),
+                border_brush: ThemePalette::color(p.divider),
                 border_thickness: (0.0, 0.0, 0.0, 1.0),
-                padding: if compact_mode { (8.0, 6.0) } else { (12.0, 8.0) },
+                padding: if compact_mode { (8.0, 7.0) } else { (16.0, 9.0) },
                 Grid {
                     column_definitions: [auto(), star(1.0), auto()],
                     if show_back_button {
                         Button {
                             Grid.column: 0,
                             class: "fg-ghost",
-                            min_width: 40.0,
-                            min_height: 40.0,
+                            min_width: 38.0,
+                            min_height: 38.0,
+                            corner_radius: 19.0,
                             padding: (8.0, 6.0),
-                            margin: (0.0, 0.0, 6.0, 0.0),
-                            font_size: 16.0,
-                            font_weight: FontWeight::Bold,
+                            margin: (0.0, 0.0, 4.0, 0.0),
                             on_click: {
                                 let cb = on_chat_toggle.clone();
                                 move |_| (cb.0)(chat_id, "back")
                             },
-                            "←"
+                            { vector_icon(ICON_BACK, 19.0, p.text_primary) }
                         }
                     }
 
@@ -130,18 +144,18 @@ pub fn ChatThreadView(
                         vertical_alignment: VerticalAlignment::Center,
                         StackPanel {
                             orientation: Orientation::Horizontal,
-                            spacing: if compact_mode { 8.0 } else { 10.0 },
+                            spacing: if compact_mode { 9.0 } else { 11.0 },
                             vertical_alignment: VerticalAlignment::Center,
                             AvatarBadge {
                                 initials: chat.initials.clone(),
                                 color_hex: chat.avatar_color,
-                                size: if compact_mode { 34.0 } else { 36.0 },
+                                size: if compact_mode { 36.0 } else { 38.0 },
                                 is_online: chat.online_count > 0,
                                 has_story: chat.is_verified,
                                 theme: theme,
                             }
                             StackPanel {
-                                spacing: 1.0,
+                                spacing: 1.5,
                                 vertical_alignment: VerticalAlignment::Center,
                                 StackPanel {
                                     orientation: Orientation::Horizontal,
@@ -151,140 +165,100 @@ pub fn ChatThreadView(
                                         text: chat.title.clone(),
                                         foreground: ThemePalette::color(p.text_primary),
                                         font_weight: FontWeight::SemiBold,
-                                        font_size: if compact_mode { 13.5 } else { 14.0 },
+                                        font_size: if compact_mode { 14.5 } else { 15.0 },
                                     }
                                     if chat.is_verified {
                                         Border {
+                                            width: 15.0,
+                                            height: 15.0,
+                                            corner_radius: 7.5,
                                             background: ThemePalette::color(p.accent),
-                                            corner_radius: 8.0,
-                                            padding: (4.5, 1.0),
+                                            vertical_alignment: VerticalAlignment::Center,
                                             TextBlock {
                                                 text: "✓",
                                                 foreground: ThemePalette::color(p.text_on_accent),
                                                 font_weight: FontWeight::Bold,
-                                                font_size: 9.5,
-                                            }
-                                        }
-                                    }
-                                    if !compact_mode {
-                                        Border {
-                                            background: ThemePalette::color(p.card_bg),
-                                            border_brush: ThemePalette::color(p.border_subtle),
-                                            border_thickness: 1.0,
-                                            corner_radius: 5.0,
-                                            padding: (5.0, 1.0),
-                                            TextBlock {
-                                                text: chat.kind.label(),
-                                                foreground: ThemePalette::color(p.text_secondary),
-                                                font_size: 9.5,
+                                                font_size: 9.0,
+                                                horizontal_alignment: HorizontalAlignment::Center,
+                                                vertical_alignment: VerticalAlignment::Center,
                                             }
                                         }
                                     }
                                 }
                                 TextBlock {
                                     text: subtitle,
-                                    foreground: ThemePalette::color(p.text_secondary),
-                                    font_size: 11.0,
+                                    foreground: if chat.online_count > 0 {
+                                        ThemePalette::color(p.accent_light)
+                                    } else {
+                                        ThemePalette::color(p.text_secondary)
+                                    },
+                                    font_size: 11.5,
                                 }
                             }
                         }
                     }
 
+                    // Right Header Icon Actions
                     StackPanel {
                         Grid.column: 2,
                         orientation: Orientation::Horizontal,
-                        spacing: 4.0,
-                        margin: (6.0, 0.0, 0.0, 0.0),
+                        spacing: 3.0,
+                        margin: (8.0, 0.0, 0.0, 0.0),
                         vertical_alignment: VerticalAlignment::Center,
-                        if !compact_mode {
-                            Button {
-                                class: if chat.is_pinned { "fg-pill-active" } else { "fg-ghost" },
-                                padding: (7.0, 4.0),
-                                font_size: 11.0,
-                                on_click: {
-                                    let cb = on_chat_toggle.clone();
-                                    move |_| (cb.0)(chat_id, "pin")
-                                },
-                                if chat.is_pinned { "★" } else { "Pin" }
-                            }
-                            Button {
-                                class: if chat.is_muted { "fg-pill-active" } else { "fg-ghost" },
-                                padding: (7.0, 4.0),
-                                font_size: 11.0,
-                                on_click: {
-                                    let cb = on_chat_toggle.clone();
-                                    move |_| (cb.0)(chat_id, "mute")
-                                },
-                                if chat.is_muted { "Muted" } else { "Mute" }
-                            }
-                        }
-                        if compact_mode {
-                            Button {
-                                class: "fg-ghost",
-                                min_height: 36.0,
-                                padding: (9.0, 5.0),
-                                font_size: 11.5,
-                                on_click: {
-                                    let cb = on_chat_toggle.clone();
-                                    move |_| (cb.0)(chat_id, "info")
-                                },
-                                "Files"
-                            }
-                        }
                         Button {
                             class: "fg-ghost",
-                            min_height: if compact_mode { 36.0 } else { 28.0 },
-                            padding: if compact_mode { (9.0, 5.0) } else { (7.0, 4.0) },
-                            font_size: 11.5,
+                            min_width: 36.0,
+                            min_height: 36.0,
+                            corner_radius: 18.0,
+                            padding: (8.0, 6.0),
                             on_click: {
                                 let cb = on_chat_toggle.clone();
                                 move |_| (cb.0)(chat_id, "call")
                             },
-                            "Call"
+                            { vector_icon(ICON_CALL, 17.0, p.text_secondary) }
                         }
-                    }
-                }
-            }
-
-            // ── 2. Forum Topics Bar (WrapPanel so mobile/landscape never clip!) ──────────────
-            if !chat.topics.is_empty() {
-                Border {
-                    Grid.row: 1,
-                    background: ThemePalette::color(p.sidebar_bg),
-                    border_brush: ThemePalette::color(p.border_subtle),
-                    border_thickness: (0.0, 0.0, 0.0, 1.0),
-                    padding: if compact_mode { (8.0, 4.0) } else { (12.0, 5.0) },
-                    WrapPanel {
-                        orientation: Orientation::Horizontal,
-                        Button {
-                            class: if chat.active_topic_id.is_none() { "fg-pill-active" } else { "fg-pill" },
-                            padding: (8.0, 3.0),
-                            margin: (0.0, 0.0, 5.0, 3.0),
-                            font_size: 11.5,
-                            on_click: {
-                                let cb = on_select_topic.clone();
-                                move |_| (cb.0)(chat_id, None)
-                            },
-                            "All Topics"
-                        }
-                        for topic in &chat.topics {
+                        if compact_mode {
                             Button {
-                                key: topic.id.0 as i64,
-                                class: if chat.active_topic_id == Some(topic.id) { "fg-pill-active" } else { "fg-pill" },
-                                padding: (8.0, 3.0),
-                                margin: (0.0, 0.0, 5.0, 3.0),
-                                font_size: 11.5,
+                                class: "fg-ghost",
+                                min_width: 36.0,
+                                min_height: 36.0,
+                                corner_radius: 18.0,
+                                padding: (8.0, 6.0),
                                 on_click: {
-                                    let tid = topic.id;
-                                    let cb = on_select_topic.clone();
-                                    move |_| (cb.0)(chat_id, Some(tid))
+                                    let cb = on_chat_toggle.clone();
+                                    move |_| (cb.0)(chat_id, "info")
+                                },
+                                { vector_icon(ICON_FOLDER, 17.0, p.text_secondary) }
+                            }
+                        } else {
+                            Button {
+                                class: if chat.is_pinned { "fg-pill-active" } else { "fg-ghost" },
+                                min_width: 36.0,
+                                min_height: 36.0,
+                                corner_radius: 18.0,
+                                padding: (8.0, 6.0),
+                                on_click: {
+                                    let cb = on_chat_toggle.clone();
+                                    move |_| (cb.0)(chat_id, "pin")
+                                },
+                                { vector_icon(ICON_PIN, 16.0, if chat.is_pinned { p.accent_light } else { p.text_secondary }) }
+                            }
+                            Button {
+                                class: if chat.is_muted { "fg-pill-active" } else { "fg-ghost" },
+                                min_width: 36.0,
+                                min_height: 36.0,
+                                corner_radius: 18.0,
+                                padding: (8.0, 6.0),
+                                on_click: {
+                                    let cb = on_chat_toggle.clone();
+                                    move |_| (cb.0)(chat_id, "mute")
                                 },
                                 {
-                                    if topic.unread_count > 0 {
-                                        format!("# {} ({})", topic.title, topic.unread_count)
-                                    } else {
-                                        format!("# {}", topic.title)
-                                    }
+                                    vector_icon(
+                                        if chat.is_muted { ICON_BELL_OFF } else { ICON_BELL },
+                                        16.5,
+                                        if chat.is_muted { p.accent_light } else { p.text_secondary },
+                                    )
                                 }
                             }
                         }
@@ -292,21 +266,119 @@ pub fn ChatThreadView(
                 }
             }
 
-            // ── 3. Pinned Message Banner ─────────────────────────────────────────────────────
+            // ── 2. Compact Single-Row Collapsible Forum Topics Strip ──────────────────────────
+            if !chat.topics.is_empty() {
+                Border {
+                    Grid.row: 1,
+                    background: ThemePalette::color(p.sidebar_bg),
+                    border_brush: ThemePalette::color(p.divider),
+                    border_thickness: (0.0, 0.0, 0.0, 1.0),
+                    padding: if compact_mode { (10.0, 5.0) } else { (16.0, 6.0) },
+                    if compact_mode && !topics_expanded.get() {
+                        // On mobile/landscape: razor-slim 1-line bar instead of 3 wrapped rows!
+                        Grid {
+                            column_definitions: [star(1.0), auto()],
+                            vertical_alignment: VerticalAlignment::Center,
+                            StackPanel {
+                                Grid.column: 0,
+                                orientation: Orientation::Horizontal,
+                                spacing: 7.0,
+                                vertical_alignment: VerticalAlignment::Center,
+                                TextBlock {
+                                    text: "Topic:",
+                                    foreground: ThemePalette::color(p.text_tertiary),
+                                    font_size: 11.5,
+                                }
+                                TextBlock {
+                                    text: active_topic_title,
+                                    foreground: ThemePalette::color(p.accent_light),
+                                    font_size: 12.0,
+                                    font_weight: FontWeight::SemiBold,
+                                }
+                            }
+                            Button {
+                                Grid.column: 1,
+                                class: "fg-pill",
+                                padding: (10.0, 3.0),
+                                font_size: 11.0,
+                                on_click: move |_| topics_expanded.set(true),
+                                "Filter Topics"
+                            }
+                        }
+                    } else {
+                        WrapPanel {
+                            orientation: Orientation::Horizontal,
+                            Button {
+                                class: if chat.active_topic_id.is_none() { "fg-pill-active" } else { "fg-ghost" },
+                                padding: (10.0, 3.5),
+                                margin: (0.0, 1.0, 4.0, 1.0),
+                                font_size: 11.5,
+                                on_click: {
+                                    let cb = on_select_topic.clone();
+                                    move |_| {
+                                        (cb.0)(chat_id, None);
+                                        if compact_mode {
+                                            topics_expanded.set(false);
+                                        }
+                                    }
+                                },
+                                "All Topics"
+                            }
+                            for topic in &chat.topics {
+                                Button {
+                                    key: topic.id.0 as i64,
+                                    class: if chat.active_topic_id == Some(topic.id) { "fg-pill-active" } else { "fg-ghost" },
+                                    padding: (10.0, 3.5),
+                                    margin: (0.0, 1.0, 4.0, 1.0),
+                                    font_size: 11.5,
+                                    on_click: {
+                                        let tid = topic.id;
+                                        let cb = on_select_topic.clone();
+                                        move |_| {
+                                            (cb.0)(chat_id, Some(tid));
+                                            if compact_mode {
+                                                topics_expanded.set(false);
+                                            }
+                                        }
+                                    },
+                                    {
+                                        if topic.unread_count > 0 {
+                                            format!("# {} ({})", topic.title, topic.unread_count)
+                                        } else {
+                                            format!("# {}", topic.title)
+                                        }
+                                    }
+                                }
+                            }
+                            if compact_mode {
+                                Button {
+                                    class: "fg-ghost",
+                                    padding: (8.0, 3.5),
+                                    font_size: 11.0,
+                                    on_click: move |_| topics_expanded.set(false),
+                                    "Hide"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── 3. Whisper-Clean Pinned Message Banner ────────────────────────────────────────
             if let Some(pinned) = pinned_msg {
                 Border {
                     Grid.row: 2,
                     background: ThemePalette::color(p.surface_bg),
-                    border_brush: ThemePalette::color(p.border_subtle),
+                    border_brush: ThemePalette::color(p.divider),
                     border_thickness: (0.0, 0.0, 0.0, 1.0),
-                    padding: if compact_mode { (10.0, 5.0) } else { (12.0, 6.0) },
+                    padding: if compact_mode { (12.0, 6.0) } else { (16.0, 6.0) },
                     Grid {
                         column_definitions: [auto(), star(1.0)],
                         Border {
                             Grid.column: 0,
                             width: 3.0,
-                            height: 24.0,
-                            margin: (0.0, 0.0, 8.0, 0.0),
+                            height: 26.0,
+                            margin: (0.0, 0.0, 10.0, 0.0),
                             corner_radius: 1.5,
                             background: ThemePalette::color(p.accent),
                         }
@@ -316,7 +388,7 @@ pub fn ChatThreadView(
                             StackPanel {
                                 spacing: 1.0,
                                 TextBlock {
-                                    text: format!("Pinned · {}", pinned.sender_name),
+                                    text: format!("Pinned Message · {}", pinned.sender_name),
                                     foreground: ThemePalette::color(p.accent_light),
                                     font_weight: FontWeight::SemiBold,
                                     font_size: 11.0,
@@ -330,7 +402,7 @@ pub fn ChatThreadView(
                                         .replace("**", "")
                                         .replace('`', "")
                                         .chars()
-                                        .take(if compact_mode { 44 } else { 86 })
+                                        .take(if compact_mode { 46 } else { 90 })
                                         .collect::<String>(),
                                     foreground: ThemePalette::color(p.text_secondary),
                                     font_size: 11.5,
@@ -341,60 +413,83 @@ pub fn ChatThreadView(
                 }
             }
 
-            // ── 4. Message History Stream ────────────────────────────────────────────────────
-            ScrollViewer {
+            // ── 4. Atmospheric ProGPU Wallpaper + Message Stream + Floating Pill Composer ─────
+            Grid {
                 Grid.row: 3,
-                vertical_scroll_bar_visibility: ScrollBarVisibility::Auto,
-                horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
-                StackPanel {
-                    margin: if compact_mode { (10.0, 10.0) } else { (18.0, 14.0) },
-                    spacing: 6.0,
-                    if visible_messages.is_empty() {
-                        Border {
-                            class: "fg-card",
-                            padding: (16.0, 14.0),
-                            margin: (0.0, 20.0),
-                            StackPanel {
-                                spacing: 4.0,
-                                TextBlock {
-                                    text: format!("Start the conversation in {}", chat.title),
-                                    foreground: ThemePalette::color(p.text_primary),
-                                    font_weight: FontWeight::SemiBold,
-                                    font_size: 14.0,
+
+                // Layer 0: Bespoke ProGPU Telegram Wallpaper (aurora tint + subtle geometric motifs)
+                ChatWallpaper {
+                    theme: theme,
+                    variant: WallpaperVariant::ChatPattern,
+                }
+
+                // Layer 1: Scrollable Messages + Floating Pill Composer hovering above wallpaper
+                Grid {
+                    row_definitions: [star(1.0), auto()],
+
+                    ScrollViewer {
+                        Grid.row: 0,
+                        vertical_scroll_bar_visibility: ScrollBarVisibility::Auto,
+                        horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
+                        StackPanel {
+                            margin: if compact_mode { (10.0, 12.0, 10.0, 6.0) } else { (24.0, 16.0, 24.0, 8.0) },
+                            max_width: 780.0,
+                            horizontal_alignment: HorizontalAlignment::Stretch,
+                            spacing: 6.0,
+                            if visible_messages.is_empty() {
+                                Border {
+                                    background: ThemePalette::color(p.surface_elevated),
+                                    border_brush: ThemePalette::color(p.border_subtle),
+                                    border_thickness: 1.0,
+                                    corner_radius: 18.0,
+                                    padding: (20.0, 16.0),
+                                    margin: (0.0, 28.0),
+                                    horizontal_alignment: HorizontalAlignment::Center,
+                                    StackPanel {
+                                        spacing: 5.0,
+                                        horizontal_alignment: HorizontalAlignment::Center,
+                                        TextBlock {
+                                            text: format!("No messages in {} yet", chat.title),
+                                            foreground: ThemePalette::color(p.text_primary),
+                                            font_weight: FontWeight::SemiBold,
+                                            font_size: 14.5,
+                                            horizontal_alignment: HorizontalAlignment::Center,
+                                        }
+                                        TextBlock {
+                                            text: "Send a message, code snippet, PDF, poll, or voice note below.",
+                                            foreground: ThemePalette::color(p.text_secondary),
+                                            font_size: 12.0,
+                                            horizontal_alignment: HorizontalAlignment::Center,
+                                        }
+                                    }
                                 }
-                                TextBlock {
-                                    text: "Send Markdown text, code snippets, PDF documents, interactive polls, or voice notes below.",
-                                    foreground: ThemePalette::color(p.text_secondary),
-                                    font_size: 12.0,
+                            }
+                            for msg in visible_messages {
+                                MessageBubble {
+                                    key: msg.id.0 as i64,
+                                    message: msg.clone(),
+                                    show_sender: show_sender,
+                                    theme: theme,
+                                    on_action: wrapped_action.clone(),
+                                    on_open_artifact: on_open_artifact.clone(),
                                 }
                             }
                         }
                     }
-                    for msg in visible_messages {
-                        MessageBubble {
-                            key: msg.id.0 as i64,
-                            message: msg.clone(),
-                            show_sender: show_sender,
+
+                    Border {
+                        Grid.row: 1,
+                        MessageComposer {
+                            chat_id: chat_id,
+                            chat_title: chat.title,
+                            reply_to: reply_state.get(),
+                            editing: edit_state.get(),
                             theme: theme,
-                            on_action: wrapped_action.clone(),
-                            on_open_artifact: on_open_artifact.clone(),
+                            compact_mode: compact_mode,
+                            on_submit: on_composer_submit,
+                            on_cancel_context: cancel_ctx,
                         }
                     }
-                }
-            }
-
-            // ── 5. WinUI 3 Message Composer ──────────────────────────────────────────────────
-            Border {
-                Grid.row: 4,
-                MessageComposer {
-                    chat_id: chat_id,
-                    chat_title: chat.title,
-                    reply_to: reply_state.get(),
-                    editing: edit_state.get(),
-                    theme: theme,
-                    compact_mode: compact_mode,
-                    on_submit: on_composer_submit,
-                    on_cancel_context: cancel_ctx,
                 }
             }
         }

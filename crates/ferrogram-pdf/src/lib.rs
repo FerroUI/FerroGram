@@ -163,7 +163,7 @@ pub fn PdfDocumentViewer(
                                     padding: (7.0, 3.0),
                                     font_size: 11.0,
                                     on_click: move |_| show_sidebar.update(|v| *v = !*v),
-                                    if show_sidebar.get() { "⬒ Outline" } else { "⬒ Show" }
+                                    if show_sidebar.get() { "Hide Outline" } else { "Outline" }
                                 }
                                 Border {
                                     background: ThemePalette::color(p.accent_subtle),

@@ -1,21 +1,23 @@
-//! Reusable WinUI 3 Telegram `MessageComposer` control with Markdown formatting toolbar,
-//! live Markdown preview drawer, Emoji picker tray, Reply/Edit banner, Schedule send, and
-//! rich attachment quick-senders (Code, PDF, Poll, Voice).
+//! Modern floating-pill Telegram `MessageComposer` control with pure-ProGPU `PathIcon` controls
+//! (paperclip Attach, collapsible `Aa` Markdown & Live Preview drawer, Smiley Emoji tray,
+//! Reply/Edit context banner, and circular Telegram-blue paper-plane Send button).
 
 use crate::callbacks::{ComposerSubmit, ComposerSubmitCallback};
+use crate::icons::{
+    vector_icon, ICON_ATTACH, ICON_CLOSE, ICON_CODE, ICON_PDF, ICON_POLL, ICON_SEND, ICON_SMILE,
+    ICON_VOICE,
+};
 use ferrogram_core::sample_pdfs::progpu_architecture_pdf;
 use ferrogram_core::{Attachment, ChatId, MessageId, PollOption, ReplyPreview};
 use ferrogram_markdown::RichMarkdownView;
 use ferrogram_theme::{ThemePalette, ThemePreset};
 use ferroui_base::input::{Key, KeyEventArgs, KeyModifiers};
-use ferroui_base::layout::{Orientation, VerticalAlignment};
+use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
 use ferroui_base::media::FontWeight;
 use ferroui_controls::Dock;
 use ferroui_view::prelude::*;
 
-const EMOJI_BANK: &[&str] = &[
-    "😀", "🦀", "⭐", "👌", "♥", "★", "◆", "❖", "☀", "✓", "↗", "→",
-];
+const EMOJI_BANK: &[&str] = &["😀", "🦀", "⭐", "👌", "♥", "★", "✓", "↗", "→"];
 
 /// Callback to clear active reply or edit state in parent chat thread.
 #[derive(Clone)]
@@ -26,7 +28,7 @@ impl PartialEq for CancelContextCallback {
     }
 }
 
-/// Reusable WinUI 3 Telegram message composer.
+/// Reusable floating-pill Telegram × WinUI 3 message composer.
 #[component(rerender)]
 pub fn MessageComposer(
     chat_id: ChatId,
@@ -92,31 +94,35 @@ pub fn MessageComposer(
         }
     };
 
-    let format_bar_visible = !compact_mode || show_format.get();
-    let btn_min_h = if compact_mode { 40.0 } else { 34.0 };
+    let send_grad = linear_gradient(&[
+        (0.0, ThemePalette::color(p.accent_light)),
+        (1.0, ThemePalette::color(p.accent_dark)),
+    ]);
+    let send_btn_size = if compact_mode { 42.0 } else { 44.0 };
 
     rsx! {
         Border {
-            background: ThemePalette::color(p.header_bg),
-            border_brush: ThemePalette::color(p.border_subtle),
-            border_thickness: (0.0, 1.0, 0.0, 0.0),
-            padding: if compact_mode { (8.0, 6.0) } else { (12.0, 8.0) },
+            padding: if compact_mode { (10.0, 6.0, 10.0, 10.0) } else { (18.0, 6.0, 18.0, 14.0) },
             StackPanel {
                 spacing: 6.0,
+                max_width: 780.0,
+                horizontal_alignment: HorizontalAlignment::Stretch,
 
-                // Reply or Edit Context Banner
+                // Reply or Edit Context Floating Banner
                 if let Some((mid, _)) = &editing {
                     Border {
-                        background: ThemePalette::color(p.accent_subtle),
+                        background: ThemePalette::color(p.composer_bg),
                         border_brush: ThemePalette::color(p.accent),
-                        border_thickness: (3.0, 0.0, 0.0, 0.0),
-                        corner_radius: 6.0,
-                        padding: (8.0, 5.0),
+                        border_thickness: (3.0, 1.0, 1.0, 1.0),
+                        corner_radius: 14.0,
+                        padding: (12.0, 7.0),
                         DockPanel {
                             Button {
                                 DockPanel.dock: Dock::Right,
                                 class: "fg-ghost",
-                                padding: (8.0, 3.0),
+                                min_width: 28.0,
+                                min_height: 28.0,
+                                padding: (5.0, 4.0),
                                 on_click: {
                                     let cancel = on_cancel_context.clone();
                                     move |_| {
@@ -124,7 +130,7 @@ pub fn MessageComposer(
                                         (cancel.0)();
                                     }
                                 },
-                                "✗"
+                                { vector_icon(ICON_CLOSE, 14.0, p.text_secondary) }
                             }
                             TextBlock {
                                 text: format!("Editing message #{}", mid.0),
@@ -137,21 +143,23 @@ pub fn MessageComposer(
                     }
                 } else if let Some(rep) = &reply_to {
                     Border {
-                        background: ThemePalette::color(p.accent_subtle),
+                        background: ThemePalette::color(p.composer_bg),
                         border_brush: ThemePalette::color(p.quote_bar),
-                        border_thickness: (3.0, 0.0, 0.0, 0.0),
-                        corner_radius: 6.0,
-                        padding: (8.0, 5.0),
+                        border_thickness: (3.0, 1.0, 1.0, 1.0),
+                        corner_radius: 14.0,
+                        padding: (12.0, 7.0),
                         DockPanel {
                             Button {
                                 DockPanel.dock: Dock::Right,
                                 class: "fg-ghost",
-                                padding: (8.0, 3.0),
+                                min_width: 28.0,
+                                min_height: 28.0,
+                                padding: (5.0, 4.0),
                                 on_click: {
                                     let cancel = on_cancel_context.clone();
                                     move |_| (cancel.0)()
                                 },
-                                "✗"
+                                { vector_icon(ICON_CLOSE, 14.0, p.text_secondary) }
                             }
                             StackPanel {
                                 spacing: 1.0,
@@ -174,11 +182,11 @@ pub fn MessageComposer(
                 // Live Markdown Preview Drawer
                 if show_preview.get() && !draft.get().trim().is_empty() {
                     Border {
-                        background: ThemePalette::color(p.surface_bg),
+                        background: ThemePalette::color(p.composer_bg),
                         border_brush: ThemePalette::color(p.border_subtle),
                         border_thickness: 1.0,
-                        corner_radius: 8.0,
-                        padding: (10.0, 8.0),
+                        corner_radius: 14.0,
+                        padding: (12.0, 9.0),
                         StackPanel {
                             spacing: 4.0,
                             TextBlock {
@@ -196,14 +204,14 @@ pub fn MessageComposer(
                     }
                 }
 
-                // Emoji Picker Tray
+                // Emoji Picker Floating Shelf
                 if show_emojis.get() {
                     Border {
-                        background: ThemePalette::color(p.surface_bg),
+                        background: ThemePalette::color(p.composer_bg),
                         border_brush: ThemePalette::color(p.border_subtle),
                         border_thickness: 1.0,
-                        corner_radius: 8.0,
-                        padding: (8.0, 6.0),
+                        corner_radius: 16.0,
+                        padding: (10.0, 6.0),
                         WrapPanel {
                             orientation: Orientation::Horizontal,
                             for em_entry in EMOJI_BANK.iter().enumerate() {
@@ -211,7 +219,7 @@ pub fn MessageComposer(
                                     key: em_entry.0,
                                     class: "fg-ghost",
                                     min_height: 36.0,
-                                    padding: (8.0, 4.0),
+                                    padding: (9.0, 4.0),
                                     font_size: 15.0,
                                     on_click: {
                                         let em = *em_entry.1;
@@ -224,29 +232,28 @@ pub fn MessageComposer(
                     }
                 }
 
-                // Quick Attachment Tray (WrapPanel prevents narrow overflow!)
+                // Quick Attachment Floating Shelf (pure ProGPU vector icons!)
                 if show_attach.get() {
                     Border {
-                        background: ThemePalette::color(p.surface_bg),
+                        background: ThemePalette::color(p.composer_bg),
                         border_brush: ThemePalette::color(p.border_subtle),
                         border_thickness: 1.0,
-                        corner_radius: 8.0,
-                        padding: (8.0, 6.0),
+                        corner_radius: 16.0,
+                        padding: (10.0, 8.0),
                         WrapPanel {
                             orientation: Orientation::Horizontal,
                             Button {
                                 class: "fg-pill",
                                 min_height: 36.0,
-                                padding: (10.0, 5.0),
+                                padding: (11.0, 5.0),
                                 margin: (0.0, 0.0, 6.0, 4.0),
-                                font_size: 11.5,
                                 on_click: {
                                     let on_submit = on_submit.clone();
                                     move |_| {
                                         (on_submit.0)(
                                             chat_id,
                                             ComposerSubmit::Send {
-                                                text: "Shared a quick Rust snippet — click **Open in FerroText** to edit!".to_string(),
+                                                text: "Shared a Rust snippet — click **Open IDE** to edit in FerroText!".to_string(),
                                                 reply_to: None,
                                                 attachment: Some(Attachment::CodeSnippet {
                                                     id: format!("snippet-{}", chat_id.0),
@@ -261,14 +268,23 @@ pub fn MessageComposer(
                                         show_attach.set(false);
                                     }
                                 },
-                                "🦀 Send Code"
+                                StackPanel {
+                                    orientation: Orientation::Horizontal,
+                                    spacing: 6.0,
+                                    vertical_alignment: VerticalAlignment::Center,
+                                    { vector_icon(ICON_CODE, 14.0, p.accent_light) }
+                                    TextBlock {
+                                        text: "Code Snippet",
+                                        font_size: 12.0,
+                                        foreground: ThemePalette::color(p.text_primary),
+                                    }
+                                }
                             }
                             Button {
                                 class: "fg-pill",
                                 min_height: 36.0,
-                                padding: (10.0, 5.0),
+                                padding: (11.0, 5.0),
                                 margin: (0.0, 0.0, 6.0, 4.0),
-                                font_size: 11.5,
                                 on_click: {
                                     let on_submit = on_submit.clone();
                                     move |_| {
@@ -293,14 +309,23 @@ pub fn MessageComposer(
                                         show_attach.set(false);
                                     }
                                 },
-                                "⬒ Attach PDF"
+                                StackPanel {
+                                    orientation: Orientation::Horizontal,
+                                    spacing: 6.0,
+                                    vertical_alignment: VerticalAlignment::Center,
+                                    { vector_icon(ICON_PDF, 14.0, 0xFFEF4444) }
+                                    TextBlock {
+                                        text: "Attach PDF",
+                                        font_size: 12.0,
+                                        foreground: ThemePalette::color(p.text_primary),
+                                    }
+                                }
                             }
                             Button {
                                 class: "fg-pill",
                                 min_height: 36.0,
-                                padding: (10.0, 5.0),
+                                padding: (11.0, 5.0),
                                 margin: (0.0, 0.0, 6.0, 4.0),
-                                font_size: 11.5,
                                 on_click: {
                                     let on_submit = on_submit.clone();
                                     move |_| {
@@ -329,14 +354,23 @@ pub fn MessageComposer(
                                         show_attach.set(false);
                                     }
                                 },
-                                "★ Quick Poll"
+                                StackPanel {
+                                    orientation: Orientation::Horizontal,
+                                    spacing: 6.0,
+                                    vertical_alignment: VerticalAlignment::Center,
+                                    { vector_icon(ICON_POLL, 14.0, p.accent_light) }
+                                    TextBlock {
+                                        text: "Poll",
+                                        font_size: 12.0,
+                                        foreground: ThemePalette::color(p.text_primary),
+                                    }
+                                }
                             }
                             Button {
                                 class: "fg-pill",
                                 min_height: 36.0,
-                                padding: (10.0, 5.0),
+                                padding: (11.0, 5.0),
                                 margin: (0.0, 0.0, 6.0, 4.0),
-                                font_size: 11.5,
                                 on_click: {
                                     let on_submit = on_submit.clone();
                                     move |_| {
@@ -358,148 +392,205 @@ pub fn MessageComposer(
                                         show_attach.set(false);
                                     }
                                 },
-                                "● Voice Note"
-                            }
-                        }
-                    }
-                }
-
-                // Markdown Formatting Mini-Bar (WrapPanel — zero button collisions at any width!)
-                if format_bar_visible {
-                    WrapPanel {
-                        orientation: Orientation::Horizontal,
-                        Button {
-                            class: "fg-ghost",
-                            padding: (7.0, 3.0),
-                            margin: (0.0, 0.0, 4.0, 2.0),
-                            font_size: 11.0,
-                            font_weight: FontWeight::Bold,
-                            on_click: move |_| draft.update(|s| s.push_str("**bold**")),
-                            "B"
-                        }
-                        Button {
-                            class: "fg-ghost",
-                            padding: (7.0, 3.0),
-                            margin: (0.0, 0.0, 4.0, 2.0),
-                            font_size: 11.0,
-                            on_click: move |_| draft.update(|s| s.push_str("*italic*")),
-                            "I"
-                        }
-                        Button {
-                            class: "fg-ghost",
-                            padding: (7.0, 3.0),
-                            margin: (0.0, 0.0, 4.0, 2.0),
-                            font_size: 11.0,
-                            on_click: move |_| draft.update(|s| s.push_str("`code`")),
-                            "</>"
-                        }
-                        Button {
-                            class: "fg-ghost",
-                            padding: (7.0, 3.0),
-                            margin: (0.0, 0.0, 4.0, 2.0),
-                            font_size: 11.0,
-                            on_click: move |_| draft.update(|s| s.push_str("||spoiler||")),
-                            "||"
-                        }
-                        Button {
-                            class: if show_preview.get() { "fg-pill-active" } else { "fg-ghost" },
-                            padding: (8.0, 3.0),
-                            margin: (0.0, 0.0, 4.0, 2.0),
-                            font_size: 11.0,
-                            on_click: move |_| show_preview.update(|v| *v = !*v),
-                            "Preview"
-                        }
-                        Button {
-                            class: if schedule_mode.get() { "fg-pill-active" } else { "fg-ghost" },
-                            padding: (8.0, 3.0),
-                            margin: (0.0, 0.0, 0.0, 2.0),
-                            font_size: 11.0,
-                            on_click: move |_| schedule_mode.update(|v| *v = !*v),
-                            if schedule_mode.get() { "Scheduled" } else { "Schedule" }
-                        }
-                    }
-                }
-
-                // Input Row: Attach · TextBox · (Aa on mobile) · Emoji · Send
-                Grid {
-                    column_definitions: [auto(), star(1.0), auto(), auto(), auto()],
-                    Button {
-                        Grid.column: 0,
-                        class: if show_attach.get() { "fg-pill-active" } else { "fg-ghost" },
-                        min_width: btn_min_h,
-                        min_height: btn_min_h,
-                        padding: (8.0, 6.0),
-                        margin: (0.0, 0.0, 5.0, 0.0),
-                        font_weight: FontWeight::Bold,
-                        font_size: 15.0,
-                        on_click: move |_| {
-                            show_attach.update(|v| *v = !*v);
-                            show_emojis.set(false);
-                        },
-                        "+"
-                    }
-                    TextBox {
-                        Grid.column: 1,
-                        class: "fg-input",
-                        min_height: btn_min_h,
-                        placeholder_text: if compact_mode {
-                            "Message...".to_string()
-                        } else {
-                            format!("Message {chat_title} (Markdown supported, Enter to send)...")
-                        },
-                        text: draft.two_way(),
-                        font_size: if compact_mode { 14.0 } else { 13.0 },
-                        padding: (10.0, 8.0),
-                        on_key_down: {
-                            let send = do_send.clone();
-                            move |e: &KeyEventArgs| {
-                                if e.key == Key::Return && !e.key_modifiers.contains(KeyModifiers::SHIFT) {
-                                    e.set_handled(true);
-                                    send();
+                                StackPanel {
+                                    orientation: Orientation::Horizontal,
+                                    spacing: 6.0,
+                                    vertical_alignment: VerticalAlignment::Center,
+                                    { vector_icon(ICON_VOICE, 14.0, p.online_green) }
+                                    TextBlock {
+                                        text: "Voice Note",
+                                        font_size: 12.0,
+                                        foreground: ThemePalette::color(p.text_primary),
+                                    }
                                 }
                             }
-                        },
-                    }
-                    if compact_mode {
-                        Button {
-                            Grid.column: 2,
-                            class: if show_format.get() { "fg-pill-active" } else { "fg-ghost" },
-                            min_width: 36.0,
-                            min_height: btn_min_h,
-                            padding: (7.0, 6.0),
-                            margin: (5.0, 0.0, 2.0, 0.0),
-                            font_size: 12.0,
-                            font_weight: FontWeight::SemiBold,
-                            on_click: move |_| show_format.update(|v| *v = !*v),
-                            "Aa"
                         }
                     }
-                    Button {
-                        Grid.column: 3,
-                        class: if show_emojis.get() { "fg-pill-active" } else { "fg-ghost" },
-                        min_width: 36.0,
-                        min_height: btn_min_h,
-                        padding: (7.0, 6.0),
-                        margin: (4.0, 0.0, 5.0, 0.0),
-                        on_click: move |_| {
-                            show_emojis.update(|v| *v = !*v);
-                            show_attach.set(false);
-                        },
-                        "😀"
+                }
+
+                // Collapsible Markdown Formatting Mini-Bar (toggled via subtle "Aa" button!)
+                if show_format.get() {
+                    Border {
+                        background: ThemePalette::color(p.composer_bg),
+                        border_brush: ThemePalette::color(p.border_subtle),
+                        border_thickness: 1.0,
+                        corner_radius: 14.0,
+                        padding: (8.0, 5.0),
+                        WrapPanel {
+                            orientation: Orientation::Horizontal,
+                            Button {
+                                class: "fg-ghost",
+                                padding: (8.0, 3.0),
+                                margin: (0.0, 0.0, 4.0, 2.0),
+                                font_size: 11.5,
+                                font_weight: FontWeight::Bold,
+                                on_click: move |_| draft.update(|s| s.push_str("**bold**")),
+                                "B"
+                            }
+                            Button {
+                                class: "fg-ghost",
+                                padding: (8.0, 3.0),
+                                margin: (0.0, 0.0, 4.0, 2.0),
+                                font_size: 11.5,
+                                on_click: move |_| draft.update(|s| s.push_str("*italic*")),
+                                "I"
+                            }
+                            Button {
+                                class: "fg-ghost",
+                                padding: (8.0, 3.0),
+                                margin: (0.0, 0.0, 4.0, 2.0),
+                                font_size: 11.5,
+                                on_click: move |_| draft.update(|s| s.push_str("`code`")),
+                                "</>"
+                            }
+                            Button {
+                                class: "fg-ghost",
+                                padding: (8.0, 3.0),
+                                margin: (0.0, 0.0, 4.0, 2.0),
+                                font_size: 11.5,
+                                on_click: move |_| draft.update(|s| s.push_str("||spoiler||")),
+                                "Spoiler"
+                            }
+                            Button {
+                                class: if show_preview.get() { "fg-pill-active" } else { "fg-ghost" },
+                                padding: (9.0, 3.0),
+                                margin: (0.0, 0.0, 4.0, 2.0),
+                                font_size: 11.5,
+                                on_click: move |_| show_preview.update(|v| *v = !*v),
+                                "Preview"
+                            }
+                            Button {
+                                class: if schedule_mode.get() { "fg-pill-active" } else { "fg-ghost" },
+                                padding: (9.0, 3.0),
+                                margin: (0.0, 0.0, 0.0, 2.0),
+                                font_size: 11.5,
+                                on_click: move |_| schedule_mode.update(|v| *v = !*v),
+                                if schedule_mode.get() { "Scheduled" } else { "Schedule" }
+                            }
+                        }
                     }
+                }
+
+                // Floating Pill Composer + Circular Telegram Paper-Plane Send Button
+                Grid {
+                    column_definitions: [star(1.0), auto()],
+                    vertical_alignment: VerticalAlignment::Center,
+
+                    // Left Floating Pill Input Container
+                    Border {
+                        Grid.column: 0,
+                        background: ThemePalette::color(p.composer_bg),
+                        border_brush: ThemePalette::color(p.border_subtle),
+                        border_thickness: 1.0,
+                        corner_radius: 23.0,
+                        padding: (6.0, 3.0, 6.0, 3.0),
+                        margin: (0.0, 0.0, 8.0, 0.0),
+                        Grid {
+                            column_definitions: [auto(), star(1.0), auto(), auto()],
+                            vertical_alignment: VerticalAlignment::Center,
+
+                            // Paperclip Attach Button
+                            Button {
+                                Grid.column: 0,
+                                class: if show_attach.get() { "fg-pill-active" } else { "fg-ghost" },
+                                min_width: 36.0,
+                                min_height: 36.0,
+                                corner_radius: 18.0,
+                                padding: (8.0, 6.0),
+                                on_click: move |_| {
+                                    show_attach.update(|v| *v = !*v);
+                                    show_emojis.set(false);
+                                },
+                                { vector_icon(ICON_ATTACH, 18.0, if show_attach.get() { p.accent_light } else { p.text_secondary }) }
+                            }
+
+                            // Borderless TextBox inside floating pill
+                            TextBox {
+                                Grid.column: 1,
+                                background: ThemePalette::color(0x00000000),
+                                border_thickness: 0.0,
+                                min_height: 36.0,
+                                placeholder_text: if compact_mode {
+                                    "Message".to_string()
+                                } else {
+                                    format!("Message {chat_title}...")
+                                },
+                                text: draft.two_way(),
+                                font_size: if compact_mode { 14.5 } else { 13.5 },
+                                padding: (6.0, 7.0),
+                                vertical_alignment: VerticalAlignment::Center,
+                                on_key_down: {
+                                    let send = do_send.clone();
+                                    move |e: &KeyEventArgs| {
+                                        if e.key == Key::Return && !e.key_modifiers.contains(KeyModifiers::SHIFT) {
+                                            e.set_handled(true);
+                                            send();
+                                        }
+                                    }
+                                },
+                            }
+
+                            // Subtle Markdown Format Toggle ("Aa")
+                            Button {
+                                Grid.column: 2,
+                                class: if show_format.get() { "fg-pill-active" } else { "fg-ghost" },
+                                min_width: 34.0,
+                                min_height: 34.0,
+                                corner_radius: 17.0,
+                                padding: (6.0, 4.0),
+                                font_size: 12.0,
+                                font_weight: FontWeight::SemiBold,
+                                on_click: move |_| show_format.update(|v| *v = !*v),
+                                TextBlock {
+                                    text: "Aa",
+                                    foreground: ThemePalette::color(if show_format.get() { p.accent_light } else { p.text_tertiary }),
+                                    font_size: 12.0,
+                                    font_weight: FontWeight::SemiBold,
+                                }
+                            }
+
+                            // Smiley Emoji Button
+                            Button {
+                                Grid.column: 3,
+                                class: if show_emojis.get() { "fg-pill-active" } else { "fg-ghost" },
+                                min_width: 36.0,
+                                min_height: 36.0,
+                                corner_radius: 18.0,
+                                padding: (8.0, 6.0),
+                                on_click: move |_| {
+                                    show_emojis.update(|v| *v = !*v);
+                                    show_attach.set(false);
+                                },
+                                { vector_icon(ICON_SMILE, 18.0, if show_emojis.get() { p.accent_light } else { p.text_secondary }) }
+                            }
+                        }
+                    }
+
+                    // Right: Iconic Circular Telegram-Blue Paper-Plane Send Button
                     Button {
-                        Grid.column: 4,
-                        class: "fg-accent",
-                        min_height: btn_min_h,
-                        padding: if compact_mode { (12.0, 7.0) } else { (14.0, 7.0) },
-                        font_weight: FontWeight::SemiBold,
+                        Grid.column: 1,
+                        class: "fg-ghost",
+                        width: send_btn_size,
+                        height: send_btn_size,
+                        min_width: send_btn_size,
+                        min_height: send_btn_size,
+                        corner_radius: send_btn_size / 2.0,
+                        padding: 0.0,
+                        vertical_alignment: VerticalAlignment::Center,
                         on_click: move |_| do_send(),
-                        if editing.is_some() {
-                            "Save"
-                        } else if schedule_mode.get() {
-                            "Sched"
-                        } else {
-                            "Send"
+                        Border {
+                            width: send_btn_size,
+                            height: send_btn_size,
+                            corner_radius: send_btn_size / 2.0,
+                            background: send_grad,
+                            Grid {
+                                Border {
+                                    horizontal_alignment: HorizontalAlignment::Center,
+                                    vertical_alignment: VerticalAlignment::Center,
+                                    margin: (2.0, 0.0, 0.0, 0.0),
+                                    { vector_icon(ICON_SEND, 18.0, 0xFFFFFFFF) }
+                                }
+                            }
                         }
                     }
                 }

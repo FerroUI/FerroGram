@@ -126,7 +126,7 @@ pub fn VoiceStagePanel(
                                         text: format!(
                                             "{}{}",
                                             part.name.split_whitespace().next().unwrap_or(&part.name),
-                                            if part.hand_raised { " ▲" } else if part.is_muted { " ∅" } else { "" }
+                                            if part.hand_raised { " (hand)" } else if part.is_muted { " (muted)" } else { "" }
                                         ),
                                         foreground: ThemePalette::color(p.text_primary),
                                         font_size: 11.0,

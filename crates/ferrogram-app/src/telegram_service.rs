@@ -88,6 +88,8 @@ ferro_thread_local! {
     static SOCKET_BRIDGE: RefCell<Option<Rc<dyn SocketBridge>>> = const { RefCell::new(None) };
     static STORAGE_BRIDGE: RefCell<Option<Rc<dyn StorageBridge>>> = const { RefCell::new(None) };
     static PLATFORM_ACTIONS: RefCell<Option<Rc<dyn PlatformActions>>> = const { RefCell::new(None) };
+    static AUTO_CONNECT_MTPROTO: Cell<bool> = const { Cell::new(false) };
+    static INITIAL_API_CREDS: RefCell<Option<(i32, String)>> = const { RefCell::new(None) };
 }
 
 pub fn set_socket_bridge(bridge: Rc<dyn SocketBridge>) {
@@ -100,6 +102,20 @@ pub fn set_storage_bridge(bridge: Rc<dyn StorageBridge>) {
 
 pub fn set_platform_actions(actions: Rc<dyn PlatformActions>) {
     PLATFORM_ACTIONS.with(|slot| *slot.borrow_mut() = Some(actions));
+}
+
+/// Controls whether FerroGram eagerly performs the encrypted MTProto 2.0 DH handshake on boot
+/// even before `api_id` is configured (enabled on live `https://` deployments, disabled on local
+/// offline CI smoke hosts).
+pub fn set_auto_connect_mtproto(enabled: bool) {
+    AUTO_CONNECT_MTPROTO.with(|slot| slot.set(enabled));
+}
+
+/// Injects runtime initial Telegram API credentials (e.g. from `?api_id=...&api_hash=...`).
+pub fn set_initial_api_credentials(api_id: i32, api_hash: String) {
+    if api_id > 0 && !api_hash.trim().is_empty() {
+        INITIAL_API_CREDS.with(|slot| *slot.borrow_mut() = Some((api_id, api_hash.trim().to_string())));
+    }
 }
 
 pub fn storage_get(key: &str) -> Option<String> {
@@ -214,7 +230,7 @@ impl TelegramAuthState {
 
     pub fn status_badge(&self) -> String {
         match self {
-            Self::Disconnected => "Offline".to_string(),
+            Self::Disconnected => "MTProto 2.0 · Ready".to_string(),
             Self::Connecting { dc_id, phase } => format!("DC{dc_id} · {phase}"),
             Self::ReadyToSignIn { dc_id } => format!("MTProto 2.0 · DC{dc_id}"),
             Self::QrCodePending { dc_id, .. } => format!("QR Ready · DC{dc_id}"),
@@ -319,14 +335,19 @@ pub struct TelegramService {
 impl TelegramService {
     pub fn new() -> Rc<Self> {
         let (default_id, default_hash) = build_default_api_credentials();
+        let runtime_creds = INITIAL_API_CREDS.with(|slot| slot.borrow().clone());
+        let (eff_id, eff_hash) = match runtime_creds {
+            Some((id, hash)) if id > 0 && !hash.is_empty() => (id, hash),
+            _ => (default_id, default_hash),
+        };
         let mut session = storage_get(SESSION_STORAGE_KEY)
             .and_then(|json| serde_json::from_str::<MtProtoSession>(&json).ok())
-            .unwrap_or_else(|| MtProtoSession::new(default_id, default_hash.clone()));
+            .unwrap_or_else(|| MtProtoSession::new(eff_id, eff_hash.clone()));
 
-        if session.api_id == 0 && default_id > 0 {
-            session.api_id = default_id;
-            if session.api_hash.is_empty() {
-                session.api_hash = default_hash;
+        if (session.api_id == 0 || session.api_hash.trim().is_empty()) && eff_id > 0 {
+            session.api_id = eff_id;
+            if session.api_hash.trim().is_empty() {
+                session.api_hash = eff_hash;
             }
         }
         if !(1..=5).contains(&session.active_dc) {
@@ -454,16 +475,17 @@ impl TelegramService {
     }
 
     /// Starts the initial MTProto 2.0 connection on app startup when the user already has an
-    /// authorized session or configured Telegram API credentials.
+    /// authorized session, configured API credentials, or live-deployment auto-connect enabled.
     pub fn connect_if_needed(self: &Rc<Self>) {
         if !has_socket_bridge() {
             return;
         }
+        let auto_connect = AUTO_CONNECT_MTPROTO.with(|slot| slot.get());
         let (dc, authorized, has_creds) = {
             let s = self.session.borrow();
             (s.active_dc, s.authorized, s.api_id > 0 && !s.api_hash.trim().is_empty())
         };
-        if !authorized && !has_creds {
+        if !authorized && !has_creds && !auto_connect {
             return;
         }
         let deferred = if authorized {

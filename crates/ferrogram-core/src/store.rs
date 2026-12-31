@@ -317,12 +317,12 @@ impl TelegramWorkspace {
                 None,
                 vec![vec![
                     InlineButton { text: "🦀 /code".to_string(), callback_data: "bot:gen_code".to_string(), accent: true },
-                    InlineButton { text: "⬒ /pdf".to_string(), callback_data: "bot:send_pdf".to_string(), accent: false },
-                    InlineButton { text: "◆ /stats".to_string(), callback_data: "bot:stats".to_string(), accent: false },
+                    InlineButton { text: "/pdf".to_string(), callback_data: "bot:send_pdf".to_string(), accent: false },
+                    InlineButton { text: "/stats".to_string(), callback_data: "bot:stats".to_string(), accent: false },
                 ]],
             ),
             "/code" | "bot:gen_code" => (
-                "Generated a ready-to-edit **Declarative RSX Component** snippet — click **Open in FerroText** to customize it!".to_string(),
+                "Generated a ready-to-edit **Declarative RSX Component** snippet — click **Open IDE** to customize it!".to_string(),
                 Some(Attachment::CodeSnippet {
                     id: format!("bot-code-{}", self.next_message_id),
                     filename: "bot_component.rs".to_string(),
@@ -347,7 +347,7 @@ pub fn StatusBadge(label: String, online: bool) -> Element {
             "/pdf" | "bot:send_pdf" => {
                 let pdf = progpu_architecture_pdf();
                 (
-                    "Attached a live **3-page PDF 1.4 Architecture Report** — click **Open in PDF Viewer** to inspect vector pages, outline bookmarks, and full-text search!".to_string(),
+                    "Attached a live **3-page PDF 1.4 Architecture Report** — click **View** to inspect vector pages, outline bookmarks, and full-text search!".to_string(),
                     Some(Attachment::PdfDocument {
                         id: format!("bot-pdf-{}", self.next_message_id),
                         title: pdf.title,
@@ -366,8 +366,8 @@ pub fn StatusBadge(label: String, online: bool) -> Element {
                     id: format!("bot-poll-{}", self.next_message_id),
                     question: "Favorite FerroGram Workspace Preset?".to_string(),
                     options: vec![
-                        PollOption { text: "Developer IDE (Chat + FerroText + Inspector)".to_string(), votes: 12, chosen_by_me: false },
-                        PollOption { text: "Telegram Classic (3-Column WinUI 3)".to_string(), votes: 9, chosen_by_me: false },
+                        PollOption { text: "Telegram Classic (Spacious 2-Pane)".to_string(), votes: 14, chosen_by_me: false },
+                        PollOption { text: "Split IDE (Chat + FerroText)".to_string(), votes: 11, chosen_by_me: false },
                         PollOption { text: "Document & PDF Studio".to_string(), votes: 7, chosen_by_me: false },
                         PollOption { text: "Focus Mode (Pinned Auto-Hide Tools)".to_string(), votes: 5, chosen_by_me: false },
                     ],
@@ -395,7 +395,7 @@ pub fn StatusBadge(label: String, online: bool) -> Element {
                 )
             }
             "/ping" => (
-                "◆ **Pong!** ProGPU command pipeline active · local dispatch `< 1 ms`.".to_string(),
+                "**Pong!** ProGPU command pipeline active · local dispatch `< 1 ms`.".to_string(),
                 None,
                 vec![],
             ),
@@ -410,7 +410,7 @@ pub fn StatusBadge(label: String, online: bool) -> Element {
                     None,
                     vec![vec![
                         InlineButton { text: "🦀 Generate Code".to_string(), callback_data: "bot:gen_code".to_string(), accent: true },
-                        InlineButton { text: "◆ Workspace Stats".to_string(), callback_data: "bot:stats".to_string(), accent: false },
+                        InlineButton { text: "★ Workspace Stats".to_string(), callback_data: "bot:stats".to_string(), accent: false },
                     ]],
                 )
             }
