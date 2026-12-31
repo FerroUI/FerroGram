@@ -1,6 +1,6 @@
 //! Extensive `TreeDataGrid` #1: Modern borderless hierarchical Telegram **Chats & Forum Topics**
-//! with sleek pill search, single-row folder tabs, collapsed-by-default expandable forum groups,
-//! lush gradient avatars, and instant chat/topic switching.
+//! with sleek pill search, single-row folder tabs, live full-width column sizing, collapsed-by-default
+//! expandable forum groups, lush gradient avatars, and instant chat/topic switching.
 
 use crate::avatar::AvatarBadge;
 use crate::callbacks::{ChatSelectCallback, FolderSelectCallback};
@@ -39,7 +39,12 @@ pub struct ChatTreeRow {
 }
 
 impl ChatTreeRow {
-    fn from_chat(chat: &Chat, active_chat_id: ChatId, touch_friendly: bool) -> Rc<Self> {
+    fn from_chat(
+        chat: &Chat,
+        active_chat_id: ChatId,
+        title_limit: usize,
+        preview_limit: usize,
+    ) -> Rc<Self> {
         let truncate = |s: &str, max_chars: usize| -> String {
             let clean = s.replace("**", "").replace('`', "");
             if clean.chars().count() > max_chars {
@@ -54,8 +59,9 @@ impl ChatTreeRow {
                 clean
             }
         };
-        let title_limit = if touch_friendly { 21 } else { 17 };
-        let preview_limit = if touch_friendly { 29 } else { 22 };
+
+        let topic_title_limit = title_limit.saturating_sub(3).max(12);
+        let topic_preview_limit = preview_limit.saturating_sub(4).max(16);
 
         let children: Vec<Rc<ChatTreeRow>> = chat
             .topics
@@ -64,8 +70,8 @@ impl ChatTreeRow {
                 Rc::new(ChatTreeRow {
                     chat_id: chat.id,
                     topic_id: Some(t.id),
-                    title: format!("# {}", truncate(&t.title, title_limit)),
-                    preview: truncate(&t.last_message_preview, preview_limit),
+                    title: format!("# {}", truncate(&t.title, topic_title_limit)),
+                    preview: truncate(&t.last_message_preview, topic_preview_limit),
                     timestamp: t.last_timestamp.clone(),
                     initials: t.icon_badge.clone(),
                     avatar_color: t.icon_color,
@@ -132,6 +138,30 @@ pub fn ChatTreeGrid(
 ) -> Element {
     let p = theme.palette();
     let filter = use_signal(String::new);
+    let panel_width = use_signal(|| 0_i32);
+
+    let measured_w = panel_width.get();
+    let effective_w = if measured_w > 120 {
+        measured_w as f64
+    } else if touch_friendly {
+        390.0
+    } else {
+        332.0
+    };
+    // Exact pixel width inside the container Border (accounts for outer 2px+4px padding & 2px safety)
+    // so TreeDataGrid rows ALWAYS stretch 100% edge-to-edge without any horizontal scrollbar!
+    let col_px = (effective_w - 8.0).max(200.0);
+    let col_width = if measured_w > 120 {
+        GridLength::from_pixels(col_px)
+    } else {
+        GridLength::new(1.0, GridUnitType::Star)
+    };
+
+    // Dynamically compute title & preview char budgets from the live pixel width
+    let avatar_block = if touch_friendly { 56.0 } else { 52.0 };
+    let text_budget_px = (col_px - 24.0 - avatar_block - 68.0).max(96.0);
+    let title_limit = ((text_budget_px / if touch_friendly { 8.6 } else { 7.8 }) as usize).clamp(14, 40);
+    let preview_limit = ((text_budget_px / if touch_friendly { 6.8 } else { 6.4 }) as usize).clamp(18, 64);
 
     let q = filter.get().trim().to_ascii_lowercase();
     let rows: Vec<Rc<ChatTreeRow>> = chats
@@ -145,20 +175,23 @@ pub fn ChatTreeGrid(
                     .iter()
                     .any(|t| t.title.to_ascii_lowercase().contains(&q))
         })
-        .map(|c| ChatTreeRow::from_chat(c, active_chat_id, touch_friendly))
+        .map(|c| ChatTreeRow::from_chat(c, active_chat_id, title_limit, preview_limit))
         .collect();
 
     let is_empty = rows.is_empty();
 
-    // Build sleek borderless hierarchical TreeDataGrid source (forum topics collapsed by default!)
+    // Build sleek borderless hierarchical TreeDataGrid source.
+    // IMPORTANT: `with_hierarchical_expander_column` reads width from `main_col.width()`, so we MUST
+    // call `main_col.set_width(col_width)` explicitly to stretch rows 100% across the viewport!
     let models = Rc::new(FerroList::from_items(rows)) as Models<ChatTreeRow>;
     let main_col = TreeDataGridTemplateColumn::new();
+    main_col.set_width(col_width);
     main_col.set_cell_template(Some(template(move |row: ChatTreeRow| {
         let is_topic = row.topic_id.is_some();
         let avatar_size = if is_topic {
             if touch_friendly { 30.0 } else { 26.0 }
         } else if touch_friendly {
-            44.0
+            46.0
         } else {
             40.0
         };
@@ -169,20 +202,19 @@ pub fn ChatTreeGrid(
         } else {
             13.0
         };
-        let preview_size = if touch_friendly { 12.0 } else { 11.5 };
+        let preview_size = if touch_friendly { 12.5 } else { 11.5 };
 
         rsx! {
             Border {
+                horizontal_alignment: HorizontalAlignment::Stretch,
                 background: if row.is_active {
                     ThemePalette::color(p.selection_bg)
                 } else {
                     ThemePalette::color(0x00000000)
                 },
                 corner_radius: 12.0,
-                // Right margin clears TreeDataGridExpanderCell's 20px left chevron + scrollbar so
-                // timestamps & unread badges are NEVER clipped on desktop, tablet, or mobile!
-                margin: if touch_friendly { (0.0, 2.0, 28.0, 2.0) } else { (0.0, 2.0, 26.0, 2.0) },
-                padding: if touch_friendly { (8.0, 8.0) } else { (7.0, 7.0) },
+                margin: (0.0, 2.0, 6.0, 2.0),
+                padding: if touch_friendly { (8.0, 8.5) } else { (7.0, 7.0) },
 
                 Grid {
                     column_definitions: [auto(), star(1.0), auto()],
@@ -249,7 +281,11 @@ pub fn ChatTreeGrid(
                                         padding: (5.0, 1.0),
                                         vertical_alignment: VerticalAlignment::Center,
                                         TextBlock {
-                                            text: format!("{} topics", row.topic_count),
+                                            text: if col_px < 325.0 {
+                                                format!("{}t", row.topic_count)
+                                            } else {
+                                                format!("{} topics", row.topic_count)
+                                            },
                                             foreground: ThemePalette::color(p.accent_light),
                                             font_size: 9.5,
                                             font_weight: FontWeight::SemiBold,
@@ -289,7 +325,7 @@ pub fn ChatTreeGrid(
                             } else {
                                 ThemePalette::color(p.text_tertiary)
                             },
-                            font_size: if touch_friendly { 11.0 } else { 10.5 },
+                            font_size: if touch_friendly { 11.5 } else { 10.5 },
                             horizontal_alignment: HorizontalAlignment::Right,
                         }
                         if row.unread_count > 0 {
@@ -300,7 +336,7 @@ pub fn ChatTreeGrid(
                                     ThemePalette::color(p.badge_unread_bg)
                                 },
                                 corner_radius: 10.0,
-                                min_width: 20.0,
+                                min_width: 21.0,
                                 padding: (6.0, 1.5),
                                 horizontal_alignment: HorizontalAlignment::Right,
                                 TextBlock {
@@ -328,10 +364,9 @@ pub fn ChatTreeGrid(
         &main_col,
         |row: &Rc<ChatTreeRow>| row.child_models(),
         |o| {
-            o.width = GridLength::new(1.0, GridUnitType::Star);
+            o.width = col_width;
         },
     );
-    // Keep forum topics neatly collapsed by default (expandable with 1 click on the chevron!)
 
     if let Some(sel) = source.row_selection() {
         let sel_ref = sel.clone();
@@ -353,7 +388,7 @@ pub fn ChatTreeGrid(
             row_definitions: [auto(), auto(), star(1.0)],
             background: ThemePalette::color(p.sidebar_bg),
 
-            // 1. Sleek Telegram Pill Search Input (no clunky spreadsheet label!)
+            // 1. Sleek Telegram Pill Search Input
             Border {
                 Grid.row: 0,
                 padding: if touch_friendly { (12.0, 10.0, 12.0, 6.0) } else { (10.0, 10.0, 10.0, 6.0) },
@@ -376,7 +411,7 @@ pub fn ChatTreeGrid(
                             background: ThemePalette::color(0x00000000),
                             border_thickness: 0.0,
                             min_height: if touch_friendly { 36.0 } else { 32.0 },
-                            placeholder_text: "Search",
+                            placeholder_text: "Search chats & topics",
                             text: filter.two_way(),
                             font_size: if touch_friendly { 14.0 } else { 13.0 },
                             padding: (0.0, 6.0),
@@ -438,11 +473,17 @@ pub fn ChatTreeGrid(
                 }
             }
 
-            // 3. Headerless, Borderless Virtualized Hierarchical TreeDataGrid
+            // 3. Full-Width Borderless Virtualized Hierarchical TreeDataGrid
             Border {
                 Grid.row: 2,
                 background: ThemePalette::color(p.sidebar_bg),
-                padding: (4.0, 4.0, 4.0, 4.0),
+                padding: (2.0, 4.0, 4.0, 4.0),
+                on_size_changed: move |args| {
+                    let w = args.new_size().width.floor() as i32;
+                    if w > 120 && (panel_width.get() - w).abs() >= 2 {
+                        panel_width.set(w);
+                    }
+                },
                 if is_empty {
                     Border {
                         padding: (20.0, 32.0),
@@ -450,14 +491,14 @@ pub fn ChatTreeGrid(
                             spacing: 6.0,
                             horizontal_alignment: HorizontalAlignment::Center,
                             TextBlock {
-                                text: "No chats here yet",
+                                text: "No chats found",
                                 foreground: ThemePalette::color(p.text_primary),
                                 font_weight: FontWeight::SemiBold,
                                 font_size: 14.0,
                                 horizontal_alignment: HorizontalAlignment::Center,
                             }
                             TextBlock {
-                                text: "Your Telegram conversations appear here automatically.",
+                                text: "Try another filter or start a new Telegram conversation.",
                                 foreground: ThemePalette::color(p.text_secondary),
                                 font_size: 12.0,
                                 horizontal_alignment: HorizontalAlignment::Center,

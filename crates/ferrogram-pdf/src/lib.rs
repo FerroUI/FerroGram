@@ -1,8 +1,9 @@
 //! Reusable declarative WinUI 3 PDF Viewer component for FerroUI (`PdfDocumentViewer`).
 //!
 //! Uses `ferroui-controls-pdf::PdfView` (PDFium GPU) when linked on desktop and seamlessly
-//! renders through our pure-Rust ProGPU `PdfPageCanvas` engine in WebAssembly browser builds
-//! (or when toggled by the user).
+//! renders through our pure-Rust ProGPU `PdfPageCanvas` engine in WebAssembly browser builds.
+//! Automatically adapts outline sidebar visibility, fit-to-width zoom, and toolbar layout
+//! across Mobile (390px/430px), Tablet, Split Dock, and Desktop viewports.
 
 pub mod canvas;
 pub mod parser;
@@ -18,8 +19,8 @@ use ferroui_controls_pdf::PdfView;
 use ferroui_view::prelude::*;
 use std::rc::Rc;
 
-/// Reusable declarative PDF document viewer component with toolbar, zoom, page navigation,
-/// outline bookmarks sidebar, page thumbnails, metadata panel, and full-text search highlights.
+/// Reusable declarative PDF document viewer component with responsive toolbar, adaptive zoom,
+/// collapsible outline sidebar, page thumbnails, metadata panel, and full-text search highlights.
 #[component(rerender)]
 pub fn PdfDocumentViewer(
     doc_id: String,
@@ -30,34 +31,42 @@ pub fn PdfDocumentViewer(
 ) -> Element {
     let p = theme.palette();
 
-    let parsed = use_hook(|| {
-        let res = ParsedPdfDocument::parse(&bytes);
-        Rc::new(res)
-    });
-    // Track which doc_id was parsed so swapping tabs updates cleanly
     let last_doc_id = use_signal(|| doc_id.clone());
     let parsed_doc_sig = use_signal(|| ParsedPdfDocument::parse(&bytes));
     if last_doc_id.get() != doc_id {
         last_doc_id.set(doc_id.clone());
         parsed_doc_sig.set(ParsedPdfDocument::parse(&bytes));
     }
-    let _ = parsed;
 
+    let panel_width = use_signal(|| 0_i32);
     let current_page = use_signal(|| 0usize);
-    let zoom_pct = use_signal(|| 62u32);
-    let show_sidebar = use_signal(|| true);
+    let user_zoom = use_signal(|| Option::<u32>::None);
+    let user_sidebar = use_signal(|| Option::<bool>::None);
     let search_query = use_signal(String::new);
     let active_match_idx = use_signal(|| 0usize);
     let use_pdfium = use_signal(|| {
-        // Prefer native PDFium when actually linked on desktop; browser WASM uses pure-Rust ProGPU.
         let probe = PdfView::new();
         probe.load_from_bytes(bytes.as_slice().to_vec(), None).is_ok()
     });
     let copied_notice = use_signal(|| false);
 
-    let doc_result = parsed_doc_sig.get();
-    let zoom_factor = (zoom_pct.get() as f64) / 100.0;
+    let measured_w = panel_width.get();
+    let is_narrow = measured_w > 0 && measured_w < 700;
+    // Automatically collapse the 188px Outline sidebar on phones & narrow splits unless explicitly toggled!
+    let sidebar_open = user_sidebar.get().unwrap_or(!is_narrow);
 
+    // Compute smart fit-to-width zoom (612pt US Letter × 96/72 DPI = 816 DIPs at 100%)
+    // so the full PDF page fits cleanly inside both 390/430px phones and desktop splits!
+    let canvas_area_w = if measured_w > 120 {
+        (measured_w as f64 - if sidebar_open { 196.0 } else { 0.0 } - if is_narrow { 24.0 } else { 44.0 }).max(240.0)
+    } else {
+        420.0
+    };
+    let fit_zoom_pct = ((canvas_area_w / 816.0) * 100.0).floor().clamp(35.0, 115.0) as u32;
+    let zoom_pct = user_zoom.get().unwrap_or(fit_zoom_pct);
+    let zoom_factor = (zoom_pct as f64) / 100.0;
+
+    let doc_result = parsed_doc_sig.get();
     let (page_count, search_hits, info, outlines) = match &doc_result {
         Ok(doc) => {
             let hits = doc.search(&search_query.get());
@@ -81,17 +90,19 @@ pub fn PdfDocumentViewer(
     let engine_label = if use_pdfium.get() {
         "PDFium GPU"
     } else {
-        "Pure-Rust ProGPU"
+        "ProGPU PDF"
     };
 
-    // Build main page canvas (either native PDFium PdfView or Pure-Rust ProGPU PdfPageCanvas)
+    // Build main page canvas (either native PDFium PdfView or Pure-Rust ProGPU PdfPageCanvas).
+    // Construct a fresh lightweight control instance per render so dynamic layout switches never
+    // re-parent a live visual across rebuilt StackPanel containers.
     let page_surface: Element = if use_pdfium.get() {
-        let pdf_view = use_hook(PdfView::new);
+        let pdf_view = PdfView::new();
         let _ = pdf_view.load_from_bytes(bytes.as_slice().to_vec(), None);
         pdf_view.set_zoom_factor(zoom_factor);
         Element::Existing(pdf_view.upcast())
     } else if let Ok(doc) = &doc_result {
-        let page_canvas = use_hook(PdfPageCanvas::new);
+        let page_canvas = PdfPageCanvas::new();
         if let Some(page) = doc.pages.get(clamped_page).cloned() {
             let page_hits: Vec<(PdfSearchHit, bool)> = search_hits
                 .iter()
@@ -106,14 +117,14 @@ pub fn PdfDocumentViewer(
                 horizontal_scroll_bar_visibility: ScrollBarVisibility::Auto,
                 vertical_scroll_bar_visibility: ScrollBarVisibility::Auto,
                 Border {
-                    padding: 20.0,
+                    padding: if is_narrow { 10.0 } else { 20.0 },
                     background: ThemePalette::color(p.window_bg),
                     StackPanel {
                         horizontal_alignment: HorizontalAlignment::Center,
                         spacing: 12.0,
                         { Element::Existing(page_canvas.upcast()) }
                         TextBlock {
-                            text: format!("Page {} of {} · {}% · {filename}", clamped_page + 1, page_count, zoom_pct.get()),
+                            text: format!("Page {} of {} · {}% · {filename}", clamped_page + 1, page_count, zoom_pct),
                             foreground: ThemePalette::color(p.text_tertiary),
                             font_size: 11.5,
                             horizontal_alignment: HorizontalAlignment::Center,
@@ -137,19 +148,26 @@ pub fn PdfDocumentViewer(
         Grid {
             row_definitions: [auto(), star(1.0)],
             background: ThemePalette::color(p.window_bg),
+            on_size_changed: move |args| {
+                let w = args.new_size().width.floor() as i32;
+                if w > 120 && (panel_width.get() - w).abs() >= 4 {
+                    panel_width.set(w);
+                }
+            },
 
-            // ── WinUI 3 PDF Toolbar (2-row responsive so all controls stay visible) ────────
+            // ── Responsive Fluent 2 PDF Toolbar ─────────────────────────────────────────────
             Border {
                 Grid.row: 0,
                 background: ThemePalette::color(p.header_bg),
-                border_brush: ThemePalette::color(p.border_subtle),
+                border_brush: ThemePalette::color(p.divider),
                 border_thickness: (0.0, 0.0, 0.0, 1.0),
-                padding: (10.0, 6.0),
+                padding: if is_narrow { (10.0, 7.0) } else { (12.0, 8.0) },
                 StackPanel {
-                    spacing: 5.0,
+                    spacing: 6.0,
+
+                    // Row 1: Outline Toggle + Title on Left | Page & Zoom Controls on Right
                     Grid {
                         column_definitions: [star(1.0), auto()],
-                        // Left: Sidebar toggle & Document Title (clipped cleanly in narrow splits)
                         Border {
                             Grid.column: 0,
                             clip_to_bounds: true,
@@ -159,178 +177,208 @@ pub fn PdfDocumentViewer(
                                 spacing: 7.0,
                                 vertical_alignment: VerticalAlignment::Center,
                                 Button {
-                                    class: "fg-ghost",
-                                    padding: (7.0, 3.0),
+                                    class: if sidebar_open { "fg-pill-active" } else { "fg-pill" },
+                                    min_height: 30.0,
+                                    padding: (9.0, 3.0),
                                     font_size: 11.0,
-                                    on_click: move |_| show_sidebar.update(|v| *v = !*v),
-                                    if show_sidebar.get() { "Hide Outline" } else { "Outline" }
+                                    on_click: move |_| user_sidebar.set(Some(!sidebar_open)),
+                                    if sidebar_open { "Outline" } else { "Outline" }
                                 }
-                                Border {
-                                    background: ThemePalette::color(p.accent_subtle),
-                                    border_brush: ThemePalette::color(p.accent),
-                                    border_thickness: 1.0,
-                                    corner_radius: 5.0,
-                                    padding: (5.0, 1.5),
-                                    vertical_alignment: VerticalAlignment::Center,
-                                    TextBlock {
-                                        text: "PDF",
-                                        foreground: ThemePalette::color(p.accent_light),
-                                        font_weight: FontWeight::Bold,
-                                        font_size: 10.0,
+                                if !is_narrow {
+                                    Border {
+                                        background: ThemePalette::color(p.accent_subtle),
+                                        corner_radius: 6.0,
+                                        padding: (6.0, 2.0),
+                                        vertical_alignment: VerticalAlignment::Center,
+                                        TextBlock {
+                                            text: "PDF",
+                                            foreground: ThemePalette::color(p.accent_light),
+                                            font_weight: FontWeight::Bold,
+                                            font_size: 10.0,
+                                        }
                                     }
-                                }
-                                TextBlock {
-                                    text: title.clone(),
-                                    foreground: ThemePalette::color(p.text_primary),
-                                    font_weight: FontWeight::SemiBold,
-                                    font_size: 12.5,
-                                    vertical_alignment: VerticalAlignment::Center,
+                                    TextBlock {
+                                        text: title.clone(),
+                                        foreground: ThemePalette::color(p.text_primary),
+                                        font_weight: FontWeight::SemiBold,
+                                        font_size: 13.0,
+                                        vertical_alignment: VerticalAlignment::Center,
+                                    }
                                 }
                             }
                         }
 
-                        // Right: Page & Zoom controls (always visible)
+                        // Page & Zoom segmented pill controls
                         StackPanel {
                             Grid.column: 1,
                             orientation: Orientation::Horizontal,
                             spacing: 4.0,
-                            margin: (8.0, 0.0, 0.0, 0.0),
+                            margin: (6.0, 0.0, 0.0, 0.0),
                             vertical_alignment: VerticalAlignment::Center,
                             Button {
-                                class: "fg-ghost",
-                                padding: (6.0, 2.5),
+                                class: "fg-pill",
+                                min_width: 28.0,
+                                min_height: 28.0,
+                                padding: (7.0, 2.0),
+                                font_size: 11.0,
                                 on_click: move |_| current_page.update(|pg| *pg = pg.saturating_sub(1)),
-                                "◀"
+                                "Prev"
                             }
                             TextBlock {
-                                text: format!("{} / {}", if page_count > 0 { clamped_page + 1 } else { 0 }, page_count),
+                                text: format!("{}/{}", if page_count > 0 { clamped_page + 1 } else { 0 }, page_count),
                                 foreground: ThemePalette::color(p.text_primary),
                                 font_size: 11.5,
+                                font_weight: FontWeight::Medium,
+                                margin: (3.0, 0.0),
                                 vertical_alignment: VerticalAlignment::Center,
                             }
                             Button {
-                                class: "fg-ghost",
-                                padding: (6.0, 2.5),
+                                class: "fg-pill",
+                                min_width: 28.0,
+                                min_height: 28.0,
+                                padding: (7.0, 2.0),
+                                font_size: 11.0,
                                 on_click: move |_| {
                                     if page_count > 0 {
                                         current_page.update(|pg| *pg = (*pg + 1).min(page_count - 1));
                                     }
                                 },
-                                "▶"
+                                "Next"
                             }
                             Button {
                                 class: "fg-ghost",
-                                padding: (6.0, 2.5),
-                                on_click: move |_| zoom_pct.update(|z| *z = (*z).saturating_sub(12).max(50)),
+                                min_width: 26.0,
+                                min_height: 28.0,
+                                padding: (6.0, 2.0),
+                                font_size: 12.5,
+                                on_click: move |_| user_zoom.set(Some(zoom_pct.saturating_sub(12).max(45))),
                                 "−"
                             }
                             TextBlock {
-                                text: format!("{}%", zoom_pct.get()),
+                                text: format!("{zoom_pct}%"),
                                 foreground: ThemePalette::color(p.text_secondary),
                                 font_size: 11.5,
                                 vertical_alignment: VerticalAlignment::Center,
                             }
                             Button {
                                 class: "fg-ghost",
-                                padding: (6.0, 2.5),
-                                on_click: move |_| zoom_pct.update(|z| *z = (*z + 12).min(220)),
+                                min_width: 26.0,
+                                min_height: 28.0,
+                                padding: (6.0, 2.0),
+                                font_size: 12.5,
+                                on_click: move |_| user_zoom.set(Some((zoom_pct + 12).min(220))),
                                 "+"
                             }
                             Button {
-                                class: "fg-ghost",
-                                padding: (6.0, 2.5),
+                                class: "fg-pill",
+                                min_height: 28.0,
+                                padding: (8.0, 2.0),
                                 font_size: 11.0,
-                                on_click: move |_| zoom_pct.set(62),
+                                on_click: move |_| user_zoom.set(None),
                                 "Fit"
                             }
                         }
                     }
 
-                    // Row 2: Search PDF, Match Navigator, Engine Badge & Extract
+                    // Row 2: Flexible Search Input + Match Counter + Engine Badge / Extract
                     Grid {
                         column_definitions: [star(1.0), auto()],
-                        StackPanel {
+                        Grid {
                             Grid.column: 0,
-                            orientation: Orientation::Horizontal,
-                            spacing: 6.0,
-                            vertical_alignment: VerticalAlignment::Center,
+                            column_definitions: [star(1.0), auto()],
+                            margin: (0.0, 0.0, 8.0, 0.0),
                             TextBox {
-                                class: "fg-input",
-                                width: 170.0,
+                                Grid.column: 0,
+                                class: "fg-search",
+                                min_height: 32.0,
                                 placeholder_text: "Search PDF text...",
                                 text: search_query.two_way(),
-                                font_size: 11.5,
-                                padding: (7.0, 3.0),
+                                font_size: 12.0,
+                                padding: (10.0, 4.0),
                             }
                             if hit_count > 0 {
-                                TextBlock {
-                                    text: format!("{}/{} hits", clamped_hit + 1, hit_count),
-                                    foreground: ThemePalette::color(p.accent_light),
-                                    font_size: 11.0,
+                                StackPanel {
+                                    Grid.column: 1,
+                                    orientation: Orientation::Horizontal,
+                                    spacing: 4.0,
+                                    margin: (6.0, 0.0, 0.0, 0.0),
                                     vertical_alignment: VerticalAlignment::Center,
-                                }
-                                Button {
-                                    class: "fg-ghost",
-                                    padding: (5.0, 2.0),
-                                    font_size: 11.0,
-                                    on_click: {
-                                        let hits = search_hits.clone();
-                                        move |_| {
-                                            if !hits.is_empty() {
-                                                let next = (active_match_idx.get() + 1) % hits.len();
-                                                active_match_idx.set(next);
-                                                current_page.set(hits[next].page_index);
+                                    TextBlock {
+                                        text: format!("{}/{}", clamped_hit + 1, hit_count),
+                                        foreground: ThemePalette::color(p.accent_light),
+                                        font_size: 11.0,
+                                        font_weight: FontWeight::SemiBold,
+                                        vertical_alignment: VerticalAlignment::Center,
+                                    }
+                                    Button {
+                                        class: "fg-pill",
+                                        min_height: 28.0,
+                                        padding: (7.0, 2.0),
+                                        font_size: 10.5,
+                                        on_click: {
+                                            let hits = search_hits.clone();
+                                            move |_| {
+                                                if !hits.is_empty() {
+                                                    let next = (active_match_idx.get() + 1) % hits.len();
+                                                    active_match_idx.set(next);
+                                                    current_page.set(hits[next].page_index);
+                                                }
                                             }
-                                        }
-                                    },
-                                    "Next"
+                                        },
+                                        "Find"
+                                    }
                                 }
                             }
                         }
+
                         StackPanel {
                             Grid.column: 1,
                             orientation: Orientation::Horizontal,
                             spacing: 6.0,
                             vertical_alignment: VerticalAlignment::Center,
-                            Border {
-                                background: ThemePalette::color(p.card_bg),
-                                border_brush: ThemePalette::color(p.border_subtle),
-                                border_thickness: 1.0,
-                                corner_radius: 5.0,
-                                padding: (6.0, 2.0),
-                                vertical_alignment: VerticalAlignment::Center,
-                                TextBlock {
-                                    text: engine_label,
-                                    foreground: ThemePalette::color(p.text_secondary),
-                                    font_size: 10.0,
+                            if !is_narrow {
+                                Border {
+                                    background: ThemePalette::color(p.card_bg),
+                                    border_brush: ThemePalette::color(p.divider),
+                                    border_thickness: 1.0,
+                                    corner_radius: 8.0,
+                                    padding: (8.0, 3.0),
+                                    vertical_alignment: VerticalAlignment::Center,
+                                    TextBlock {
+                                        text: engine_label,
+                                        foreground: ThemePalette::color(p.text_secondary),
+                                        font_size: 10.5,
+                                        font_weight: FontWeight::Medium,
+                                    }
                                 }
                             }
                             Button {
                                 class: "fg-pill",
-                                padding: (8.0, 2.5),
+                                min_height: 30.0,
+                                padding: (10.0, 3.0),
                                 font_size: 11.0,
                                 on_click: move |_| copied_notice.set(true),
-                                if copied_notice.get() { "✓ Extracted" } else { "Extract Text" }
+                                if copied_notice.get() { "✓ Extracted" } else { "Extract" }
                             }
                         }
                     }
                 }
             }
 
-            // ── Main PDF Content (Outline Sidebar + Vector Canvas) ──────────────────────────
+            // ── Main PDF Content (Collapsible Outline Sidebar + Vector Canvas) ──────────────
             Grid {
                 Grid.row: 1,
-                column_definitions: if show_sidebar.get() {
-                    [px(188.0), star(1.0)]
+                column_definitions: if sidebar_open {
+                    [px(if is_narrow { 164.0 } else { 196.0 }), star(1.0)]
                 } else {
                     [px(0.0), star(1.0)]
                 },
 
-                if show_sidebar.get() {
+                if sidebar_open {
                     Border {
                         Grid.column: 0,
                         background: ThemePalette::color(p.sidebar_bg),
-                        border_brush: ThemePalette::color(p.border_subtle),
+                        border_brush: ThemePalette::color(p.divider),
                         border_thickness: (0.0, 0.0, 1.0, 0.0),
                         ScrollViewer {
                             vertical_scroll_bar_visibility: ScrollBarVisibility::Auto,
@@ -339,10 +387,10 @@ pub fn PdfDocumentViewer(
                                 spacing: 10.0,
 
                                 TextBlock {
-                                    text: "OUTLINE & BOOKMARKS",
-                                    foreground: ThemePalette::color(p.text_tertiary),
+                                    text: "Outline",
+                                    foreground: ThemePalette::color(p.text_secondary),
                                     font_weight: FontWeight::SemiBold,
-                                    font_size: 10.5,
+                                    font_size: 11.5,
                                 }
                                 for item in outlines.iter().enumerate() {
                                     Button {
@@ -350,7 +398,7 @@ pub fn PdfDocumentViewer(
                                         class: if item.1.page_index == clamped_page { "fg-pill-active" } else { "fg-ghost" },
                                         horizontal_alignment: HorizontalAlignment::Stretch,
                                         horizontal_content_alignment: HorizontalAlignment::Left,
-                                        padding: (8.0, 6.0),
+                                        padding: (9.0, 6.0),
                                         on_click: {
                                             let target = item.1.page_index;
                                             move |_| current_page.set(target)
@@ -370,17 +418,17 @@ pub fn PdfDocumentViewer(
                                 }
 
                                 TextBlock {
-                                    text: "PAGES",
-                                    foreground: ThemePalette::color(p.text_tertiary),
+                                    text: "Pages",
+                                    foreground: ThemePalette::color(p.text_secondary),
                                     font_weight: FontWeight::SemiBold,
-                                    font_size: 10.5,
+                                    font_size: 11.5,
                                 }
                                 for idx in 0..page_count {
                                     Button {
                                         key: 1000 + idx,
-                                        class: if idx == clamped_page { "fg-pill-active" } else { "fg-card" },
+                                        class: if idx == clamped_page { "fg-pill-active" } else { "fg-pill" },
                                         horizontal_alignment: HorizontalAlignment::Stretch,
-                                        padding: (10.0, 8.0),
+                                        padding: (10.0, 7.0),
                                         on_click: move |_| current_page.set(idx),
                                         StackPanel {
                                             spacing: 2.0,
@@ -393,7 +441,7 @@ pub fn PdfDocumentViewer(
                                             TextBlock {
                                                 text: "612 × 792 pt · Vector",
                                                 foreground: ThemePalette::color(p.text_tertiary),
-                                                font_size: 10.5,
+                                                font_size: 10.0,
                                             }
                                         }
                                     }
@@ -406,25 +454,24 @@ pub fn PdfDocumentViewer(
                                 }
 
                                 TextBlock {
-                                    text: "DOCUMENT INFO",
-                                    foreground: ThemePalette::color(p.text_tertiary),
+                                    text: "Document Info",
+                                    foreground: ThemePalette::color(p.text_secondary),
                                     font_weight: FontWeight::SemiBold,
-                                    font_size: 10.5,
-                                }
-                                TextBlock {
-                                    text: format!("File: {filename}"),
-                                    foreground: ThemePalette::color(p.text_secondary),
                                     font_size: 11.5,
                                 }
                                 TextBlock {
-                                    text: format!("Author: {}", if info.author.is_empty() { "FerroUI" } else { &info.author }),
-                                    foreground: ThemePalette::color(p.text_secondary),
+                                    text: filename.clone(),
+                                    foreground: ThemePalette::color(p.text_primary),
                                     font_size: 11.5,
                                 }
                                 TextBlock {
-                                    text: format!("Size: {} KB · {} pages", (bytes.len() / 1024).max(1), page_count),
+                                    text: format!(
+                                        "Author: {} · {} KB",
+                                        if info.author.is_empty() { "FerroUI" } else { &info.author },
+                                        (bytes.len() / 1024).max(1)
+                                    ),
                                     foreground: ThemePalette::color(p.text_tertiary),
-                                    font_size: 11.0,
+                                    font_size: 10.5,
                                 }
                             }
                         }
@@ -446,7 +493,6 @@ mod tests {
 
     #[test]
     fn parses_real_generated_pdf_with_outlines_and_search() {
-        // Minimal valid PDF 1.4 fixture matching sample_pdfs structure
         let pdf = b"%PDF-1.4\n\
 1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>\nendobj\n\
 2 0 obj\n<< /Type /Pages /Kids [ 6 0 R ] /Count 1 >>\nendobj\n\

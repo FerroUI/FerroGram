@@ -394,16 +394,27 @@ pub fn ChatThreadView(
                                     font_size: 11.0,
                                 }
                                 TextBlock {
-                                    text: pinned
-                                        .text
-                                        .lines()
-                                        .next()
-                                        .unwrap_or("Pinned attachment")
-                                        .replace("**", "")
-                                        .replace('`', "")
-                                        .chars()
-                                        .take(if compact_mode { 46 } else { 90 })
-                                        .collect::<String>(),
+                                    text: {
+                                        let raw = pinned
+                                            .text
+                                            .lines()
+                                            .next()
+                                            .unwrap_or("Pinned attachment")
+                                            .replace("**", "")
+                                            .replace('`', "");
+                                        let limit = if compact_mode { 44 } else { 72 };
+                                        if raw.chars().count() > limit {
+                                            format!(
+                                                "{}…",
+                                                raw.chars()
+                                                    .take(limit.saturating_sub(1))
+                                                    .collect::<String>()
+                                                    .trim_end()
+                                            )
+                                        } else {
+                                            raw
+                                        }
+                                    },
                                     foreground: ThemePalette::color(p.text_secondary),
                                     font_size: 11.5,
                                 }

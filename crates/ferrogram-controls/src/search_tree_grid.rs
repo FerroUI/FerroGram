@@ -1,14 +1,17 @@
-//! Extensive `TreeDataGrid` #4: Instant **Global Full-Text Message & Artifact Search** TreeDataGrid.
+//! Extensive `TreeDataGrid` #4: Modern full-width **Global Full-Text Message & Artifact Search**
+//! backed by `FlatTreeDataGridSource`, live container-width sizing, pill search bar,
+//! responsive `WrapPanel` filter chips, and rich 2-line hit cards.
 
 use crate::callbacks::ChatSelectCallback;
+use crate::icons::{vector_icon, ICON_SEARCH};
 use ferrogram_core::{ChatId, SearchResult};
 use ferrogram_theme::{ThemePalette, ThemePreset};
 use ferroui_base::collections::FerroList;
-use ferroui_base::layout::{Orientation, VerticalAlignment};
+use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
 use ferroui_base::media::FontWeight;
-use ferroui_controls::{Dock, GridLength, GridUnitType};
+use ferroui_controls::{GridLength, GridUnitType};
 use ferroui_controls_treedatagrid::{TreeDataGridSourceExtensions, TreeDataGridSourceRef};
-use ferroui_treedatagrid_core::{Accessor, FlatTreeDataGridSource, Models};
+use ferroui_treedatagrid_core::{FlatTreeDataGridSource, Models};
 use ferroui_view::prelude::*;
 use std::rc::Rc;
 
@@ -31,7 +34,22 @@ impl PartialEq for SearchQueryProvider {
     }
 }
 
-/// Global full-text search panel backed by a sortable `TreeDataGrid`.
+fn truncate_text(s: &str, max_chars: usize) -> String {
+    let clean = s.replace("**", "").replace('`', "").replace('\n', " ");
+    if clean.chars().count() > max_chars {
+        format!(
+            "{}…",
+            clean
+                .chars()
+                .take(max_chars.saturating_sub(1))
+                .collect::<String>()
+        )
+    } else {
+        clean
+    }
+}
+
+/// Global full-text search panel backed by a full-width responsive `TreeDataGrid`.
 #[component(rerender)]
 pub fn GlobalSearchTreeGrid(
     initial_query: String,
@@ -42,6 +60,22 @@ pub fn GlobalSearchTreeGrid(
     let p = theme.palette();
     let query = use_signal(|| initial_query.clone());
     let kind_filter = use_signal(|| "ALL".to_string());
+    let panel_width = use_signal(|| 0_i32);
+
+    let measured_w = panel_width.get();
+    let effective_w = if measured_w > 120 {
+        measured_w as f64
+    } else {
+        360.0
+    };
+    let col_px = (effective_w - 14.0).max(200.0);
+    let col_width = if measured_w > 120 {
+        GridLength::from_pixels(col_px)
+    } else {
+        GridLength::new(1.0, GridUnitType::Star)
+    };
+    let snippet_limit = ((col_px - 36.0).max(140.0) / 7.2) as usize;
+    let title_limit = ((col_px - 150.0).max(90.0) / 8.0) as usize;
 
     let raw_hits = (search_provider.0)(&query.get());
     let active_kind = kind_filter.get();
@@ -49,21 +83,27 @@ pub fn GlobalSearchTreeGrid(
         .into_iter()
         .filter(|h| active_kind == "ALL" || h.kind_badge == active_kind)
         .map(|h| {
+            let combined = if h.sender_name.is_empty() {
+                h.snippet
+            } else {
+                format!("{}: {}", h.sender_name, h.snippet)
+            };
             Rc::new(SearchHitRow {
                 chat_id: h.chat_id,
-                chat_title: h.chat_title,
-                sender_name: h.sender_name,
-                snippet: h.snippet,
+                chat_title: truncate_text(&h.chat_title, title_limit.clamp(14, 48)),
+                sender_name: String::new(),
+                snippet: truncate_text(&combined, snippet_limit.clamp(22, 115)),
                 kind_badge: h.kind_badge,
                 timestamp: h.timestamp,
             })
         })
         .collect();
     let count = rows.len();
+    let is_empty = rows.is_empty();
 
     let models = Rc::new(FerroList::from_items(rows)) as Models<SearchHitRow>;
-    let badge_tpl = template(move |row: SearchHitRow| {
-        let color = match row.kind_badge.as_str() {
+    let hit_tpl = template(move |row: SearchHitRow| {
+        let badge_color = match row.kind_badge.as_str() {
             "PDF" => 0xFFDC2626,
             "CODE" => 0xFF2AABEE,
             "ARTICLE" => 0xFF8B5CF6,
@@ -71,41 +111,86 @@ pub fn GlobalSearchTreeGrid(
             "VOICE" => 0xFF10B981,
             _ => p.badge_muted_bg,
         };
+        let meta_line = if row.sender_name.is_empty() {
+            row.snippet.clone()
+        } else {
+            format!("{}: {}", row.sender_name, row.snippet)
+        };
+
         rsx! {
             Border {
-                background: ThemePalette::color(color),
-                corner_radius: 4.0,
-                padding: (5.0, 2.0),
-                margin: (4.0, 3.0),
-                vertical_alignment: VerticalAlignment::Center,
-                TextBlock {
-                    text: row.kind_badge.clone(),
-                    foreground: "White",
-                    font_weight: FontWeight::Bold,
-                    font_size: 9.5,
+                horizontal_alignment: HorizontalAlignment::Stretch,
+                border_brush: ThemePalette::color(p.divider),
+                border_thickness: (0.0, 0.0, 0.0, 1.0),
+                padding: (10.0, 9.0),
+                StackPanel {
+                    spacing: 5.0,
+                    Grid {
+                        column_definitions: [auto(), star(1.0), auto()],
+                        vertical_alignment: VerticalAlignment::Center,
+
+                        // Colored type badge
+                        Border {
+                            Grid.column: 0,
+                            background: ThemePalette::color(badge_color),
+                            corner_radius: 6.0,
+                            padding: (7.0, 2.0),
+                            margin: (0.0, 0.0, 8.0, 0.0),
+                            vertical_alignment: VerticalAlignment::Center,
+                            TextBlock {
+                                text: row.kind_badge.clone(),
+                                foreground: "White",
+                                font_weight: FontWeight::Bold,
+                                font_size: 9.5,
+                            }
+                        }
+
+                        // Chat title
+                        Border {
+                            Grid.column: 1,
+                            clip_to_bounds: true,
+                            vertical_alignment: VerticalAlignment::Center,
+                            TextBlock {
+                                text: row.chat_title.clone(),
+                                foreground: ThemePalette::color(p.text_primary),
+                                font_weight: FontWeight::SemiBold,
+                                font_size: 13.5,
+                            }
+                        }
+
+                        // Right-aligned timestamp
+                        TextBlock {
+                            Grid.column: 2,
+                            margin: (8.0, 0.0, 2.0, 0.0),
+                            text: row.timestamp.clone(),
+                            foreground: ThemePalette::color(p.text_tertiary),
+                            font_size: 11.0,
+                            vertical_alignment: VerticalAlignment::Center,
+                        }
+                    }
+
+                    // Match snippet preview
+                    Border {
+                        clip_to_bounds: true,
+                        TextBlock {
+                            text: meta_line,
+                            foreground: ThemePalette::color(p.text_secondary),
+                            font_size: 12.0,
+                        }
+                    }
                 }
             }
         }
     });
 
-    let source = FlatTreeDataGridSource::new(models)
-        .with_template_column(Some(Rc::new("Type".to_string())), badge_tpl, None, |o| {
-            o.width = GridLength::from_pixels(62.0);
-        })
-        .with_text_column(
-            Some(Rc::new("Chat".to_string())),
-            Accessor::member("Chat", |r: &Rc<SearchHitRow>| r.chat_title.clone()),
-            |o| {
-                o.width = GridLength::from_pixels(125.0);
-            },
-        )
-        .with_text_column(
-            Some(Rc::new("Match".to_string())),
-            Accessor::member("Match", |r: &Rc<SearchHitRow>| r.snippet.clone()),
-            |o| {
-                o.width = GridLength::new(1.0, GridUnitType::Star);
-            },
-        );
+    let source = FlatTreeDataGridSource::new(models).with_template_column(
+        Some(Rc::new("Results".to_string())),
+        hit_tpl,
+        None,
+        |o| {
+            o.width = col_width;
+        },
+    );
 
     if let Some(sel) = source.row_selection() {
         let sel_ref = sel.clone();
@@ -119,61 +204,128 @@ pub fn GlobalSearchTreeGrid(
 
     let source_ref = TreeDataGridSourceRef::of::<SearchHitRow, _>(source);
 
+    let filter_chips: [(&str, &str); 6] = [
+        ("ALL", "All"),
+        ("PDF", "PDF"),
+        ("CODE", "Code"),
+        ("ARTICLE", "Articles"),
+        ("POLL", "Polls"),
+        ("VOICE", "Voice"),
+    ];
+
     rsx! {
         Grid {
             row_definitions: [auto(), star(1.0)],
             background: ThemePalette::color(p.sidebar_bg),
+
+            // 1. Sleek Pill Search Header + Wrapped Filter Chips
             Border {
                 Grid.row: 0,
-                padding: (10.0, 8.0),
-                border_brush: ThemePalette::color(p.border_subtle),
+                padding: (12.0, 10.0, 12.0, 8.0),
+                border_brush: ThemePalette::color(p.divider),
                 border_thickness: (0.0, 0.0, 0.0, 1.0),
                 StackPanel {
-                    spacing: 6.0,
-                    DockPanel {
-                        TextBlock {
-                            DockPanel.dock: Dock::Right,
-                            text: format!("{count} hits"),
-                            foreground: ThemePalette::color(p.accent_light),
-                            font_size: 10.5,
-                            font_weight: FontWeight::SemiBold,
-                        }
-                        TextBlock {
-                            text: "GLOBAL MESSAGE & ARTIFACT SEARCH",
-                            foreground: ThemePalette::color(p.text_tertiary),
-                            font_weight: FontWeight::Bold,
-                            font_size: 10.0,
+                    spacing: 8.0,
+                    Border {
+                        background: ThemePalette::color(p.input_bg),
+                        border_brush: ThemePalette::color(p.border_subtle),
+                        border_thickness: 1.0,
+                        corner_radius: 20.0,
+                        padding: (12.0, 2.0, 10.0, 2.0),
+                        Grid {
+                            column_definitions: [auto(), star(1.0), auto()],
+                            Border {
+                                Grid.column: 0,
+                                margin: (0.0, 0.0, 8.0, 0.0),
+                                vertical_alignment: VerticalAlignment::Center,
+                                { vector_icon(ICON_SEARCH, 15.0, p.text_tertiary) }
+                            }
+                            TextBox {
+                                Grid.column: 1,
+                                background: ThemePalette::color(0x00000000),
+                                border_thickness: 0.0,
+                                min_height: 36.0,
+                                placeholder_text: "Search messages, PDFs, code, polls",
+                                text: query.two_way(),
+                                font_size: 13.5,
+                                padding: (0.0, 6.0),
+                                vertical_alignment: VerticalAlignment::Center,
+                            }
+                            Border {
+                                Grid.column: 2,
+                                background: ThemePalette::color(p.accent_subtle),
+                                corner_radius: 10.0,
+                                padding: (8.0, 2.0),
+                                margin: (6.0, 0.0, 0.0, 0.0),
+                                vertical_alignment: VerticalAlignment::Center,
+                                TextBlock {
+                                    text: format!("{count}"),
+                                    foreground: ThemePalette::color(p.accent_light),
+                                    font_size: 11.0,
+                                    font_weight: FontWeight::Bold,
+                                }
+                            }
                         }
                     }
-                    TextBox {
-                        class: "fg-input",
-                        placeholder_text: "Search all chats, PDFs, Rust code, polls...",
-                        text: query.two_way(),
-                        font_size: 12.0,
-                        padding: (8.0, 5.0),
-                    }
-                    StackPanel {
+
+                    WrapPanel {
                         orientation: Orientation::Horizontal,
-                        spacing: 4.0,
-                        for tag in ["ALL", "PDF", "CODE", "ARTICLE", "POLL", "VOICE"] {
+                        for chip in filter_chips {
                             Button {
-                                key: tag,
-                                class: if active_kind == tag { "fg-pill-active" } else { "fg-ghost" },
-                                padding: (6.0, 2.0),
-                                font_size: 10.5,
-                                on_click: move |_| kind_filter.set(tag.to_string()),
-                                { tag }
+                                key: chip.0,
+                                class: if active_kind == chip.0 { "fg-pill-active" } else { "fg-pill" },
+                                min_height: 30.0,
+                                padding: (10.0, 3.0),
+                                margin: (0.0, 0.0, 5.0, 4.0),
+                                font_size: 11.5,
+                                on_click: move |_| kind_filter.set(chip.0.to_string()),
+                                { chip.1 }
                             }
                         }
                     }
                 }
             }
+
+            // 2. Full-Width Borderless Virtualized Search Results TreeDataGrid
             Border {
                 Grid.row: 1,
-                TreeDataGrid {
-                    source: source_ref,
-                    can_user_resize_columns: true,
-                    can_user_sort_columns: true,
+                background: ThemePalette::color(p.sidebar_bg),
+                padding: (6.0, 4.0, 6.0, 4.0),
+                on_size_changed: move |args| {
+                    let w = args.new_size().width.floor() as i32;
+                    if w > 120 && (panel_width.get() - w).abs() >= 2 {
+                        panel_width.set(w);
+                    }
+                },
+                if is_empty {
+                    Border {
+                        padding: (24.0, 40.0),
+                        StackPanel {
+                            spacing: 8.0,
+                            horizontal_alignment: HorizontalAlignment::Center,
+                            { vector_icon(ICON_SEARCH, 32.0, p.text_tertiary) }
+                            TextBlock {
+                                text: "No matching messages or files",
+                                foreground: ThemePalette::color(p.text_primary),
+                                font_weight: FontWeight::SemiBold,
+                                font_size: 14.0,
+                                horizontal_alignment: HorizontalAlignment::Center,
+                            }
+                            TextBlock {
+                                text: "Try another keyword or clear the category filter.",
+                                foreground: ThemePalette::color(p.text_secondary),
+                                font_size: 12.0,
+                                horizontal_alignment: HorizontalAlignment::Center,
+                            }
+                        }
+                    }
+                } else {
+                    TreeDataGrid {
+                        source: source_ref,
+                        show_column_headers: false,
+                        can_user_resize_columns: false,
+                        can_user_sort_columns: false,
+                    }
                 }
             }
         }
