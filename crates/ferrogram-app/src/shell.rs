@@ -33,7 +33,7 @@ use ferrogram_dock::{
 };
 use ferrogram_markdown::{MarkdownPublishCallback, MarkdownStudioView};
 use ferrogram_pdf::PdfDocumentViewer;
-use ferrogram_theme::ThemePalette;
+use ferrogram_theme::{Radius, ThemePalette};
 use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
 use ferroui_base::media::FontWeight;
 use ferroui_base::{BoxedValue, Ref};
@@ -488,7 +488,7 @@ fn MobileBottomTabBar(state: Rc<AppState>, unread_total: u32) -> Element {
                                 } else {
                                     ThemePalette::color(0x00000000)
                                 },
-                                corner_radius: 14.0,
+                                corner_radius: Radius::CONTROL,
                                 padding: (14.0, 4.0),
                                 horizontal_alignment: HorizontalAlignment::Center,
                                 StackPanel {
@@ -499,7 +499,7 @@ fn MobileBottomTabBar(state: Rc<AppState>, unread_total: u32) -> Element {
                                     if entry.1.3 == NavDestination::Chats && unread_total > 0 {
                                         Border {
                                             background: ThemePalette::color(p.badge_unread_bg),
-                                            corner_radius: 8.0,
+                                            corner_radius: Radius::MICRO,
                                             padding: (5.0, 1.0),
                                             vertical_alignment: VerticalAlignment::Center,
                                             TextBlock {
@@ -645,8 +645,8 @@ fn NavigationContentHost(
                                 if demo_on {
                                     Border {
                                         background: ThemePalette::color(p.accent_subtle),
-                                        corner_radius: 6.0,
-                                        padding: (6.0, 1.5),
+                                        corner_radius: Radius::MICRO,
+                                        padding: (6.0, 2.0),
                                         vertical_alignment: VerticalAlignment::Center,
                                         TextBlock {
                                             text: "DEMO",
@@ -664,39 +664,39 @@ fn NavigationContentHost(
                                 vertical_alignment: VerticalAlignment::Center,
                                 Button {
                                     class: "fg-ghost",
-                                    min_width: 36.0,
-                                    min_height: 36.0,
+                                    min_width: 34.0,
+                                    min_height: 34.0,
                                     padding: (7.0, 6.0),
                                     on_click: {
                                         let st = state.clone();
                                         move |_| st.navigate(NavDestination::Search)
                                     },
-                                    { vector_icon(ICON_SEARCH, 17.0, p.text_primary) }
+                                    { vector_icon(ICON_SEARCH, 16.5, p.text_primary) }
                                 }
                                 Button {
                                     class: "fg-ghost",
-                                    min_width: 36.0,
-                                    min_height: 36.0,
+                                    min_width: 34.0,
+                                    min_height: 34.0,
                                     padding: (7.0, 6.0),
                                     on_click: {
                                         let st = state.clone();
                                         move |_| st.set_theme(theme.next())
                                     },
-                                    { vector_icon(ICON_PALETTE, 17.0, p.accent_light) }
+                                    { vector_icon(ICON_PALETTE, 16.5, p.accent_light) }
                                 }
                                 Button {
-                                    class: "fg-accent-pill",
-                                    width: 34.0,
-                                    height: 34.0,
-                                    min_width: 34.0,
-                                    min_height: 34.0,
-                                    corner_radius: 17.0,
+                                    class: "fg-accent",
+                                    width: 32.0,
+                                    height: 32.0,
+                                    min_width: 32.0,
+                                    min_height: 32.0,
+                                    corner_radius: Radius::CONTROL,
                                     padding: 0.0,
                                     on_click: {
                                         let st = state.clone();
                                         move |_| st.active_modal.set(ModalKind::NewChat)
                                     },
-                                    { vector_icon(ICON_PLUS, 17.0, p.text_on_accent) }
+                                    { vector_icon(ICON_PLUS, 16.0, p.text_on_accent) }
                                 }
                             }
                         }
@@ -833,7 +833,7 @@ fn NavigationContentHost(
                                 Border {
                                     width: 24.0,
                                     height: 24.0,
-                                    corner_radius: 12.0,
+                                    corner_radius: Radius::CONTROL,
                                     background: ThemePalette::color(p.accent),
                                     Grid {
                                         Border {
@@ -852,7 +852,7 @@ fn NavigationContentHost(
                                 }
                                 Border {
                                     background: ThemePalette::color(p.accent_subtle),
-                                    corner_radius: 8.0,
+                                    corner_radius: Radius::MICRO,
                                     padding: (7.0, 2.0),
                                     vertical_alignment: VerticalAlignment::Center,
                                     TextBlock {
@@ -870,16 +870,34 @@ fn NavigationContentHost(
                                 vertical_alignment: VerticalAlignment::Center,
                                 Button {
                                     class: "fg-pill",
+                                    min_height: 28.0,
                                     padding: (10.0, 4.0),
                                     font_size: 11.5,
                                     on_click: {
                                         let st = state.clone();
                                         move |_| st.set_theme(theme.next())
                                     },
-                                    { theme.short_name() }
+                                    StackPanel {
+                                        orientation: Orientation::Horizontal,
+                                        spacing: 6.0,
+                                        vertical_alignment: VerticalAlignment::Center,
+                                        Border {
+                                            width: 8.0,
+                                            height: 8.0,
+                                            corner_radius: 4.0,
+                                            background: ThemePalette::color(p.accent),
+                                        }
+                                        TextBlock {
+                                            text: theme.short_name(),
+                                            font_size: 11.5,
+                                            font_weight: FontWeight::Medium,
+                                            foreground: ThemePalette::color(p.text_primary),
+                                        }
+                                    }
                                 }
                                 Button {
-                                    class: "fg-accent-pill",
+                                    class: "fg-accent",
+                                    min_height: 28.0,
                                     padding: (11.0, 4.0),
                                     font_size: 11.5,
                                     font_weight: FontWeight::SemiBold,
@@ -932,22 +950,22 @@ fn NavigationContentHost(
                                     spacing: 12.0,
                                     vertical_alignment: VerticalAlignment::Center,
 
-                                    // Brand emblem + title + subtle status pill
+                                    // Brand emblem + title + subtle status tag
                                     StackPanel {
                                         orientation: Orientation::Horizontal,
                                         spacing: 9.0,
                                         vertical_alignment: VerticalAlignment::Center,
                                         Border {
-                                            width: 28.0,
-                                            height: 28.0,
-                                            corner_radius: 14.0,
+                                            width: 26.0,
+                                            height: 26.0,
+                                            corner_radius: Radius::CONTROL,
                                             background: brand_grad,
                                             Grid {
                                                 Border {
                                                     horizontal_alignment: HorizontalAlignment::Center,
                                                     vertical_alignment: VerticalAlignment::Center,
                                                     margin: (0.0, 0.0, 1.0, 0.0),
-                                                    { vector_icon(ICON_TELEGRAM, 15.0, 0xFFFFFFFF) }
+                                                    { vector_icon(ICON_TELEGRAM, 14.5, 0xFFFFFFFF) }
                                                 }
                                             }
                                         }
@@ -955,13 +973,13 @@ fn NavigationContentHost(
                                             text: "FerroGram",
                                             foreground: ThemePalette::color(p.text_primary),
                                             font_weight: FontWeight::Bold,
-                                            font_size: 15.0,
+                                            font_size: 14.5,
                                             vertical_alignment: VerticalAlignment::Center,
                                         }
                                         Border {
                                             background: ThemePalette::color(if demo_on { p.accent_subtle } else { p.card_bg }),
-                                            corner_radius: 10.0,
-                                            padding: (8.0, 2.5),
+                                            corner_radius: Radius::MICRO,
+                                            padding: (7.0, 2.5),
                                             vertical_alignment: VerticalAlignment::Center,
                                             StackPanel {
                                                 orientation: Orientation::Horizontal,
@@ -984,13 +1002,13 @@ fn NavigationContentHost(
                                         }
                                     }
 
-                                    // Segmented FerroDock Layout Pill Strip
+                                    // Concentric WinUI 3 Segmented Layout Strip (8px outer / 2px pad / 6px inner)
                                     Border {
                                         background: ThemePalette::color(p.surface_bg),
                                         border_brush: ThemePalette::color(p.divider),
                                         border_thickness: 1.0,
-                                        corner_radius: 14.0,
-                                        padding: (3.0, 2.0),
+                                        corner_radius: Radius::SURFACE,
+                                        padding: (2.0, 2.0),
                                         vertical_alignment: VerticalAlignment::Center,
                                         StackPanel {
                                             orientation: Orientation::Horizontal,
@@ -999,7 +1017,8 @@ fn NavigationContentHost(
                                                 Button {
                                                     key: preset.short_label(),
                                                     class: if preset == active_layout { "fg-pill-active" } else { "fg-ghost" },
-                                                    corner_radius: 11.0,
+                                                    min_height: 26.0,
+                                                    corner_radius: Radius::CONTROL,
                                                     padding: (10.0, 3.0),
                                                     font_size: 11.5,
                                                     font_weight: if preset == active_layout {
@@ -1018,7 +1037,7 @@ fn NavigationContentHost(
                                     }
                                 }
 
-                                // Right Minimal Quick Actions (Subtle Toast + Theme Swatch + New Chat)
+                                // Right Minimal Quick Actions (Subtle Toast + Theme Swatch + Crisp WinUI 3 New Chat)
                                 StackPanel {
                                     Grid.column: 1,
                                     orientation: Orientation::Horizontal,
@@ -1029,6 +1048,7 @@ fn NavigationContentHost(
                                     if let Some(msg) = toast {
                                         Button {
                                             class: "fg-ghost",
+                                            min_height: 30.0,
                                             padding: (9.0, 4.0),
                                             on_click: {
                                                 let st = state.clone();
@@ -1044,7 +1064,8 @@ fn NavigationContentHost(
 
                                     Button {
                                         class: "fg-pill",
-                                        padding: (10.0, 5.0),
+                                        min_height: 30.0,
+                                        padding: (10.0, 4.0),
                                         font_size: 11.5,
                                         on_click: {
                                             let st = state.clone();
@@ -1055,9 +1076,9 @@ fn NavigationContentHost(
                                             spacing: 6.0,
                                             vertical_alignment: VerticalAlignment::Center,
                                             Border {
-                                                width: 10.0,
-                                                height: 10.0,
-                                                corner_radius: 5.0,
+                                                width: 9.0,
+                                                height: 9.0,
+                                                corner_radius: 4.5,
                                                 background: ThemePalette::color(p.accent),
                                             }
                                             TextBlock {
@@ -1069,8 +1090,9 @@ fn NavigationContentHost(
                                         }
                                     }
                                     Button {
-                                        class: "fg-accent-pill",
-                                        padding: (12.0, 5.0),
+                                        class: "fg-accent",
+                                        min_height: 30.0,
+                                        padding: (12.0, 4.0),
                                         font_size: 11.5,
                                         font_weight: FontWeight::SemiBold,
                                         on_click: {
@@ -1081,7 +1103,7 @@ fn NavigationContentHost(
                                             orientation: Orientation::Horizontal,
                                             spacing: 5.0,
                                             vertical_alignment: VerticalAlignment::Center,
-                                            { vector_icon(ICON_PLUS, 13.5, p.text_on_accent) }
+                                            { vector_icon(ICON_PLUS, 13.0, p.text_on_accent) }
                                             TextBlock {
                                                 text: "New Chat",
                                                 foreground: ThemePalette::color(p.text_on_accent),

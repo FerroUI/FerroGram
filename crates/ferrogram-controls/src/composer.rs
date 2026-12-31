@@ -10,7 +10,7 @@ use crate::icons::{
 use ferrogram_core::sample_pdfs::progpu_architecture_pdf;
 use ferrogram_core::{Attachment, ChatId, MessageId, PollOption, ReplyPreview};
 use ferrogram_markdown::RichMarkdownView;
-use ferrogram_theme::{ThemePalette, ThemePreset};
+use ferrogram_theme::{Radius, ThemePalette, ThemePreset};
 use ferroui_base::input::{Key, KeyEventArgs, KeyModifiers};
 use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
 use ferroui_base::media::FontWeight;
@@ -98,7 +98,7 @@ pub fn MessageComposer(
         (0.0, ThemePalette::color(p.accent_light)),
         (1.0, ThemePalette::color(p.accent_dark)),
     ]);
-    let send_btn_size = if compact_mode { 42.0 } else { 44.0 };
+    let send_btn_size = if compact_mode { 40.0 } else { 42.0 };
 
     rsx! {
         Border {
@@ -114,7 +114,7 @@ pub fn MessageComposer(
                         background: ThemePalette::color(p.composer_bg),
                         border_brush: ThemePalette::color(p.accent),
                         border_thickness: (3.0, 1.0, 1.0, 1.0),
-                        corner_radius: 14.0,
+                        corner_radius: Radius::SURFACE,
                         padding: (12.0, 7.0),
                         DockPanel {
                             Button {
@@ -146,7 +146,7 @@ pub fn MessageComposer(
                         background: ThemePalette::color(p.composer_bg),
                         border_brush: ThemePalette::color(p.quote_bar),
                         border_thickness: (3.0, 1.0, 1.0, 1.0),
-                        corner_radius: 14.0,
+                        corner_radius: Radius::SURFACE,
                         padding: (12.0, 7.0),
                         DockPanel {
                             Button {
@@ -185,7 +185,7 @@ pub fn MessageComposer(
                         background: ThemePalette::color(p.composer_bg),
                         border_brush: ThemePalette::color(p.border_subtle),
                         border_thickness: 1.0,
-                        corner_radius: 14.0,
+                        corner_radius: Radius::SURFACE,
                         padding: (12.0, 9.0),
                         StackPanel {
                             spacing: 4.0,
@@ -210,7 +210,7 @@ pub fn MessageComposer(
                         background: ThemePalette::color(p.composer_bg),
                         border_brush: ThemePalette::color(p.border_subtle),
                         border_thickness: 1.0,
-                        corner_radius: 16.0,
+                        corner_radius: Radius::SURFACE,
                         padding: (10.0, 6.0),
                         WrapPanel {
                             orientation: Orientation::Horizontal,
@@ -238,7 +238,7 @@ pub fn MessageComposer(
                         background: ThemePalette::color(p.composer_bg),
                         border_brush: ThemePalette::color(p.border_subtle),
                         border_thickness: 1.0,
-                        corner_radius: 16.0,
+                        corner_radius: Radius::SURFACE,
                         padding: (10.0, 8.0),
                         WrapPanel {
                             orientation: Orientation::Horizontal,
@@ -414,7 +414,7 @@ pub fn MessageComposer(
                         background: ThemePalette::color(p.composer_bg),
                         border_brush: ThemePalette::color(p.border_subtle),
                         border_thickness: 1.0,
-                        corner_radius: 14.0,
+                        corner_radius: Radius::SURFACE,
                         padding: (8.0, 5.0),
                         WrapPanel {
                             orientation: Orientation::Horizontal,
@@ -471,19 +471,19 @@ pub fn MessageComposer(
                     }
                 }
 
-                // Floating Pill Composer + Circular Telegram Paper-Plane Send Button
+                // Crisp Fluent 2 Composer Bar + Matching Rounded-Square Paper-Plane Send Button
                 Grid {
                     column_definitions: [star(1.0), auto()],
                     vertical_alignment: VerticalAlignment::Center,
 
-                    // Left Floating Pill Input Container
+                    // Left Fluent 2 Elevated Input Container (8px outer / 3px pad / 6px concentric inner controls)
                     Border {
                         Grid.column: 0,
                         background: ThemePalette::color(p.composer_bg),
                         border_brush: ThemePalette::color(p.border_subtle),
                         border_thickness: 1.0,
-                        corner_radius: 23.0,
-                        padding: (6.0, 3.0, 6.0, 3.0),
+                        corner_radius: Radius::SURFACE,
+                        padding: (4.0, 3.0, 4.0, 3.0),
                         margin: (0.0, 0.0, 8.0, 0.0),
                         Grid {
                             column_definitions: [auto(), star(1.0), auto(), auto()],
@@ -493,10 +493,10 @@ pub fn MessageComposer(
                             Button {
                                 Grid.column: 0,
                                 class: if show_attach.get() { "fg-pill-active" } else { "fg-ghost" },
-                                min_width: 36.0,
-                                min_height: 36.0,
-                                corner_radius: 18.0,
-                                padding: (8.0, 6.0),
+                                min_width: 34.0,
+                                min_height: 34.0,
+                                corner_radius: Radius::CONTROL,
+                                padding: (7.0, 5.0),
                                 on_click: move |_| {
                                     show_attach.update(|v| *v = !*v);
                                     show_emojis.set(false);
@@ -504,12 +504,12 @@ pub fn MessageComposer(
                                 { vector_icon(ICON_ATTACH, 18.0, if show_attach.get() { p.accent_light } else { p.text_secondary }) }
                             }
 
-                            // Borderless TextBox inside floating pill
+                            // Borderless TextBox inside composer bar
                             TextBox {
                                 Grid.column: 1,
                                 background: ThemePalette::color(0x00000000),
                                 border_thickness: 0.0,
-                                min_height: 36.0,
+                                min_height: 34.0,
                                 placeholder_text: if compact_mode {
                                     "Message".to_string()
                                 } else {
@@ -517,7 +517,7 @@ pub fn MessageComposer(
                                 },
                                 text: draft.two_way(),
                                 font_size: if compact_mode { 14.5 } else { 13.5 },
-                                padding: (6.0, 7.0),
+                                padding: (6.0, 6.0),
                                 vertical_alignment: VerticalAlignment::Center,
                                 on_key_down: {
                                     let send = do_send.clone();
@@ -534,9 +534,9 @@ pub fn MessageComposer(
                             Button {
                                 Grid.column: 2,
                                 class: if show_format.get() { "fg-pill-active" } else { "fg-ghost" },
-                                min_width: 34.0,
+                                min_width: 32.0,
                                 min_height: 34.0,
-                                corner_radius: 17.0,
+                                corner_radius: Radius::CONTROL,
                                 padding: (6.0, 4.0),
                                 font_size: 12.0,
                                 font_weight: FontWeight::SemiBold,
@@ -553,10 +553,10 @@ pub fn MessageComposer(
                             Button {
                                 Grid.column: 3,
                                 class: if show_emojis.get() { "fg-pill-active" } else { "fg-ghost" },
-                                min_width: 36.0,
-                                min_height: 36.0,
-                                corner_radius: 18.0,
-                                padding: (8.0, 6.0),
+                                min_width: 34.0,
+                                min_height: 34.0,
+                                corner_radius: Radius::CONTROL,
+                                padding: (7.0, 5.0),
                                 on_click: move |_| {
                                     show_emojis.update(|v| *v = !*v);
                                     show_attach.set(false);
@@ -566,7 +566,7 @@ pub fn MessageComposer(
                         }
                     }
 
-                    // Right: Iconic Circular Telegram-Blue Paper-Plane Send Button
+                    // Right: Sleek Fluent 2 Rounded-Square Telegram Paper-Plane Send Button
                     Button {
                         Grid.column: 1,
                         class: "fg-ghost",
@@ -574,14 +574,14 @@ pub fn MessageComposer(
                         height: send_btn_size,
                         min_width: send_btn_size,
                         min_height: send_btn_size,
-                        corner_radius: send_btn_size / 2.0,
+                        corner_radius: Radius::SURFACE,
                         padding: 0.0,
                         vertical_alignment: VerticalAlignment::Center,
                         on_click: move |_| do_send(),
                         Border {
                             width: send_btn_size,
                             height: send_btn_size,
-                            corner_radius: send_btn_size / 2.0,
+                            corner_radius: Radius::SURFACE,
                             background: send_grad,
                             Grid {
                                 Border {

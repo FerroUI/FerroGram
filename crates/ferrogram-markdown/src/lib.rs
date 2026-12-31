@@ -3,7 +3,7 @@
 //! Auto-selects full-width Reader mode on narrow mobile viewports (`< 680px`) and Split mode on wide Desktop.
 
 use ferrogram_code::{shared_textmate, FerroTextSurface, TextChangedCallback};
-use ferrogram_theme::{ThemePalette, ThemePreset};
+use ferrogram_theme::{Radius, ThemePalette, ThemePreset};
 use ferroui_base::ferro_thread_local;
 use ferroui_base::layout::{Orientation, VerticalAlignment};
 use ferroui_base::media::{FontFamily, FontWeight};
@@ -68,7 +68,28 @@ pub fn normalize_telegram_markdown(input: &str) -> String {
             out.push_str(line);
             continue;
         }
-        let mut cursor = line;
+        // Replace GFM task-list brackets with crisp Inter-supported glyphs so no tofu checkbox renders
+        let line_owned: String;
+        let effective_line = if let Some(rest) = trimmed
+            .strip_prefix("- [x] ")
+            .or_else(|| trimmed.strip_prefix("- [X] "))
+            .or_else(|| trimmed.strip_prefix("* [x] "))
+            .or_else(|| trimmed.strip_prefix("* [X] "))
+        {
+            let indent_len = line.len() - trimmed.len();
+            line_owned = format!("{}- **✓** {rest}", &line[..indent_len]);
+            line_owned.as_str()
+        } else if let Some(rest) = trimmed
+            .strip_prefix("- [ ] ")
+            .or_else(|| trimmed.strip_prefix("* [ ] "))
+        {
+            let indent_len = line.len() - trimmed.len();
+            line_owned = format!("{}- ○ {rest}", &line[..indent_len]);
+            line_owned.as_str()
+        } else {
+            line
+        };
+        let mut cursor = effective_line;
         while let Some(start) = cursor.find("||") {
             out.push_str(&cursor[..start]);
             let rest = &cursor[start + 2..];
@@ -160,12 +181,34 @@ pub fn MarkdownStudioView(
         published.set(false);
     }));
 
-    let is_narrow = panel_width.get() > 0 && panel_width.get() < 680;
+    let measured_w = panel_width.get();
+    let is_narrow = measured_w > 0 && measured_w < 680;
     let mode = user_mode.get().unwrap_or(if is_narrow { 1 } else { 0 });
     let col_defs = match mode {
         1 => [px(0.0), star(1.0)],
         2 => [star(1.0), px(0.0)],
         _ => [star(1.0), star(1.0)],
+    };
+    let display_title = {
+        let max_chars = if measured_w > 0 && measured_w < 460 {
+            28
+        } else if is_narrow {
+            40
+        } else {
+            64
+        };
+        if title.chars().count() > max_chars {
+            format!(
+                "{}…",
+                title
+                    .chars()
+                    .take(max_chars.saturating_sub(1))
+                    .collect::<String>()
+                    .trim_end()
+            )
+        } else {
+            title.clone()
+        }
     };
 
     rsx! {
@@ -200,7 +243,7 @@ pub fn MarkdownStudioView(
                                 vertical_alignment: VerticalAlignment::Center,
                                 Border {
                                     background: ThemePalette::color(p.accent_subtle),
-                                    corner_radius: 6.0,
+                                    corner_radius: Radius::MICRO,
                                     padding: (6.0, 2.0),
                                     TextBlock {
                                         text: "MD",
@@ -210,7 +253,7 @@ pub fn MarkdownStudioView(
                                     }
                                 }
                                 TextBlock {
-                                    text: title.clone(),
+                                    text: display_title,
                                     foreground: ThemePalette::color(p.text_primary),
                                     font_weight: FontWeight::SemiBold,
                                     font_size: 13.0,
@@ -222,7 +265,7 @@ pub fn MarkdownStudioView(
                         if let Some(cb) = on_publish_to_chat.clone() {
                             Button {
                                 Grid.column: 1,
-                                class: "fg-accent-pill",
+                                class: "fg-accent",
                                 margin: (8.0, 0.0, 0.0, 0.0),
                                 min_height: 30.0,
                                 padding: (12.0, 4.0),
@@ -240,13 +283,13 @@ pub fn MarkdownStudioView(
                         }
                     }
 
-                    // Segmented View Switcher Pill Strip
+                    // Concentric WinUI 3 Segmented Mode Switcher (8px outer / 2px pad / 6px inner)
                     Border {
                         background: ThemePalette::color(p.surface_bg),
                         border_brush: ThemePalette::color(p.divider),
                         border_thickness: 1.0,
-                        corner_radius: 14.0,
-                        padding: (3.0, 2.0),
+                        corner_radius: Radius::SURFACE,
+                        padding: (2.0, 2.0),
                         horizontal_alignment: ferroui_base::layout::HorizontalAlignment::Left,
                         StackPanel {
                             orientation: Orientation::Horizontal,
@@ -254,7 +297,8 @@ pub fn MarkdownStudioView(
                             vertical_alignment: VerticalAlignment::Center,
                             Button {
                                 class: if mode == 1 { "fg-pill-active" } else { "fg-ghost" },
-                                corner_radius: 11.0,
+                                min_height: 26.0,
+                                corner_radius: Radius::CONTROL,
                                 padding: (10.0, 3.0),
                                 font_size: 11.5,
                                 on_click: move |_| user_mode.set(Some(1)),
@@ -262,7 +306,8 @@ pub fn MarkdownStudioView(
                             }
                             Button {
                                 class: if mode == 2 { "fg-pill-active" } else { "fg-ghost" },
-                                corner_radius: 11.0,
+                                min_height: 26.0,
+                                corner_radius: Radius::CONTROL,
                                 padding: (10.0, 3.0),
                                 font_size: 11.5,
                                 on_click: move |_| user_mode.set(Some(2)),
@@ -270,7 +315,8 @@ pub fn MarkdownStudioView(
                             }
                             Button {
                                 class: if mode == 0 { "fg-pill-active" } else { "fg-ghost" },
-                                corner_radius: 11.0,
+                                min_height: 26.0,
+                                corner_radius: Radius::CONTROL,
                                 padding: (10.0, 3.0),
                                 font_size: 11.5,
                                 on_click: move |_| user_mode.set(Some(0)),
@@ -331,9 +377,12 @@ mod tests {
 
     #[test]
     fn normalizes_telegram_spoilers_without_touching_code_fences() {
-        let src = "Hello ||secret|| world\n```rust\nlet x = a || b;\n```";
+        let src = "Hello ||secret|| world\n- [x] Ship ProGPU\n- [ ] Next sprint\n```rust\nlet x = a || b;\n// - [x] literal\n```";
         let out = normalize_telegram_markdown(src);
         assert!(out.contains("*`secret`*"));
+        assert!(out.contains("- **✓** Ship ProGPU"));
+        assert!(out.contains("- ○ Next sprint"));
         assert!(out.contains("let x = a || b;"));
+        assert!(out.contains("// - [x] literal"));
     }
 }

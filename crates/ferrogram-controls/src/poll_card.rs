@@ -2,7 +2,7 @@
 
 use crate::callbacks::{MessageAction, MessageActionCallback};
 use ferrogram_core::{ChatId, MessageId, PollOption};
-use ferrogram_theme::{ThemePalette, ThemePreset};
+use ferrogram_theme::{Radius, ThemePalette, ThemePreset};
 use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
 use ferroui_base::media::{FontWeight, TextWrapping};
 use ferroui_controls::Dock;
@@ -34,7 +34,7 @@ pub fn PollCard(
             background: ThemePalette::color(p.surface_bg),
             border_brush: ThemePalette::color(p.border_subtle),
             border_thickness: 1.0,
-            corner_radius: 10.0,
+            corner_radius: Radius::SURFACE,
             padding: (12.0, 10.0),
             StackPanel {
                 spacing: 8.0,
@@ -60,7 +60,7 @@ pub fn PollCard(
                         horizontal_alignment: HorizontalAlignment::Stretch,
                         horizontal_content_alignment: HorizontalAlignment::Stretch,
                         padding: (8.0, 6.0),
-                        corner_radius: 8.0,
+                        corner_radius: Radius::CONTROL,
                         on_click: {
                             let idx = entry.0;
                             let cb = on_action.clone();

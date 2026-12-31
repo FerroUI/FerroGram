@@ -19,7 +19,7 @@ use crate::icons::{
 use crate::state::{AppState, ViewportMode};
 use crate::telegram_service::{platform_copy_text, platform_open_url, TelegramAuthState};
 use ferrogram_controls::{ChatWallpaper, QrCodeView, WallpaperVariant};
-use ferrogram_theme::ThemePalette;
+use ferrogram_theme::{Radius, ThemePalette};
 use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
 use ferroui_base::media::{FontWeight, TextWrapping};
 use ferroui_view::prelude::*;
@@ -171,7 +171,8 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                 background: ThemePalette::color(p.surface_elevated),
                                 border_brush: ThemePalette::color(p.border_subtle),
                                 border_thickness: 1.0,
-                                corner_radius: 18.0,
+                                corner_radius: Radius::CONTROL,
+                                min_height: 36.0,
                                 padding: (11.0, 6.0),
                                 StackPanel {
                                     orientation: Orientation::Horizontal,
@@ -199,7 +200,7 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                             }
                         }
 
-                        // Right: Floating Theme Toggle + Settings Pill
+                        // Right: Floating Theme Toggle + Settings Button (uniform 36px height)
                         StackPanel {
                             Grid.column: 1,
                             orientation: Orientation::Horizontal,
@@ -207,9 +208,9 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                             vertical_alignment: VerticalAlignment::Center,
                             Button {
                                 class: "fg-pill",
-                                min_width: 38.0,
-                                min_height: 38.0,
-                                padding: (10.0, 6.0),
+                                min_width: 36.0,
+                                min_height: 36.0,
+                                padding: (9.0, 5.0),
                                 on_click: {
                                     let st = state.clone();
                                     move |_| st.set_theme(theme.next())
@@ -218,8 +219,8 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                             }
                             Button {
                                 class: "fg-pill",
-                                min_height: 38.0,
-                                padding: (13.0, 6.0),
+                                min_height: 36.0,
+                                padding: (12.0, 5.0),
                                 on_click: {
                                     let st = state.clone();
                                     move |_| {
@@ -256,12 +257,12 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                             max_width: card_max_width,
                             spacing: 14.0,
 
-                            // Sculpted Fluent 2 Glass Card
+                            // Sculpted Fluent 2 Elevated Dialog Card
                             Border {
                                 background: ThemePalette::color(p.surface_elevated),
                                 border_brush: ThemePalette::color(p.border_subtle),
                                 border_thickness: 1.0,
-                                corner_radius: 24.0,
+                                corner_radius: Radius::DIALOG,
                                 padding: card_pad,
                                 StackPanel {
                                     spacing: if is_compact_height { 12.0 } else { 18.0 },
@@ -307,7 +308,7 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                             background: ThemePalette::color(0x22F43F5E),
                                             border_brush: ThemePalette::color(p.danger),
                                             border_thickness: 1.0,
-                                            corner_radius: 12.0,
+                                            corner_radius: Radius::SURFACE,
                                             padding: (12.0, 9.0),
                                             TextBlock {
                                                 text: err,
@@ -320,7 +321,7 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                     if let Some(busy) = busy_label {
                                         Border {
                                             background: ThemePalette::color(p.accent_subtle),
-                                            corner_radius: 12.0,
+                                            corner_radius: Radius::SURFACE,
                                             padding: (12.0, 9.0),
                                             TextBlock {
                                                 text: busy,
@@ -342,13 +343,13 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                 placeholder_text: "Cloud password",
                                                 password_char: '●',
                                                 text: password_input.two_way(),
-                                                min_height: 48.0,
-                                                font_size: 15.0,
-                                                padding: (14.0, 12.0),
+                                                min_height: 44.0,
+                                                font_size: 14.5,
+                                                padding: (14.0, 10.0),
                                             }
                                             Button {
-                                                class: "fg-accent-pill",
-                                                min_height: 48.0,
+                                                class: "fg-accent",
+                                                min_height: 44.0,
                                                 horizontal_alignment: HorizontalAlignment::Stretch,
                                                 font_weight: FontWeight::SemiBold,
                                                 font_size: 14.5,
@@ -380,13 +381,13 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                 class: "fg-input",
                                                 placeholder_text: "5-digit verification code",
                                                 text: code_input.two_way(),
-                                                min_height: 50.0,
-                                                font_size: 17.0,
-                                                padding: (16.0, 12.0),
+                                                min_height: 46.0,
+                                                font_size: 16.0,
+                                                padding: (14.0, 10.0),
                                             }
                                             Button {
-                                                class: "fg-accent-pill",
-                                                min_height: 48.0,
+                                                class: "fg-accent",
+                                                min_height: 44.0,
                                                 horizontal_alignment: HorizontalAlignment::Stretch,
                                                 font_weight: FontWeight::SemiBold,
                                                 font_size: 14.5,
@@ -419,19 +420,19 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                 class: "fg-input",
                                                 placeholder_text: "First name",
                                                 text: first_name_input.two_way(),
-                                                min_height: 46.0,
-                                                padding: (14.0, 10.0),
+                                                min_height: 42.0,
+                                                padding: (14.0, 9.0),
                                             }
                                             TextBox {
                                                 class: "fg-input",
                                                 placeholder_text: "Last name (optional)",
                                                 text: last_name_input.two_way(),
-                                                min_height: 46.0,
-                                                padding: (14.0, 10.0),
+                                                min_height: 42.0,
+                                                padding: (14.0, 9.0),
                                             }
                                             Button {
-                                                class: "fg-accent-pill",
-                                                min_height: 48.0,
+                                                class: "fg-accent",
+                                                min_height: 44.0,
                                                 horizontal_alignment: HorizontalAlignment::Stretch,
                                                 font_weight: FontWeight::SemiBold,
                                                 font_size: 14.5,
@@ -485,23 +486,23 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                 }
                                             }
 
-                                            // Spacious rounded phone input
+                                            // Crisp Fluent 2 phone input
                                             TextBox {
                                                 class: "fg-input",
                                                 placeholder_text: "+48 500 123 456",
                                                 text: phone_input.two_way(),
-                                                min_height: 50.0,
-                                                font_size: 16.0,
-                                                padding: (16.0, 12.0),
+                                                min_height: 44.0,
+                                                font_size: 15.5,
+                                                padding: (14.0, 10.0),
                                             }
 
-                                            // Primary Telegram-blue full-width pill CTA
+                                            // Primary Telegram-blue full-width Fluent 2 CTA
                                             Button {
-                                                class: "fg-accent-pill",
-                                                min_height: 48.0,
+                                                class: "fg-accent",
+                                                min_height: 44.0,
                                                 horizontal_alignment: HorizontalAlignment::Stretch,
                                                 font_weight: FontWeight::SemiBold,
-                                                font_size: 15.0,
+                                                font_size: 14.5,
                                                 on_click: {
                                                     let st = state.clone();
                                                     move |_| {
@@ -645,7 +646,7 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                 Border {
                                                     width: 152.0,
                                                     height: 152.0,
-                                                    corner_radius: 22.0,
+                                                    corner_radius: Radius::SURFACE,
                                                     background: ThemePalette::color(p.surface_bg),
                                                     border_brush: ThemePalette::color(p.border_subtle),
                                                     border_thickness: 1.0,
@@ -659,8 +660,8 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                     }
                                                 }
                                                 Button {
-                                                    class: "fg-accent-pill",
-                                                    min_height: 46.0,
+                                                    class: "fg-accent",
+                                                    min_height: 44.0,
                                                     horizontal_alignment: HorizontalAlignment::Stretch,
                                                     font_weight: FontWeight::SemiBold,
                                                     font_size: 14.5,
@@ -709,22 +710,22 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                 class: "fg-input",
                                                 placeholder_text: "123456789:AAH... (@BotFather token)",
                                                 text: bot_token_input.two_way(),
-                                                min_height: 46.0,
-                                                padding: (14.0, 10.0),
+                                                min_height: 42.0,
+                                                padding: (14.0, 9.0),
                                             }
                                             TextBox {
                                                 class: "fg-input",
                                                 placeholder_text: "Optional chat ID (for HTTPS Bot API)",
                                                 text: bot_chat_input.two_way(),
-                                                min_height: 44.0,
-                                                padding: (14.0, 10.0),
+                                                min_height: 42.0,
+                                                padding: (14.0, 9.0),
                                             }
                                             Grid {
                                                 column_definitions: [star(1.0), star(1.0)],
                                                 Button {
                                                     Grid.column: 0,
-                                                    class: "fg-accent-pill",
-                                                    min_height: 44.0,
+                                                    class: "fg-accent",
+                                                    min_height: 40.0,
                                                     margin: (0.0, 0.0, 4.0, 0.0),
                                                     horizontal_alignment: HorizontalAlignment::Stretch,
                                                     font_weight: FontWeight::SemiBold,
@@ -746,7 +747,7 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                                 Button {
                                                     Grid.column: 1,
                                                     class: "fg-pill",
-                                                    min_height: 44.0,
+                                                    min_height: 40.0,
                                                     margin: (4.0, 0.0, 0.0, 0.0),
                                                     horizontal_alignment: HorizontalAlignment::Stretch,
                                                     on_click: {
@@ -783,7 +784,7 @@ pub fn LoginView(state: Rc<AppState>) -> Element {
                                             background: ThemePalette::color(p.surface_bg),
                                             border_brush: ThemePalette::color(p.border_subtle),
                                             border_thickness: 1.0,
-                                            corner_radius: 16.0,
+                                            corner_radius: Radius::SURFACE,
                                             padding: (14.0, 12.0),
                                             StackPanel {
                                                 spacing: 9.0,

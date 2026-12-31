@@ -6,7 +6,7 @@ use crate::avatar::AvatarBadge;
 use crate::callbacks::{OpenArtifactCallback, OpenArtifactRequest};
 use crate::icons::{vector_icon, ICON_FOLDER};
 use ferrogram_core::{ArtifactKind, Attachment, Chat, SharedArtifact};
-use ferrogram_theme::{ThemePalette, ThemePreset};
+use ferrogram_theme::{Radius, ThemePalette, ThemePreset};
 use ferroui_base::collections::FerroList;
 use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
 use ferroui_base::media::{FontWeight, TextWrapping};
@@ -149,7 +149,7 @@ pub fn SharedFilesTreeGrid(
                 } else {
                     ThemePalette::color(0x00000000)
                 },
-                corner_radius: if row.is_group { 10.0 } else { 8.0 },
+                corner_radius: if row.is_group { Radius::SURFACE } else { Radius::CONTROL },
                 margin: (0.0, 2.0, 4.0, 2.0),
                 padding: if row.is_group { (8.0, 7.0) } else { (8.0, 6.5) },
                 Grid {
@@ -159,7 +159,7 @@ pub fn SharedFilesTreeGrid(
                     Border {
                         Grid.column: 0,
                         background: ThemePalette::color(row.badge_color),
-                        corner_radius: 6.0,
+                        corner_radius: Radius::MICRO,
                         min_width: if row.is_group { 22.0 } else { 36.0 },
                         padding: (6.0, 2.0),
                         margin: (0.0, 0.0, 9.0, 0.0),
@@ -363,7 +363,7 @@ pub fn SharedFilesTreeGrid(
                         Border {
                             Grid.column: 2,
                             background: ThemePalette::color(p.accent_subtle),
-                            corner_radius: 10.0,
+                            corner_radius: Radius::MICRO,
                             padding: (8.0, 3.0),
                             vertical_alignment: VerticalAlignment::Center,
                             TextBlock {

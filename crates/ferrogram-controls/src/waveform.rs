@@ -1,6 +1,6 @@
 //! Custom ProGPU `DrawingContext` audio waveform visualizer control & Telegram voice-note player.
 
-use ferrogram_theme::{ThemePalette, ThemePreset};
+use ferrogram_theme::{Radius, ThemePalette, ThemePreset};
 use ferroui_base::input::InputElementImpl;
 use ferroui_base::interactivity::InteractiveImpl;
 use ferroui_base::layout::{LayoutableImpl, Orientation, VerticalAlignment};
@@ -123,7 +123,7 @@ pub fn VoiceNotePlayer(
         _ => "1×",
     };
 
-    let wf_control = use_hook(AudioWaveformControl::new);
+    let wf_control = AudioWaveformControl::new();
     wf_control.update_waveform(
         &waveform,
         progress.get(),
@@ -138,7 +138,7 @@ pub fn VoiceNotePlayer(
             background: ThemePalette::color(p.surface_bg),
             border_brush: ThemePalette::color(p.border_subtle),
             border_thickness: 1.0,
-            corner_radius: 10.0,
+            corner_radius: Radius::SURFACE,
             padding: (10.0, 8.0),
             StackPanel {
                 spacing: 6.0,
@@ -150,7 +150,7 @@ pub fn VoiceNotePlayer(
                         class: "fg-accent",
                         width: 36.0,
                         height: 36.0,
-                        corner_radius: 18.0,
+                        corner_radius: Radius::CONTROL,
                         padding: 0.0,
                         on_click: move |_| {
                             let next = !playing.get();
@@ -211,7 +211,7 @@ pub fn VoiceNotePlayer(
                     if let Some(text) = transcript {
                         Border {
                             background: ThemePalette::color(p.code_bg),
-                            corner_radius: 6.0,
+                            corner_radius: Radius::CONTROL,
                             padding: (8.0, 6.0),
                             TextBlock {
                                 text: text,

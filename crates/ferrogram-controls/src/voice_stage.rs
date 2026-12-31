@@ -7,7 +7,7 @@ use crate::callbacks::VoiceControlCallback;
 use crate::icons::{vector_icon, ICON_CALL, ICON_VOICE};
 use crate::waveform::AudioWaveformControl;
 use ferrogram_core::VoiceCallState;
-use ferrogram_theme::{ThemePalette, ThemePreset};
+use ferrogram_theme::{Radius, ThemePalette, ThemePreset};
 use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
 use ferroui_base::media::{FontWeight, TextWrapping};
 use ferroui_controls::primitives::ScrollBarVisibility;
@@ -75,8 +75,8 @@ pub fn VoiceStagePanel(
                                 background: ThemePalette::color(p.surface_elevated),
                                 border_brush: ThemePalette::color(if call.active { p.online_green } else { p.border_subtle }),
                                 border_thickness: 1.0,
-                                corner_radius: 18.0,
-                                padding: (16.0, 16.0),
+                                corner_radius: Radius::SURFACE,
+                                padding: (16.0, 14.0),
                                 StackPanel {
                                     spacing: 12.0,
                                     Grid {
@@ -84,16 +84,16 @@ pub fn VoiceStagePanel(
                                         vertical_alignment: VerticalAlignment::Center,
                                         Border {
                                             Grid.column: 0,
-                                            width: 40.0,
-                                            height: 40.0,
-                                            corner_radius: 20.0,
+                                            width: 38.0,
+                                            height: 38.0,
+                                            corner_radius: Radius::CONTROL,
                                             background: ThemePalette::color(if call.active { p.accent_subtle } else { p.card_bg }),
                                             margin: (0.0, 0.0, 12.0, 0.0),
                                             Grid {
                                                 Border {
                                                     horizontal_alignment: HorizontalAlignment::Center,
                                                     vertical_alignment: VerticalAlignment::Center,
-                                                    { vector_icon(ICON_VOICE, 20.0, if call.active { p.online_green } else { p.text_secondary }) }
+                                                    { vector_icon(ICON_VOICE, 19.0, if call.active { p.online_green } else { p.text_secondary }) }
                                                 }
                                             }
                                         }
@@ -105,7 +105,7 @@ pub fn VoiceStagePanel(
                                                 text: call.title.clone(),
                                                 foreground: ThemePalette::color(p.text_primary),
                                                 font_weight: FontWeight::Bold,
-                                                font_size: 15.5,
+                                                font_size: 15.0,
                                                 text_wrapping: TextWrapping::Wrap,
                                             }
                                             TextBlock {
@@ -118,8 +118,8 @@ pub fn VoiceStagePanel(
                                         Border {
                                             Grid.column: 2,
                                             background: ThemePalette::color(if call.active { p.online_green } else { p.card_bg }),
-                                            corner_radius: 10.0,
-                                            padding: (8.0, 3.0),
+                                            corner_radius: Radius::MICRO,
+                                            padding: (7.0, 2.5),
                                             vertical_alignment: VerticalAlignment::Center,
                                             TextBlock {
                                                 text: if call.active { "ON AIR" } else { "IDLE" },
@@ -135,7 +135,7 @@ pub fn VoiceStagePanel(
                                         background: ThemePalette::color(p.surface_bg),
                                         border_brush: ThemePalette::color(p.divider),
                                         border_thickness: 1.0,
-                                        corner_radius: 12.0,
+                                        corner_radius: Radius::CONTROL,
                                         padding: (12.0, 10.0),
                                         { Element::Existing(meter.upcast()) }
                                     }
@@ -163,7 +163,7 @@ pub fn VoiceStagePanel(
                                             ThemePalette::color(p.border_subtle)
                                         },
                                         border_thickness: if part.is_speaking { 1.5 } else { 1.0 },
-                                        corner_radius: 14.0,
+                                        corner_radius: Radius::SURFACE,
                                         padding: (12.0, 10.0),
                                         Grid {
                                             column_definitions: [auto(), star(1.0), auto()],
@@ -207,8 +207,8 @@ pub fn VoiceStagePanel(
                                             Border {
                                                 Grid.column: 2,
                                                 background: ThemePalette::color(if part.is_speaking { p.accent_subtle } else { p.card_bg }),
-                                                corner_radius: 9.0,
-                                                padding: (8.0, 3.0),
+                                                corner_radius: Radius::MICRO,
+                                                padding: (7.0, 2.5),
                                                 vertical_alignment: VerticalAlignment::Center,
                                                 TextBlock {
                                                     text: if part.is_speaking {
@@ -286,7 +286,7 @@ pub fn VoiceStagePanel(
                         }
                         Button {
                             Grid.column: 3,
-                            class: if call.active { "fg-pill" } else { "fg-accent-pill" },
+                            class: if call.active { "fg-pill" } else { "fg-accent" },
                             min_height: 42.0,
                             margin: (2.0, 0.0, 0.0, 0.0),
                             horizontal_alignment: HorizontalAlignment::Stretch,
@@ -380,7 +380,7 @@ pub fn VoiceStagePanel(
                                         ThemePalette::color(p.border_subtle)
                                     },
                                     border_thickness: if part.is_speaking { 1.5 } else { 1.0 },
-                                    corner_radius: 16.0,
+                                    corner_radius: Radius::CONTROL,
                                     padding: (5.0, 3.0, 10.0, 3.0),
                                     StackPanel {
                                         orientation: Orientation::Horizontal,
@@ -447,7 +447,7 @@ pub fn VoiceStagePanel(
                             if call.screen_sharing { "Sharing" } else { "Share" }
                         }
                         Button {
-                            class: if call.active { "fg-pill" } else { "fg-accent-pill" },
+                            class: if call.active { "fg-pill" } else { "fg-accent" },
                             padding: (12.0, 5.0),
                             font_size: 11.5,
                             font_weight: FontWeight::SemiBold,

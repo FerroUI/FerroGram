@@ -66,7 +66,7 @@ impl VisualImpl for PdfPageCanvas {
         let height = page.height_pt * scale;
         let bounds = Rect::new(0.0, 0.0, width, height);
 
-        // Paper background + crisp subtle 1px border
+        // Crisp architectural paper sheet (zero rounded-vs-square corner bleed under full-bleed banners)
         let paper: Rc<dyn IBrush> = Rc::new(ImmutableSolidColorBrush::new(Color::from_rgb(
             255, 255, 255,
         )));
@@ -80,8 +80,8 @@ impl VisualImpl for PdfPageCanvas {
             Some(&paper),
             Some(&border_pen),
             bounds,
-            3.0,
-            3.0,
+            0.0,
+            0.0,
             &BoxShadows::default(),
         );
 

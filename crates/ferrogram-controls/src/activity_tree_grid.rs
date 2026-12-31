@@ -4,7 +4,7 @@
 
 use crate::icons::{vector_icon, ICON_TELEMETRY};
 use ferrogram_core::{ActivityEvent, ConnectionMode};
-use ferrogram_theme::{ThemePalette, ThemePreset};
+use ferrogram_theme::{Radius, ThemePalette, ThemePreset};
 use ferroui_base::collections::FerroList;
 use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
 use ferroui_base::media::FontWeight;
@@ -103,11 +103,11 @@ pub fn ActivityTelemetryGrid(
                     column_definitions: [auto(), star(1.0), auto()],
                     vertical_alignment: VerticalAlignment::Center,
 
-                    // Left: Layer pill
+                    // Left: Layer tag
                     Border {
                         Grid.column: 0,
                         background: ThemePalette::color(layer_color),
-                        corner_radius: 6.0,
+                        corner_radius: Radius::MICRO,
                         min_width: 64.0,
                         padding: (7.0, 2.5),
                         margin: (0.0, 0.0, 10.0, 0.0),
@@ -142,13 +142,13 @@ pub fn ActivityTelemetryGrid(
                         }
                     }
 
-                    // Right: Latency badge
+                    // Right: Latency tag
                     Border {
                         Grid.column: 2,
                         background: ThemePalette::color(p.card_bg),
                         border_brush: ThemePalette::color(p.divider),
                         border_thickness: 1.0,
-                        corner_radius: 8.0,
+                        corner_radius: Radius::MICRO,
                         padding: (7.0, 2.5),
                         margin: (8.0, 0.0, 2.0, 0.0),
                         vertical_alignment: VerticalAlignment::Center,
@@ -190,7 +190,7 @@ pub fn ActivityTelemetryGrid(
                     background: ThemePalette::color(p.surface_elevated),
                     border_brush: ThemePalette::color(p.border_subtle),
                     border_thickness: 1.0,
-                    corner_radius: 12.0,
+                    corner_radius: Radius::SURFACE,
                     padding: (12.0, 9.0),
                     Grid {
                         column_definitions: [auto(), star(1.0), auto()],
@@ -199,7 +199,7 @@ pub fn ActivityTelemetryGrid(
                             Grid.column: 0,
                             width: 32.0,
                             height: 32.0,
-                            corner_radius: 16.0,
+                            corner_radius: Radius::CONTROL,
                             background: ThemePalette::color(p.accent_subtle),
                             margin: (0.0, 0.0, 10.0, 0.0),
                             Grid {
@@ -241,7 +241,7 @@ pub fn ActivityTelemetryGrid(
                         Border {
                             Grid.column: 2,
                             background: ThemePalette::color(p.accent_subtle),
-                            corner_radius: 10.0,
+                            corner_radius: Radius::MICRO,
                             padding: (8.0, 3.0),
                             vertical_alignment: VerticalAlignment::Center,
                             TextBlock {
