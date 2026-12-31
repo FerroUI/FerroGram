@@ -301,6 +301,7 @@ pub fn CodeWorkbenchView(
     let word_wrap = use_signal(|| false);
     let font_size = use_signal(|| 13.5_f64);
     let sent_flash = use_signal(|| false);
+    let panel_width = use_signal(|| 0_i32);
 
     if last_doc.get() != doc_id {
         last_doc.set(doc_id.clone());
@@ -309,6 +310,7 @@ pub fn CodeWorkbenchView(
         sent_flash.set(false);
     }
 
+    let is_narrow = panel_width.get() > 0 && panel_width.get() < 560;
     let lang_now = active_lang.get();
     let code_snapshot = current_code.get();
     let line_count = code_snapshot.lines().count().max(1);
@@ -323,16 +325,22 @@ pub fn CodeWorkbenchView(
         Grid {
             row_definitions: [auto(), star(1.0), auto()],
             background: ThemePalette::color(p.code_bg),
+            on_size_changed: move |args| {
+                let w = args.new_size().width.floor() as i32;
+                if w > 120 && (panel_width.get() - w).abs() >= 4 {
+                    panel_width.set(w);
+                }
+            },
 
-            // ── FerroText WinUI 3 Toolbar (2-row responsive so controls never overlap) ───────
+            // ── FerroText Fluent 2 Responsive Toolbar ────────────────────────────────────────
             Border {
                 Grid.row: 0,
                 background: ThemePalette::color(p.header_bg),
-                border_brush: ThemePalette::color(p.border_subtle),
+                border_brush: ThemePalette::color(p.divider),
                 border_thickness: (0.0, 0.0, 0.0, 1.0),
-                padding: (10.0, 6.0),
+                padding: if is_narrow { (10.0, 7.0) } else { (12.0, 8.0) },
                 StackPanel {
-                    spacing: 5.0,
+                    spacing: 6.0,
                     Grid {
                         column_definitions: [star(1.0), auto()],
                         Border {
@@ -345,22 +353,20 @@ pub fn CodeWorkbenchView(
                                 vertical_alignment: VerticalAlignment::Center,
                                 Border {
                                     background: ThemePalette::color(p.accent_subtle),
-                                    border_brush: ThemePalette::color(p.accent),
-                                    border_thickness: 1.0,
-                                    corner_radius: 5.0,
-                                    padding: (5.0, 1.5),
+                                    corner_radius: 6.0,
+                                    padding: (6.0, 2.0),
                                     TextBlock {
-                                        text: "FERROTEXT",
+                                        text: "IDE",
                                         foreground: ThemePalette::color(p.accent_light),
                                         font_weight: FontWeight::Bold,
-                                        font_size: 9.5,
+                                        font_size: 10.0,
                                     }
                                 }
                                 TextBlock {
                                     text: filename.clone(),
                                     foreground: ThemePalette::color(p.text_primary),
                                     font_weight: FontWeight::SemiBold,
-                                    font_size: 12.5,
+                                    font_size: 13.0,
                                     vertical_alignment: VerticalAlignment::Center,
                                 }
                             }
@@ -369,10 +375,12 @@ pub fn CodeWorkbenchView(
                         if let Some(cb) = on_send_to_chat.clone() {
                             Button {
                                 Grid.column: 1,
-                                class: "fg-accent",
+                                class: "fg-accent-pill",
                                 margin: (8.0, 0.0, 0.0, 0.0),
-                                padding: (9.0, 3.5),
+                                min_height: 30.0,
+                                padding: (12.0, 4.0),
                                 font_size: 11.5,
+                                font_weight: FontWeight::SemiBold,
                                 on_click: {
                                     let fname = filename.clone();
                                     let lang = lang_now.clone();
@@ -381,64 +389,69 @@ pub fn CodeWorkbenchView(
                                         sent_flash.set(true);
                                     }
                                 },
-                                if sent_flash.get() { "✓ Sent" } else { "Send to Chat ↗" }
+                                if sent_flash.get() { "✓ Sent" } else { "Send to Chat" }
                             }
                         }
                     }
 
-                    // Row 2: Language switcher pills + editor view toggles
-                    Grid {
-                        column_definitions: [star(1.0), auto()],
-                        WrapPanel {
-                            Grid.column: 0,
-                            orientation: Orientation::Horizontal,
-                            vertical_alignment: VerticalAlignment::Center,
-                            for lang_pair in &FEATURED_LANGUAGES[..5] {
-                                Button {
-                                    key: lang_pair.0,
-                                    class: if lang_now == lang_pair.0 { "fg-pill-active" } else { "fg-ghost" },
-                                    padding: (6.0, 1.5),
-                                    margin: (0.0, 0.0, 3.0, 0.0),
-                                    font_size: 10.5,
-                                    on_click: move |_| active_lang.set(lang_pair.0.to_string()),
-                                    { lang_pair.1 }
-                                }
+                    // Row 2: Language pills + editor controls (cleanly wraps on 390px mobile!)
+                    WrapPanel {
+                        orientation: Orientation::Horizontal,
+                        vertical_alignment: VerticalAlignment::Center,
+                        for lang_pair in &FEATURED_LANGUAGES[..5] {
+                            Button {
+                                key: lang_pair.0,
+                                class: if lang_now == lang_pair.0 { "fg-pill-active" } else { "fg-ghost" },
+                                min_height: 28.0,
+                                padding: (8.0, 2.0),
+                                margin: (0.0, 0.0, 4.0, 3.0),
+                                font_size: 11.0,
+                                on_click: move |_| active_lang.set(lang_pair.0.to_string()),
+                                { lang_pair.1 }
                             }
                         }
-                        StackPanel {
-                            Grid.column: 1,
-                            orientation: Orientation::Horizontal,
-                            spacing: 3.0,
-                            margin: (6.0, 0.0, 0.0, 0.0),
+                        Border {
+                            width: 1.0,
+                            height: 16.0,
+                            background: ThemePalette::color(p.divider),
+                            margin: (4.0, 0.0, 8.0, 3.0),
                             vertical_alignment: VerticalAlignment::Center,
-                            Button {
-                                class: if show_lines.get() { "fg-pill-active" } else { "fg-ghost" },
-                                padding: (5.0, 1.5),
-                                font_size: 10.5,
-                                on_click: move |_| show_lines.update(|v| *v = !*v),
-                                "Lines"
-                            }
-                            Button {
-                                class: if word_wrap.get() { "fg-pill-active" } else { "fg-ghost" },
-                                padding: (5.0, 1.5),
-                                font_size: 10.5,
-                                on_click: move |_| word_wrap.update(|v| *v = !*v),
-                                "Wrap"
-                            }
-                            Button {
-                                class: "fg-ghost",
-                                padding: (4.0, 1.5),
-                                font_size: 10.5,
-                                on_click: move |_| font_size.update(|s| *s = (*s - 1.0).max(10.0)),
-                                "A−"
-                            }
-                            Button {
-                                class: "fg-ghost",
-                                padding: (4.0, 1.5),
-                                font_size: 10.5,
-                                on_click: move |_| font_size.update(|s| *s = (*s + 1.0).min(22.0)),
-                                "A+"
-                            }
+                        }
+                        Button {
+                            class: if show_lines.get() { "fg-pill-active" } else { "fg-pill" },
+                            min_height: 28.0,
+                            padding: (8.0, 2.0),
+                            margin: (0.0, 0.0, 4.0, 3.0),
+                            font_size: 11.0,
+                            on_click: move |_| show_lines.update(|v| *v = !*v),
+                            "Lines"
+                        }
+                        Button {
+                            class: if word_wrap.get() { "fg-pill-active" } else { "fg-pill" },
+                            min_height: 28.0,
+                            padding: (8.0, 2.0),
+                            margin: (0.0, 0.0, 4.0, 3.0),
+                            font_size: 11.0,
+                            on_click: move |_| word_wrap.update(|v| *v = !*v),
+                            "Wrap"
+                        }
+                        Button {
+                            class: "fg-ghost",
+                            min_height: 28.0,
+                            padding: (6.0, 2.0),
+                            margin: (0.0, 0.0, 2.0, 3.0),
+                            font_size: 11.0,
+                            on_click: move |_| font_size.update(|s| *s = (*s - 1.0).max(10.0)),
+                            "A−"
+                        }
+                        Button {
+                            class: "fg-ghost",
+                            min_height: 28.0,
+                            padding: (6.0, 2.0),
+                            margin: (0.0, 0.0, 0.0, 3.0),
+                            font_size: 11.0,
+                            on_click: move |_| font_size.update(|s| *s = (*s + 1.0).min(22.0)),
+                            "A+"
                         }
                     }
                 }
@@ -465,9 +478,9 @@ pub fn CodeWorkbenchView(
             Border {
                 Grid.row: 2,
                 background: ThemePalette::color(p.header_bg),
-                border_brush: ThemePalette::color(p.border_subtle),
+                border_brush: ThemePalette::color(p.divider),
                 border_thickness: (0.0, 1.0, 0.0, 0.0),
-                padding: (10.0, 4.0),
+                padding: (12.0, 5.0),
                 Grid {
                     column_definitions: [star(1.0), auto()],
                     Border {
@@ -483,7 +496,7 @@ pub fn CodeWorkbenchView(
                                 font_weight: FontWeight::SemiBold,
                             }
                             TextBlock {
-                                text: format!("{line_count}L · {char_count}C"),
+                                text: format!("{line_count} lines · {char_count} chars"),
                                 foreground: ThemePalette::color(p.text_secondary),
                                 font_size: 10.5,
                             }

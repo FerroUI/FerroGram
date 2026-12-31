@@ -1,11 +1,12 @@
-//! Reusable declarative Telegram-flavored Markdown viewer (`RichMarkdownView`) and live
-//! side-by-side **FerroText ↔ MarkdownTextBlock** studio (`MarkdownStudioView`).
+//! Reusable declarative Telegram-flavored Markdown viewer (`RichMarkdownView`) and responsive
+//! **FerroText ↔ MarkdownTextBlock** studio (`MarkdownStudioView`).
+//! Auto-selects full-width Reader mode on narrow mobile viewports (`< 680px`) and Split mode on wide Desktop.
 
 use ferrogram_code::{shared_textmate, FerroTextSurface, TextChangedCallback};
 use ferrogram_theme::{ThemePalette, ThemePreset};
+use ferroui_base::ferro_thread_local;
 use ferroui_base::layout::{Orientation, VerticalAlignment};
 use ferroui_base::media::{FontFamily, FontWeight};
-use ferroui_base::ferro_thread_local;
 use ferroui_controls::primitives::ScrollBarVisibility;
 use ferroui_controls_markdown::{
     MarkdownCodeHighlighter, MarkdownTextBlock, TextMateCodeHighlighter,
@@ -67,7 +68,6 @@ pub fn normalize_telegram_markdown(input: &str) -> String {
             out.push_str(line);
             continue;
         }
-        // Convert Telegram `||spoiler||` spans into subtle italicized inline code tokens
         let mut cursor = line;
         while let Some(start) = cursor.find("||") {
             out.push_str(&cursor[..start]);
@@ -132,8 +132,8 @@ pub fn RichMarkdownView(
     }
 }
 
-/// Side-by-side declarative **Markdown Studio** pairing **FerroText** (`ferrogram-code`)
-/// on the left with live **`MarkdownTextBlock`** rendering on the right!
+/// Responsive declarative **Markdown Studio** pairing **FerroText** (`ferrogram-code`)
+/// with live **`MarkdownTextBlock`** rendering!
 #[component(rerender)]
 pub fn MarkdownStudioView(
     doc_id: String,
@@ -145,7 +145,8 @@ pub fn MarkdownStudioView(
     let p = theme.palette();
     let last_doc = use_signal(|| doc_id.clone());
     let draft_md = use_signal(|| initial_markdown.clone());
-    let split_mode = use_signal(|| 0u8); // 0 = Split, 1 = Preview Only, 2 = Editor Only
+    let panel_width = use_signal(|| 0_i32);
+    let user_mode = use_signal(|| Option::<u8>::None); // None = auto (Reader on mobile, Split on wide)
     let published = use_signal(|| false);
 
     if last_doc.get() != doc_id {
@@ -159,7 +160,8 @@ pub fn MarkdownStudioView(
         published.set(false);
     }));
 
-    let mode = split_mode.get();
+    let is_narrow = panel_width.get() > 0 && panel_width.get() < 680;
+    let mode = user_mode.get().unwrap_or(if is_narrow { 1 } else { 0 });
     let col_defs = match mode {
         1 => [px(0.0), star(1.0)],
         2 => [star(1.0), px(0.0)],
@@ -170,16 +172,22 @@ pub fn MarkdownStudioView(
         Grid {
             row_definitions: [auto(), star(1.0)],
             background: ThemePalette::color(p.surface_bg),
+            on_size_changed: move |args| {
+                let w = args.new_size().width.floor() as i32;
+                if w > 120 && (panel_width.get() - w).abs() >= 4 {
+                    panel_width.set(w);
+                }
+            },
 
-            // ── Markdown Studio Toolbar (2-row responsive so controls never overlap) ───────
+            // ── Sleek Responsive Fluent 2 Markdown Studio Toolbar ───────────────────────────
             Border {
                 Grid.row: 0,
                 background: ThemePalette::color(p.header_bg),
-                border_brush: ThemePalette::color(p.border_subtle),
+                border_brush: ThemePalette::color(p.divider),
                 border_thickness: (0.0, 0.0, 0.0, 1.0),
-                padding: (10.0, 6.0),
+                padding: if is_narrow { (10.0, 7.0) } else { (12.0, 8.0) },
                 StackPanel {
-                    spacing: 5.0,
+                    spacing: 6.0,
                     Grid {
                         column_definitions: [star(1.0), auto()],
                         Border {
@@ -192,22 +200,20 @@ pub fn MarkdownStudioView(
                                 vertical_alignment: VerticalAlignment::Center,
                                 Border {
                                     background: ThemePalette::color(p.accent_subtle),
-                                    border_brush: ThemePalette::color(p.accent),
-                                    border_thickness: 1.0,
-                                    corner_radius: 5.0,
-                                    padding: (5.0, 1.5),
+                                    corner_radius: 6.0,
+                                    padding: (6.0, 2.0),
                                     TextBlock {
-                                        text: "MARKDOWN",
+                                        text: "MD",
                                         foreground: ThemePalette::color(p.accent_light),
                                         font_weight: FontWeight::Bold,
-                                        font_size: 9.5,
+                                        font_size: 10.0,
                                     }
                                 }
                                 TextBlock {
                                     text: title.clone(),
                                     foreground: ThemePalette::color(p.text_primary),
                                     font_weight: FontWeight::SemiBold,
-                                    font_size: 12.5,
+                                    font_size: 13.0,
                                     vertical_alignment: VerticalAlignment::Center,
                                 }
                             }
@@ -216,10 +222,12 @@ pub fn MarkdownStudioView(
                         if let Some(cb) = on_publish_to_chat.clone() {
                             Button {
                                 Grid.column: 1,
-                                class: "fg-accent",
+                                class: "fg-accent-pill",
                                 margin: (8.0, 0.0, 0.0, 0.0),
-                                padding: (9.0, 3.5),
+                                min_height: 30.0,
+                                padding: (12.0, 4.0),
                                 font_size: 11.5,
+                                font_weight: FontWeight::SemiBold,
                                 on_click: {
                                     let doc_title = title.clone();
                                     move |_| {
@@ -227,41 +235,53 @@ pub fn MarkdownStudioView(
                                         published.set(true);
                                     }
                                 },
-                                if published.get() { "✓ Posted" } else { "Post to Chat ↗" }
+                                if published.get() { "✓ Posted" } else { "Post to Chat" }
                             }
                         }
                     }
 
-                    StackPanel {
-                        orientation: Orientation::Horizontal,
-                        spacing: 4.0,
-                        vertical_alignment: VerticalAlignment::Center,
-                        Button {
-                            class: if mode == 0 { "fg-pill-active" } else { "fg-ghost" },
-                            padding: (8.0, 2.0),
-                            font_size: 11.0,
-                            on_click: move |_| split_mode.set(0),
-                            "Split"
-                        }
-                        Button {
-                            class: if mode == 1 { "fg-pill-active" } else { "fg-ghost" },
-                            padding: (8.0, 2.0),
-                            font_size: 11.0,
-                            on_click: move |_| split_mode.set(1),
-                            "Reader"
-                        }
-                        Button {
-                            class: if mode == 2 { "fg-pill-active" } else { "fg-ghost" },
-                            padding: (8.0, 2.0),
-                            font_size: 11.0,
-                            on_click: move |_| split_mode.set(2),
-                            "Source"
+                    // Segmented View Switcher Pill Strip
+                    Border {
+                        background: ThemePalette::color(p.surface_bg),
+                        border_brush: ThemePalette::color(p.divider),
+                        border_thickness: 1.0,
+                        corner_radius: 14.0,
+                        padding: (3.0, 2.0),
+                        horizontal_alignment: ferroui_base::layout::HorizontalAlignment::Left,
+                        StackPanel {
+                            orientation: Orientation::Horizontal,
+                            spacing: 2.0,
+                            vertical_alignment: VerticalAlignment::Center,
+                            Button {
+                                class: if mode == 1 { "fg-pill-active" } else { "fg-ghost" },
+                                corner_radius: 11.0,
+                                padding: (10.0, 3.0),
+                                font_size: 11.5,
+                                on_click: move |_| user_mode.set(Some(1)),
+                                "Reader"
+                            }
+                            Button {
+                                class: if mode == 2 { "fg-pill-active" } else { "fg-ghost" },
+                                corner_radius: 11.0,
+                                padding: (10.0, 3.0),
+                                font_size: 11.5,
+                                on_click: move |_| user_mode.set(Some(2)),
+                                "Source"
+                            }
+                            Button {
+                                class: if mode == 0 { "fg-pill-active" } else { "fg-ghost" },
+                                corner_radius: 11.0,
+                                padding: (10.0, 3.0),
+                                font_size: 11.5,
+                                on_click: move |_| user_mode.set(Some(0)),
+                                "Split"
+                            }
                         }
                     }
                 }
             }
 
-            // ── Split FerroText Source ↔ Live MarkdownTextBlock Preview ──────────────────────
+            // ── FerroText Source ↔ Live MarkdownTextBlock Preview ────────────────────────────
             Grid {
                 Grid.row: 1,
                 column_definitions: col_defs,
@@ -269,8 +289,8 @@ pub fn MarkdownStudioView(
                 if mode != 1 {
                     Border {
                         Grid.column: 0,
-                        border_brush: ThemePalette::color(p.border_subtle),
-                        border_thickness: (0.0, 0.0, 1.0, 0.0),
+                        border_brush: ThemePalette::color(p.divider),
+                        border_thickness: if mode == 0 { (0.0, 0.0, 1.0, 0.0) } else { (0.0, 0.0, 0.0, 0.0) },
                         FerroTextSurface {
                             doc_key: doc_id,
                             initial_code: initial_markdown,
@@ -290,12 +310,12 @@ pub fn MarkdownStudioView(
                         Grid.column: 1,
                         vertical_scroll_bar_visibility: ScrollBarVisibility::Auto,
                         Border {
-                            padding: (24.0, 20.0),
+                            padding: if is_narrow { (16.0, 16.0) } else { (28.0, 22.0) },
                             background: ThemePalette::color(p.surface_bg),
                             RichMarkdownView {
                                 markdown: draft_md.get(),
                                 theme: theme,
-                                font_size: 14.0,
+                                font_size: if is_narrow { 14.0 } else { 14.5 },
                             }
                         }
                     }

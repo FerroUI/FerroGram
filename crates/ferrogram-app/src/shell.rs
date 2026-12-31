@@ -394,7 +394,7 @@ fn MobileDetailHeader(state: Rc<AppState>, title: String) -> Element {
     rsx! {
         Border {
             background: ThemePalette::color(p.header_bg),
-            border_brush: ThemePalette::color(p.border_subtle),
+            border_brush: ThemePalette::color(p.divider),
             border_thickness: (0.0, 0.0, 0.0, 1.0),
             padding: (8.0, 6.0),
             StackPanel {
@@ -437,7 +437,6 @@ fn MobileBottomTabBar(state: Rc<AppState>, unread_total: u32) -> Element {
             | NavDestination::PdfViewer
             | NavDestination::MarkdownStudio
             | NavDestination::VoiceStage
-            | NavDestination::Search
             | NavDestination::Telemetry
     );
 
@@ -602,7 +601,6 @@ fn NavigationContentHost(
                     | NavDestination::PdfViewer
                     | NavDestination::MarkdownStudio
                     | NavDestination::VoiceStage
-                    | NavDestination::Search
                     | NavDestination::Telemetry
             );
 
@@ -615,7 +613,7 @@ fn NavigationContentHost(
                 NavDestination::MarkdownStudio => render_markdown_studio(&state, None),
                 NavDestination::VoiceStage => render_voice_stage(&state),
                 NavDestination::Telemetry => render_telemetry_grid(&state),
-                NavDestination::Settings => rsx! { SettingsView { state: state.clone(), show_back_to_login: false } },
+                NavDestination::Settings => rsx! { SettingsView { state: state.clone(), show_back_to_login: false, show_header: false } },
             };
 
             rsx! {
@@ -627,7 +625,7 @@ fn NavigationContentHost(
                     Border {
                         Grid.row: 0,
                         background: ThemePalette::color(p.header_bg),
-                        border_brush: ThemePalette::color(p.border_subtle),
+                        border_brush: ThemePalette::color(p.divider),
                         border_thickness: (0.0, 0.0, 0.0, 1.0),
                         padding: (50.0, 7.0, 10.0, 7.0),
                         min_height: 46.0,
@@ -641,16 +639,14 @@ fn NavigationContentHost(
                                 TextBlock {
                                     text: if nav == NavDestination::Chats { "FerroGram" } else { nav.title() },
                                     foreground: ThemePalette::color(p.text_primary),
-                                    font_size: 16.0,
+                                    font_size: 16.5,
                                     font_weight: FontWeight::Bold,
                                 }
                                 if demo_on {
                                     Border {
                                         background: ThemePalette::color(p.accent_subtle),
-                                        border_brush: ThemePalette::color(p.accent),
-                                        border_thickness: 1.0,
-                                        corner_radius: 5.0,
-                                        padding: (5.0, 1.0),
+                                        corner_radius: 6.0,
+                                        padding: (6.0, 1.5),
                                         vertical_alignment: VerticalAlignment::Center,
                                         TextBlock {
                                             text: "DEMO",
@@ -711,9 +707,9 @@ fn NavigationContentHost(
                         Border {
                             Grid.row: 1,
                             background: ThemePalette::color(p.sidebar_bg),
-                            border_brush: ThemePalette::color(p.border_subtle),
+                            border_brush: ThemePalette::color(p.divider),
                             border_thickness: (0.0, 0.0, 0.0, 1.0),
-                            padding: (8.0, 5.0),
+                            padding: (10.0, 6.0),
                             WrapPanel {
                                 orientation: Orientation::Horizontal,
                                 for entry in [
@@ -726,8 +722,8 @@ fn NavigationContentHost(
                                     Button {
                                         key: entry.0,
                                         class: if nav == entry.1 { "fg-pill-active" } else { "fg-pill" },
-                                        min_height: 32.0,
-                                        padding: (10.0, 4.0),
+                                        min_height: 30.0,
+                                        padding: (10.0, 3.5),
                                         margin: (0.0, 0.0, 5.0, 3.0),
                                         font_size: 11.5,
                                         on_click: {
@@ -771,7 +767,7 @@ fn NavigationContentHost(
                                 column_definitions: [px(250.0), star(1.0), px(230.0)],
                                 Border {
                                     Grid.column: 0,
-                                    border_brush: ThemePalette::color(p.border_subtle),
+                                    border_brush: ThemePalette::color(p.divider),
                                     border_thickness: (0.0, 0.0, 1.0, 0.0),
                                     { render_chats_grid(&state, false) }
                                 }
@@ -781,7 +777,7 @@ fn NavigationContentHost(
                                 }
                                 Border {
                                     Grid.column: 2,
-                                    border_brush: ThemePalette::color(p.border_subtle),
+                                    border_brush: ThemePalette::color(p.divider),
                                     border_thickness: (1.0, 0.0, 0.0, 0.0),
                                     { render_shared_files(&state, None) }
                                 }
@@ -793,7 +789,7 @@ fn NavigationContentHost(
                                 column_definitions: [px(305.0), star(1.0)],
                                 Border {
                                     Grid.column: 0,
-                                    border_brush: ThemePalette::color(p.border_subtle),
+                                    border_brush: ThemePalette::color(p.divider),
                                     border_thickness: (0.0, 0.0, 1.0, 0.0),
                                     { render_chats_grid(&state, false) }
                                 }
@@ -812,7 +808,7 @@ fn NavigationContentHost(
                 NavDestination::MarkdownStudio => render_markdown_studio(&state, None),
                 NavDestination::VoiceStage => render_voice_stage(&state),
                 NavDestination::Telemetry => render_telemetry_grid(&state),
-                NavDestination::Settings => rsx! { SettingsView { state: state.clone(), show_back_to_login: false } },
+                NavDestination::Settings => rsx! { SettingsView { state: state.clone(), show_back_to_login: false, show_header: false } },
             };
 
             rsx! {
@@ -824,9 +820,9 @@ fn NavigationContentHost(
                     Border {
                         Grid.row: 0,
                         background: ThemePalette::color(p.header_bg),
-                        border_brush: ThemePalette::color(p.border_subtle),
+                        border_brush: ThemePalette::color(p.divider),
                         border_thickness: (0.0, 0.0, 0.0, 1.0),
-                        padding: (12.0, 5.0),
+                        padding: (12.0, 6.0),
                         Grid {
                             column_definitions: [star(1.0), auto()],
                             StackPanel {
@@ -837,13 +833,13 @@ fn NavigationContentHost(
                                 Border {
                                     width: 24.0,
                                     height: 24.0,
-                                    corner_radius: 7.0,
+                                    corner_radius: 12.0,
                                     background: ThemePalette::color(p.accent),
                                     Grid {
                                         Border {
                                             horizontal_alignment: HorizontalAlignment::Center,
                                             vertical_alignment: VerticalAlignment::Center,
-                                            { vector_icon(ICON_TELEGRAM, 14.0, p.text_on_accent) }
+                                            { vector_icon(ICON_TELEGRAM, 13.5, p.text_on_accent) }
                                         }
                                     }
                                 }
@@ -856,11 +852,11 @@ fn NavigationContentHost(
                                 }
                                 Border {
                                     background: ThemePalette::color(p.accent_subtle),
-                                    corner_radius: 5.0,
-                                    padding: (6.0, 1.5),
+                                    corner_radius: 8.0,
+                                    padding: (7.0, 2.0),
                                     vertical_alignment: VerticalAlignment::Center,
                                     TextBlock {
-                                        text: if demo_on { "Demo Mode".to_string() } else { conn_label },
+                                        text: if demo_on { "Demo".to_string() } else { conn_label },
                                         foreground: ThemePalette::color(p.accent_light),
                                         font_size: 10.5,
                                         font_weight: FontWeight::SemiBold,
@@ -874,7 +870,7 @@ fn NavigationContentHost(
                                 vertical_alignment: VerticalAlignment::Center,
                                 Button {
                                     class: "fg-pill",
-                                    padding: (9.0, 4.0),
+                                    padding: (10.0, 4.0),
                                     font_size: 11.5,
                                     on_click: {
                                         let st = state.clone();
@@ -883,8 +879,8 @@ fn NavigationContentHost(
                                     { theme.short_name() }
                                 }
                                 Button {
-                                    class: "fg-accent",
-                                    padding: (10.0, 4.0),
+                                    class: "fg-accent-pill",
+                                    padding: (11.0, 4.0),
                                     font_size: 11.5,
                                     font_weight: FontWeight::SemiBold,
                                     on_click: {

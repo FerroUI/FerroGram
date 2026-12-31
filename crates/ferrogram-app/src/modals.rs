@@ -1,5 +1,6 @@
 //! Declarative WinUI 3 modal overlays (mobile & desktop responsive `NewChatDialog`).
 
+use crate::icons::{vector_icon, ICON_CLOSE};
 use crate::state::{AppState, ModalKind, ViewportMode};
 use ferrogram_core::ChatKind;
 use ferrogram_theme::{ThemePalette, ThemePreset};
@@ -27,8 +28,8 @@ pub fn ModalLayer(state: Rc<AppState>) -> Element {
 
     rsx! {
         Border {
-            background: ThemePalette::color(0x88000000),
-            padding: if is_mobile { (12.0, 16.0) } else { (24.0, 24.0) },
+            background: ThemePalette::color(0x90000000),
+            padding: if is_mobile { (14.0, 16.0) } else { (24.0, 24.0) },
             Grid {
                 Border {
                     horizontal_alignment: if is_mobile { HorizontalAlignment::Stretch } else { HorizontalAlignment::Center },
@@ -36,10 +37,10 @@ pub fn ModalLayer(state: Rc<AppState>) -> Element {
                     max_width: 460.0,
                     min_width: if is_mobile { 280.0 } else { 420.0 },
                     background: ThemePalette::color(p.surface_elevated),
-                    border_brush: ThemePalette::color(p.border_strong),
+                    border_brush: ThemePalette::color(p.border_subtle),
                     border_thickness: 1.0,
-                    corner_radius: 14.0,
-                    padding: if is_mobile { (16.0, 16.0) } else { (20.0, 18.0) },
+                    corner_radius: 20.0,
+                    padding: if is_mobile { (18.0, 18.0) } else { (24.0, 22.0) },
                     { content }
                 }
             }
@@ -58,24 +59,26 @@ fn NewChatDialog(state: Rc<AppState>, theme: ThemePreset) -> Element {
 
     rsx! {
         StackPanel {
-            spacing: 12.0,
+            spacing: 14.0,
             DockPanel {
                 Button {
                     DockPanel.dock: Dock::Right,
                     class: "fg-ghost",
-                    min_height: 36.0,
-                    padding: (10.0, 4.0),
+                    min_width: 34.0,
+                    min_height: 34.0,
+                    corner_radius: 17.0,
+                    padding: (8.0, 6.0),
                     on_click: {
                         let st = state.clone();
                         move |_| st.active_modal.set(ModalKind::None)
                     },
-                    "Close"
+                    { vector_icon(ICON_CLOSE, 16.0, p.text_secondary) }
                 }
                 TextBlock {
-                    text: "Create New Conversation",
+                    text: "New Conversation",
                     foreground: ThemePalette::color(p.text_primary),
-                    font_weight: FontWeight::SemiBold,
-                    font_size: 16.0,
+                    font_weight: FontWeight::Bold,
+                    font_size: 17.0,
                     vertical_alignment: VerticalAlignment::Center,
                 }
             }
@@ -86,8 +89,9 @@ fn NewChatDialog(state: Rc<AppState>, theme: ThemePreset) -> Element {
                         key: entry.0.to_string(),
                         class: if kind_idx.get() as usize == entry.0 { "fg-pill-active" } else { "fg-pill" },
                         min_height: 36.0,
-                        padding: (10.0, 5.0),
+                        padding: (12.0, 5.0),
                         margin: (0.0, 0.0, 6.0, 6.0),
+                        font_size: 12.0,
                         on_click: move |_| kind_idx.set(entry.0 as u8),
                         { *entry.1 }
                     }
@@ -96,17 +100,17 @@ fn NewChatDialog(state: Rc<AppState>, theme: ThemePreset) -> Element {
 
             TextBox {
                 class: "fg-input",
-                placeholder_text: "Chat / Group / Channel name",
+                placeholder_text: "Chat, group, or channel name",
                 text: title.two_way(),
                 min_height: 44.0,
-                padding: (12.0, 10.0),
+                padding: (14.0, 10.0),
             }
             TextBox {
                 class: "fg-input",
                 placeholder_text: "Description (optional)",
                 text: desc.two_way(),
                 min_height: 44.0,
-                padding: (12.0, 10.0),
+                padding: (14.0, 10.0),
             }
 
             StackPanel {
@@ -116,7 +120,7 @@ fn NewChatDialog(state: Rc<AppState>, theme: ThemePreset) -> Element {
                 Button {
                     class: "fg-pill",
                     min_height: 42.0,
-                    padding: (14.0, 8.0),
+                    padding: (16.0, 8.0),
                     on_click: {
                         let st = state.clone();
                         move |_| st.active_modal.set(ModalKind::None)
@@ -124,9 +128,10 @@ fn NewChatDialog(state: Rc<AppState>, theme: ThemePreset) -> Element {
                     "Cancel"
                 }
                 Button {
-                    class: "fg-accent",
+                    class: "fg-accent-pill",
                     min_height: 42.0,
-                    padding: (18.0, 8.0),
+                    padding: (20.0, 8.0),
+                    font_weight: FontWeight::SemiBold,
                     on_click: {
                         let st = state.clone();
                         move |_| {

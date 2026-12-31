@@ -261,8 +261,8 @@ impl FactoryImpl for FerroGramDockFactory {
                 // Spacious, unmistakable Telegram Desktop 2-pane workspace:
                 // Left Chats/Contacts (24%) + Full-Width Active Chat (76%) with FerroText / PDF / Markdown tabs,
                 // while Shared Files, Global Search, Telemetry, and Voice Stage stay cleanly edge-pinned on demand!
-                left_dock.set_proportion(0.24);
-                primary_docs.set_proportion(0.76);
+                left_dock.set_proportion(0.25);
+                primary_docs.set_proportion(0.75);
                 primary_docs.set_active_dockable(Some(chat_doc.clone()));
                 primary_docs.set_visible_dockables(Some(this.create_list(vec![
                     Some(chat_doc),
