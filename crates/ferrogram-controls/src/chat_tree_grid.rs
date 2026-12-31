@@ -1,15 +1,16 @@
-//! Extensive `TreeDataGrid` #1: Hierarchical Telegram **Chats & Supergroup Forum Topics**
-//! with Folder tabs, live filter search, expandable forum topic rows, rich custom WinUI 3
-//! avatar/badge templates, and instant chat/topic switching.
+//! Extensive `TreeDataGrid` #1: Modern borderless hierarchical Telegram **Chats & Forum Topics**
+//! with sleek pill search, single-row folder tabs, collapsed-by-default expandable forum groups,
+//! lush gradient avatars, and instant chat/topic switching.
 
 use crate::avatar::AvatarBadge;
 use crate::callbacks::{ChatSelectCallback, FolderSelectCallback};
+use crate::icons::{vector_icon, ICON_BELL_OFF, ICON_PIN, ICON_SEARCH};
 use ferrogram_core::{Chat, ChatFolder, ChatId, FolderId, TopicId};
 use ferrogram_theme::{ThemePalette, ThemePreset};
 use ferroui_base::collections::FerroList;
 use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
 use ferroui_base::media::FontWeight;
-use ferroui_controls::{Dock, GridLength, GridUnitType};
+use ferroui_controls::{GridLength, GridUnitType};
 use ferroui_controls_treedatagrid::{
     HierarchicalTreeDataGridSourceExtensions, TreeDataGridSourceRef, TreeDataGridTemplateColumn,
 };
@@ -27,7 +28,7 @@ pub struct ChatTreeRow {
     pub timestamp: String,
     pub initials: String,
     pub avatar_color: u32,
-    pub kind_badge: String,
+    pub topic_count: usize,
     pub unread_count: u32,
     pub is_pinned: bool,
     pub is_muted: bool,
@@ -53,8 +54,8 @@ impl ChatTreeRow {
                 clean
             }
         };
-        let title_limit = if touch_friendly { 28 } else { 19 };
-        let preview_limit = if touch_friendly { 42 } else { 23 };
+        let title_limit = if touch_friendly { 21 } else { 17 };
+        let preview_limit = if touch_friendly { 29 } else { 22 };
 
         let children: Vec<Rc<ChatTreeRow>> = chat
             .topics
@@ -68,7 +69,7 @@ impl ChatTreeRow {
                     timestamp: t.last_timestamp.clone(),
                     initials: t.icon_badge.clone(),
                     avatar_color: t.icon_color,
-                    kind_badge: "TOPIC".to_string(),
+                    topic_count: 0,
                     unread_count: t.unread_count,
                     is_pinned: t.is_pinned,
                     is_muted: false,
@@ -88,7 +89,7 @@ impl ChatTreeRow {
             timestamp: chat.last_timestamp(),
             initials: chat.initials.clone(),
             avatar_color: chat.avatar_color,
-            kind_badge: chat.kind.label().to_string(),
+            topic_count: chat.topics.len(),
             unread_count: chat.unread_count,
             is_pinned: chat.is_pinned,
             is_muted: chat.is_muted,
@@ -105,6 +106,15 @@ impl ChatTreeRow {
         } else {
             Some(Rc::new(FerroList::from_items(self.children.clone())) as Models<ChatTreeRow>)
         }
+    }
+}
+
+fn short_folder_label(name: &str) -> &str {
+    match name {
+        "All Chats" => "All",
+        "Engineering" => "Dev",
+        "Bots & Cloud" => "Bots",
+        other => other,
     }
 }
 
@@ -138,128 +148,173 @@ pub fn ChatTreeGrid(
         .map(|c| ChatTreeRow::from_chat(c, active_chat_id, touch_friendly))
         .collect();
 
-    let count_label = format!("{} chats", rows.len());
     let is_empty = rows.is_empty();
 
-    // Build hierarchical TreeDataGrid source with custom declarative templates
+    // Build sleek borderless hierarchical TreeDataGrid source (forum topics collapsed by default!)
     let models = Rc::new(FerroList::from_items(rows)) as Models<ChatTreeRow>;
     let main_col = TreeDataGridTemplateColumn::new();
     main_col.set_cell_template(Some(template(move |row: ChatTreeRow| {
         let is_topic = row.topic_id.is_some();
         let avatar_size = if is_topic {
-            if touch_friendly { 28.0 } else { 22.0 }
+            if touch_friendly { 30.0 } else { 26.0 }
         } else if touch_friendly {
-            40.0
+            44.0
         } else {
-            32.0
+            40.0
         };
         let title_size = if is_topic {
-            if touch_friendly { 13.0 } else { 11.5 }
+            if touch_friendly { 13.0 } else { 12.0 }
         } else if touch_friendly {
             14.5
         } else {
-            12.5
+            13.0
         };
-        let preview_size = if touch_friendly { 12.0 } else { 10.5 };
+        let preview_size = if touch_friendly { 12.0 } else { 11.5 };
+
         rsx! {
-            Grid {
-                column_definitions: [auto(), star(1.0), auto()],
-                margin: if touch_friendly { (4.0, 8.0, 8.0, 8.0) } else { (2.0, 4.0, 6.0, 4.0) },
-                vertical_alignment: VerticalAlignment::Center,
-                Border {
-                    Grid.column: 0,
-                    margin: (0.0, 0.0, 10.0, 0.0),
+            Border {
+                background: if row.is_active {
+                    ThemePalette::color(p.selection_bg)
+                } else {
+                    ThemePalette::color(0x00000000)
+                },
+                corner_radius: 12.0,
+                // Right margin clears TreeDataGridExpanderCell's 20px left chevron + scrollbar so
+                // timestamps & unread badges are NEVER clipped on desktop, tablet, or mobile!
+                margin: if touch_friendly { (0.0, 2.0, 28.0, 2.0) } else { (0.0, 2.0, 26.0, 2.0) },
+                padding: if touch_friendly { (8.0, 8.0) } else { (7.0, 7.0) },
+
+                Grid {
+                    column_definitions: [auto(), star(1.0), auto()],
                     vertical_alignment: VerticalAlignment::Center,
-                    AvatarBadge {
-                        initials: row.initials.clone(),
-                        color_hex: row.avatar_color,
-                        size: avatar_size,
-                        is_online: row.is_online && !is_topic,
-                        has_story: row.is_verified && !is_topic,
-                        theme: theme,
+
+                    // Left: Tactile gradient Telegram avatar
+                    Border {
+                        Grid.column: 0,
+                        margin: (0.0, 0.0, 10.0, 0.0),
+                        vertical_alignment: VerticalAlignment::Center,
+                        AvatarBadge {
+                            initials: row.initials.clone(),
+                            color_hex: row.avatar_color,
+                            size: avatar_size,
+                            is_online: row.is_online && !is_topic,
+                            has_story: row.is_verified && !is_topic,
+                            theme: theme,
+                        }
                     }
-                }
-                Border {
-                    Grid.column: 1,
-                    clip_to_bounds: true,
-                    vertical_alignment: VerticalAlignment::Center,
-                    StackPanel {
-                        spacing: if touch_friendly { 3.0 } else { 1.5 },
+
+                    // Center: Title + subtle badges on row 1, clean preview on row 2
+                    Border {
+                        Grid.column: 1,
+                        clip_to_bounds: true,
                         vertical_alignment: VerticalAlignment::Center,
                         StackPanel {
-                            orientation: Orientation::Horizontal,
-                            spacing: 4.0,
+                            spacing: 3.0,
+                            vertical_alignment: VerticalAlignment::Center,
+                            StackPanel {
+                                orientation: Orientation::Horizontal,
+                                spacing: 5.0,
+                                vertical_alignment: VerticalAlignment::Center,
+                                TextBlock {
+                                    text: row.title.clone(),
+                                    foreground: ThemePalette::color(p.text_primary),
+                                    font_weight: if row.is_active || row.unread_count > 0 {
+                                        FontWeight::SemiBold
+                                    } else {
+                                        FontWeight::Medium
+                                    },
+                                    font_size: title_size,
+                                }
+                                if row.is_verified {
+                                    Border {
+                                        width: 14.0,
+                                        height: 14.0,
+                                        corner_radius: 7.0,
+                                        background: ThemePalette::color(p.accent),
+                                        vertical_alignment: VerticalAlignment::Center,
+                                        TextBlock {
+                                            text: "✓",
+                                            foreground: ThemePalette::color(p.text_on_accent),
+                                            font_weight: FontWeight::Bold,
+                                            font_size: 8.5,
+                                            horizontal_alignment: HorizontalAlignment::Center,
+                                            vertical_alignment: VerticalAlignment::Center,
+                                        }
+                                    }
+                                }
+                                if row.topic_count > 0 && !is_topic {
+                                    Border {
+                                        background: ThemePalette::color(p.accent_subtle),
+                                        corner_radius: 6.0,
+                                        padding: (5.0, 1.0),
+                                        vertical_alignment: VerticalAlignment::Center,
+                                        TextBlock {
+                                            text: format!("{} topics", row.topic_count),
+                                            foreground: ThemePalette::color(p.accent_light),
+                                            font_size: 9.5,
+                                            font_weight: FontWeight::SemiBold,
+                                        }
+                                    }
+                                }
+                                if row.is_muted {
+                                    Border {
+                                        vertical_alignment: VerticalAlignment::Center,
+                                        { vector_icon(ICON_BELL_OFF, 11.0, p.text_tertiary) }
+                                    }
+                                }
+                            }
                             TextBlock {
-                                text: row.title.clone(),
+                                text: row.preview.clone(),
                                 foreground: if row.is_active {
-                                    ThemePalette::color(p.accent_light)
-                                } else {
                                     ThemePalette::color(p.text_primary)
-                                },
-                                font_weight: if row.is_active || row.unread_count > 0 {
-                                    FontWeight::SemiBold
                                 } else {
-                                    FontWeight::Medium
+                                    ThemePalette::color(p.text_secondary)
                                 },
-                                font_size: title_size,
+                                font_size: preview_size,
                             }
-                            if row.is_verified {
-                                TextBlock {
-                                    text: "✓",
-                                    foreground: ThemePalette::color(p.accent_light),
-                                    font_weight: FontWeight::Bold,
-                                    font_size: 11.0,
-                                }
-                            }
-                            if row.is_pinned {
-                                TextBlock {
-                                    text: "★",
-                                    foreground: ThemePalette::color(p.accent_light),
-                                    font_size: 10.0,
-                                }
-                            }
-                            if row.is_muted {
-                                TextBlock {
-                                    text: "∅",
-                                    foreground: ThemePalette::color(p.text_tertiary),
-                                    font_size: 10.0,
-                                }
-                            }
-                        }
-                        TextBlock {
-                            text: row.preview.clone(),
-                            foreground: ThemePalette::color(p.text_secondary),
-                            font_size: preview_size,
                         }
                     }
-                }
-                StackPanel {
-                    Grid.column: 2,
-                    spacing: 3.0,
-                    margin: (8.0, 0.0, 2.0, 0.0),
-                    horizontal_alignment: HorizontalAlignment::Right,
-                    vertical_alignment: VerticalAlignment::Center,
-                    TextBlock {
-                        text: row.timestamp.clone(),
-                        foreground: ThemePalette::color(p.text_tertiary),
-                        font_size: if touch_friendly { 11.0 } else { 10.0 },
+
+                    // Right: Crisp timestamp + Telegram unread pill or subtle pin vector icon
+                    StackPanel {
+                        Grid.column: 2,
+                        spacing: 5.0,
+                        margin: (8.0, 0.0, 2.0, 0.0),
                         horizontal_alignment: HorizontalAlignment::Right,
-                    }
-                    if row.unread_count > 0 {
-                        Border {
-                            background: if row.is_muted {
-                                ThemePalette::color(p.badge_muted_bg)
+                        vertical_alignment: VerticalAlignment::Center,
+                        TextBlock {
+                            text: row.timestamp.clone(),
+                            foreground: if row.unread_count > 0 && !row.is_muted {
+                                ThemePalette::color(p.accent_light)
                             } else {
-                                ThemePalette::color(p.badge_unread_bg)
+                                ThemePalette::color(p.text_tertiary)
                             },
-                            corner_radius: 10.0,
-                            padding: if touch_friendly { (7.0, 2.0) } else { (5.5, 1.0) },
+                            font_size: if touch_friendly { 11.0 } else { 10.5 },
                             horizontal_alignment: HorizontalAlignment::Right,
-                            TextBlock {
-                                text: row.unread_count.to_string(),
-                                foreground: ThemePalette::color(p.text_on_accent),
-                                font_weight: FontWeight::Bold,
-                                font_size: if touch_friendly { 10.5 } else { 9.5 },
+                        }
+                        if row.unread_count > 0 {
+                            Border {
+                                background: if row.is_muted {
+                                    ThemePalette::color(p.badge_muted_bg)
+                                } else {
+                                    ThemePalette::color(p.badge_unread_bg)
+                                },
+                                corner_radius: 10.0,
+                                min_width: 20.0,
+                                padding: (6.0, 1.5),
+                                horizontal_alignment: HorizontalAlignment::Right,
+                                TextBlock {
+                                    text: row.unread_count.to_string(),
+                                    foreground: ThemePalette::color(p.text_on_accent),
+                                    font_weight: FontWeight::Bold,
+                                    font_size: 10.0,
+                                    horizontal_alignment: HorizontalAlignment::Center,
+                                }
+                            }
+                        } else if row.is_pinned {
+                            Border {
+                                horizontal_alignment: HorizontalAlignment::Right,
+                                { vector_icon(ICON_PIN, 12.0, p.text_tertiary) }
                             }
                         }
                     }
@@ -268,20 +323,15 @@ pub fn ChatTreeGrid(
         }
     })));
 
-    let source = HierarchicalTreeDataGridSource::new(models)
-        .with_hierarchical_expander_column(
-            Some(Rc::new(if touch_friendly {
-                "Chats".to_string()
-            } else {
-                "Chats & Forum Topics".to_string()
-            })),
-            &main_col,
-            |row: &Rc<ChatTreeRow>| row.child_models(),
-            |o| {
-                o.width = GridLength::new(1.0, GridUnitType::Star);
-            },
-        );
-    source.expand_all();
+    let source = HierarchicalTreeDataGridSource::new(models).with_hierarchical_expander_column(
+        Some(Rc::new("Chats".to_string())),
+        &main_col,
+        |row: &Rc<ChatTreeRow>| row.child_models(),
+        |o| {
+            o.width = GridLength::new(1.0, GridUnitType::Star);
+        },
+    );
+    // Keep forum topics neatly collapsed by default (expandable with 1 click on the chevron!)
 
     if let Some(sel) = source.row_selection() {
         let sel_ref = sel.clone();
@@ -295,95 +345,119 @@ pub fn ChatTreeGrid(
 
     let source_ref = TreeDataGridSourceRef::of::<ChatTreeRow, _>(source);
 
+    // Keep folder strip cleanly single-row (up to 5 primary folders)
+    let visible_folders: Vec<&ChatFolder> = folders.iter().take(5).collect();
+
     rsx! {
         Grid {
             row_definitions: [auto(), auto(), star(1.0)],
             background: ThemePalette::color(p.sidebar_bg),
 
-            // Search & Filter Header
+            // 1. Sleek Telegram Pill Search Input (no clunky spreadsheet label!)
             Border {
                 Grid.row: 0,
-                padding: if touch_friendly { (12.0, 10.0) } else { (10.0, 8.0) },
-                border_brush: ThemePalette::color(p.border_subtle),
-                border_thickness: (0.0, 0.0, 0.0, 1.0),
-                StackPanel {
-                    spacing: 6.0,
-                    if !touch_friendly {
-                        DockPanel {
-                            TextBlock {
-                                DockPanel.dock: Dock::Right,
-                                text: count_label,
-                                foreground: ThemePalette::color(p.text_tertiary),
-                                font_size: 10.5,
-                                vertical_alignment: VerticalAlignment::Center,
-                            }
-                            TextBlock {
-                                text: "CONVERSATIONS (TREEDATAGRID)",
-                                foreground: ThemePalette::color(p.text_tertiary),
-                                font_weight: FontWeight::Bold,
-                                font_size: 10.0,
-                                vertical_alignment: VerticalAlignment::Center,
-                            }
+                padding: if touch_friendly { (12.0, 10.0, 12.0, 6.0) } else { (10.0, 10.0, 10.0, 6.0) },
+                Border {
+                    background: ThemePalette::color(p.input_bg),
+                    border_brush: ThemePalette::color(p.border_subtle),
+                    border_thickness: 1.0,
+                    corner_radius: 20.0,
+                    padding: (12.0, 2.0, 8.0, 2.0),
+                    Grid {
+                        column_definitions: [auto(), star(1.0)],
+                        Border {
+                            Grid.column: 0,
+                            margin: (0.0, 0.0, 8.0, 0.0),
+                            vertical_alignment: VerticalAlignment::Center,
+                            { vector_icon(ICON_SEARCH, 15.0, p.text_tertiary) }
                         }
-                    }
-                    TextBox {
-                        class: "fg-input",
-                        min_height: if touch_friendly { 40.0 } else { 30.0 },
-                        placeholder_text: "Search chats, @handles, topics...",
-                        text: filter.two_way(),
-                        font_size: if touch_friendly { 14.0 } else { 12.0 },
-                        padding: if touch_friendly { (12.0, 8.0) } else { (8.0, 5.0) },
+                        TextBox {
+                            Grid.column: 1,
+                            background: ThemePalette::color(0x00000000),
+                            border_thickness: 0.0,
+                            min_height: if touch_friendly { 36.0 } else { 32.0 },
+                            placeholder_text: "Search",
+                            text: filter.two_way(),
+                            font_size: if touch_friendly { 14.0 } else { 13.0 },
+                            padding: (0.0, 6.0),
+                            vertical_alignment: VerticalAlignment::Center,
+                        }
                     }
                 }
             }
 
-            // Folder Tabs Bar
+            // 2. Single-Row Sleek Telegram Folder Underline Tabs
             Border {
                 Grid.row: 1,
-                background: ThemePalette::color(p.header_bg),
-                border_brush: ThemePalette::color(p.border_subtle),
+                border_brush: ThemePalette::color(p.divider),
                 border_thickness: (0.0, 0.0, 0.0, 1.0),
-                padding: if touch_friendly { (10.0, 6.0) } else { (8.0, 5.0) },
-                WrapPanel {
+                padding: if touch_friendly { (10.0, 2.0, 10.0, 0.0) } else { (8.0, 2.0, 8.0, 0.0) },
+                StackPanel {
                     orientation: Orientation::Horizontal,
-                    for folder in &folders {
+                    spacing: 2.0,
+                    for folder in visible_folders {
                         Button {
                             key: folder.id.0 as i64,
-                            class: if folder.id == active_folder { "fg-pill-active" } else { "fg-ghost" },
-                            min_height: if touch_friendly { 34.0 } else { 24.0 },
-                            padding: if touch_friendly { (11.0, 5.0) } else { (7.0, 2.0) },
-                            margin: (0.0, 2.0, 5.0, 2.0),
-                            font_size: if touch_friendly { 12.5 } else { 11.0 },
+                            class: "fg-ghost",
+                            min_height: if touch_friendly { 36.0 } else { 32.0 },
+                            padding: if touch_friendly { (10.0, 4.0) } else { (8.0, 4.0) },
                             on_click: {
                                 let fid = folder.id;
                                 let cb = on_select_folder.clone();
                                 move |_| (cb.0)(fid)
                             },
-                            { folder.name.clone() }
+                            StackPanel {
+                                spacing: 4.0,
+                                horizontal_alignment: HorizontalAlignment::Center,
+                                TextBlock {
+                                    text: short_folder_label(&folder.name),
+                                    foreground: if folder.id == active_folder {
+                                        ThemePalette::color(p.accent_light)
+                                    } else {
+                                        ThemePalette::color(p.text_secondary)
+                                    },
+                                    font_size: if touch_friendly { 13.0 } else { 12.0 },
+                                    font_weight: if folder.id == active_folder {
+                                        FontWeight::SemiBold
+                                    } else {
+                                        FontWeight::Medium
+                                    },
+                                }
+                                Border {
+                                    height: 2.5,
+                                    corner_radius: 1.5,
+                                    background: if folder.id == active_folder {
+                                        ThemePalette::color(p.accent)
+                                    } else {
+                                        ThemePalette::color(0x00000000)
+                                    },
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            // Virtualized Hierarchical TreeDataGrid (or clean empty state while syncing live Telegram)
+            // 3. Headerless, Borderless Virtualized Hierarchical TreeDataGrid
             Border {
                 Grid.row: 2,
                 background: ThemePalette::color(p.sidebar_bg),
+                padding: (4.0, 4.0, 4.0, 4.0),
                 if is_empty {
                     Border {
-                        padding: (20.0, 28.0),
+                        padding: (20.0, 32.0),
                         StackPanel {
                             spacing: 6.0,
                             horizontal_alignment: HorizontalAlignment::Center,
                             TextBlock {
-                                text: "No conversations in this folder",
+                                text: "No chats here yet",
                                 foreground: ThemePalette::color(p.text_primary),
                                 font_weight: FontWeight::SemiBold,
                                 font_size: 14.0,
                                 horizontal_alignment: HorizontalAlignment::Center,
                             }
                             TextBlock {
-                                text: "Live Telegram dialogs appear here automatically once synced.",
+                                text: "Your Telegram conversations appear here automatically.",
                                 foreground: ThemePalette::color(p.text_secondary),
                                 font_size: 12.0,
                                 horizontal_alignment: HorizontalAlignment::Center,
@@ -393,7 +467,8 @@ pub fn ChatTreeGrid(
                 } else {
                     TreeDataGrid {
                         source: source_ref,
-                        can_user_resize_columns: !touch_friendly,
+                        show_column_headers: false,
+                        can_user_resize_columns: false,
                         can_user_sort_columns: false,
                     }
                 }

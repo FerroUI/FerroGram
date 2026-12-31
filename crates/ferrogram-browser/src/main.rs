@@ -10,11 +10,11 @@
 #[cfg(target_os = "emscripten")]
 mod browser_entry {
     use ferrogram_app::{
-        active_state, configure_ferrogram_fonts, set_http_fetcher, set_initial_demo_mode,
-        set_initial_preset, set_initial_theme, set_initial_viewport, set_platform_actions,
-        set_renderer_label, set_socket_bridge, set_storage_bridge, FerroGramApp, NavDestination,
-        PlatformActions, SocketBridge, SocketCallbacks, StorageBridge, ThemePreset,
-        WorkspacePreset,
+        active_state, configure_ferrogram_fonts, set_auto_connect_mtproto, set_http_fetcher,
+        set_initial_api_credentials, set_initial_demo_mode, set_initial_preset, set_initial_theme,
+        set_initial_viewport, set_platform_actions, set_renderer_label, set_socket_bridge,
+        set_storage_bridge, FerroGramApp, NavDestination, PlatformActions, SocketBridge,
+        SocketCallbacks, StorageBridge, ThemePreset, WorkspacePreset,
     };
     use ferrogram_core::{ChatId, HttpMethod, HttpRequest, HttpResponse};
     use ferrogram_dock::{
@@ -229,6 +229,9 @@ mod browser_entry {
         };
         let mut managed_windows = false;
 
+        let mut query_api_id: i32 = 0;
+        let mut query_api_hash = String::new();
+
         if let Some((_, query)) = href.split_once('?') {
             let query = query.split('#').next().unwrap_or(query);
             for pair in query.split('&') {
@@ -241,6 +244,14 @@ mod browser_entry {
                     "demo" => {
                         let enabled = val.eq_ignore_ascii_case("true") || val == "1";
                         set_initial_demo_mode(enabled);
+                    }
+                    "api_id" | "apiid" => {
+                        if let Ok(id) = val.parse::<i32>() {
+                            query_api_id = id;
+                        }
+                    }
+                    "api_hash" | "apihash" => {
+                        query_api_hash = val.to_string();
                     }
                     "theme" | "themevariant" => {
                         if let Some(preset) = ThemePreset::from_name(val) {
@@ -267,6 +278,14 @@ mod browser_entry {
                     _ => {}
                 }
             }
+        }
+        if query_api_id > 0 && !query_api_hash.is_empty() {
+            set_initial_api_credentials(query_api_id, query_api_hash);
+        }
+        // Auto-negotiate encrypted MTProto 2.0 DH handshake on live https:// origins (GitHub Pages),
+        // while keeping local http://127.0.0.1 headless CI smoke runs 100% deterministic & offline-safe.
+        if href.starts_with("https://") {
+            set_auto_connect_mtproto(true);
         }
         (options, managed_windows)
     }

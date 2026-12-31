@@ -16,8 +16,9 @@ pub use state::{
     ViewportMode,
 };
 pub use telegram_service::{
-    set_platform_actions, set_socket_bridge, set_storage_bridge, PlatformActions, SocketBridge,
-    SocketCallbacks, StorageBridge, TelegramAuthState, TelegramService,
+    set_auto_connect_mtproto, set_initial_api_credentials, set_platform_actions,
+    set_socket_bridge, set_storage_bridge, PlatformActions, SocketBridge, SocketCallbacks,
+    StorageBridge, TelegramAuthState, TelegramService,
 };
 
 use crate::shell::MainShell;
@@ -75,7 +76,7 @@ pub fn configure_ferrogram_fonts(builder: AppBuilder) -> AppBuilder {
                     font_family: FontFamily::parse("fonts:FerroGram#Noto Color Emoji")
                         .expect("valid emoji font family"),
                     unicode_range: UnicodeRange::parse(
-                        "U+200D, U+2600-27BF, U+2B00-2BFF, U+FE0F, U+1F000-1FAFF",
+                        "U+200D, U+2795-2796, U+2B50, U+1F3FB-1F3FF, U+1F44C, U+1F466-1F46A, U+1F600, U+1F980",
                     )
                     .expect("valid emoji unicode range"),
                 },

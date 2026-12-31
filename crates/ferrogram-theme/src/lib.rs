@@ -3,7 +3,7 @@
 //! Layers custom Telegram-inspired Fluent 2 / WinUI 3 design tokens over:
 //! - `ferroui-themes-winui::WinUITheme` (Dark, Light, High Contrast, Normal & Compact density)
 //! - `ferrodock::themes::fluent::DockFluentTheme` (unified tab strips, splitters, tool headers)
-//! - `ferroui-controls-treedatagrid::TreeDataGridFluentTheme` (WinUI-aligned grid headers & selection)
+//! - `ferroui-controls-treedatagrid::TreeDataGridFluentTheme` (borderless Telegram chat list + WinUI selection)
 //! - `ferroui-controls-markdown::MarkdownTextBlockWinUITheme`
 //! - `ferroui-controls-pdf::PdfViewWinUITheme`
 
@@ -59,7 +59,6 @@ impl FerroGramTheme {
         styles.add(MarkdownTextBlockWinUITheme::new().as_style());
         styles.add(PdfViewWinUITheme::new().as_style());
 
-        // Add custom reusable FerroGram WinUI 3 style classes for clean, cohesive controls.
         for s in Self::custom_styles() {
             styles.add(s);
         }
@@ -113,13 +112,16 @@ impl FerroGramTheme {
         set_val("SolidBackgroundFillColorSecondary", Rc::new(ThemePalette::color(p.sidebar_bg)));
         set_val("SolidBackgroundFillColorTertiary", Rc::new(ThemePalette::color(p.surface_bg)));
         set_val("ApplicationPageBackgroundThemeBrush", Rc::new(ThemePalette::brush(p.window_bg)));
+        set_val("NavigationViewDefaultPaneBackground", Rc::new(ThemePalette::brush(p.header_bg)));
+        set_val("NavigationViewExpandedPaneBackground", Rc::new(ThemePalette::brush(p.sidebar_bg)));
 
-        // ── 2. TreeDataGrid WinUI 3 Resource Bridge ────────────────────────────────────────────
-        set_val("SystemListLowColor", Rc::new(ThemePalette::color(p.divider)));
+        // ── 2. TreeDataGrid WinUI 3 Resource Bridge (Borderless Modern Telegram List!) ─────────
+        set_val("SystemListLowColor", Rc::new(ThemePalette::color(0x00000000)));
         set_val("SystemBaseHighColor", Rc::new(ThemePalette::color(p.text_primary)));
         set_val("SystemBaseMediumLowColor", Rc::new(ThemePalette::color(p.card_hover)));
-        set_val("RegionColor", Rc::new(ThemePalette::color(p.window_bg)));
-        set_val("TreeDataGridGridLinesBrush", Rc::new(ThemePalette::brush(p.divider)));
+        set_val("RegionColor", Rc::new(ThemePalette::color(p.sidebar_bg)));
+        // Transparent gridlines turn TreeDataGrid from a rigid spreadsheet into a sleek native chat list!
+        set_val("TreeDataGridGridLinesBrush", Rc::new(ThemePalette::brush(0x00000000)));
         set_val(
             "TreeDataGridHeaderBackgroundPointerOverBrush",
             Rc::new(ThemePalette::brush(p.card_hover)),
@@ -144,7 +146,7 @@ impl FerroGramTheme {
         // ── 3. FerroDock WinUI 3 Unified Chrome & Tab Tokens ───────────────────────────────────
         set_val("DockThemeBackgroundBrush", Rc::new(ThemePalette::brush(p.sidebar_bg)));
         set_val("DockThemeControlBackgroundBrush", Rc::new(ThemePalette::brush(p.surface_bg)));
-        set_val("DockThemeBorderLowBrush", Rc::new(ThemePalette::brush(p.border_subtle)));
+        set_val("DockThemeBorderLowBrush", Rc::new(ThemePalette::brush(p.divider)));
         set_val("DockThemeAccentBrush", Rc::new(ThemePalette::brush(p.accent)));
         set_val("DockThemeForegroundBrush", Rc::new(ThemePalette::brush(p.text_primary)));
         set_val("DockApplicationAccentBrushLow", Rc::new(ThemePalette::brush(p.accent)));
@@ -158,13 +160,13 @@ impl FerroGramTheme {
 
         set_val("DockSurfaceWorkbenchBrush", Rc::new(ThemePalette::brush(p.window_bg)));
         set_val("DockSurfaceSidebarBrush", Rc::new(ThemePalette::brush(p.sidebar_bg)));
-        set_val("DockSurfaceEditorBrush", Rc::new(ThemePalette::brush(p.surface_bg)));
+        set_val("DockSurfaceEditorBrush", Rc::new(ThemePalette::brush(p.window_bg)));
         set_val("DockSurfacePanelBrush", Rc::new(ThemePalette::brush(p.sidebar_bg)));
         set_val("DockSurfaceHeaderBrush", Rc::new(ThemePalette::brush(p.header_bg)));
-        set_val("DockSurfaceHeaderActiveBrush", Rc::new(ThemePalette::brush(p.surface_elevated)));
+        set_val("DockSurfaceHeaderActiveBrush", Rc::new(ThemePalette::brush(p.surface_bg)));
 
-        set_val("DockBorderSubtleBrush", Rc::new(ThemePalette::brush(p.border_subtle)));
-        set_val("DockBorderStrongBrush", Rc::new(ThemePalette::brush(p.border_strong)));
+        set_val("DockBorderSubtleBrush", Rc::new(ThemePalette::brush(p.divider)));
+        set_val("DockBorderStrongBrush", Rc::new(ThemePalette::brush(p.border_subtle)));
         set_val("DockSeparatorBrush", Rc::new(ThemePalette::brush(p.divider)));
         set_val("DockSplitterIdleBrush", Rc::new(ThemePalette::brush(p.divider)));
         set_val("DockSplitterHoverBrush", Rc::new(ThemePalette::brush(p.accent)));
@@ -206,17 +208,17 @@ impl FerroGramTheme {
         set_val("DockChromeButtonDangerHoverBrush", Rc::new(ThemePalette::brush(p.danger)));
         set_val("DockChromeGripBrush", Rc::new(ThemePalette::brush(0x00000000)));
 
-        // Fluent 2 / WinUI 3 rounded geometry for FerroDock tabs & chrome
-        let tab_h = if compact { 28.0_f64 } else { 34.0_f64 };
-        let header_h = if compact { 24.0_f64 } else { 28.0_f64 };
-        set_val("DockCornerRadiusSmall", Rc::new(6.0_f64));
+        // Sleek low-profile Fluent 2 geometry for FerroDock tabs & chrome
+        let tab_h = if compact { 28.0_f64 } else { 32.0_f64 };
+        let header_h = if compact { 24.0_f64 } else { 26.0_f64 };
+        set_val("DockCornerRadiusSmall", Rc::new(8.0_f64));
         set_val("DockHeaderHeight", Rc::new(header_h));
         set_val("DockTabHeight", Rc::new(tab_h));
         set_val("DockTabHorizontalPadding", Rc::new(12.0_f64));
         set_val("DockDocumentTabItemMinHeight", Rc::new(tab_h - 4.0));
         set_val(
             "DockDocumentTabItemCornerRadius",
-            Rc::new(CornerRadius::new(6.0, 6.0, 0.0, 0.0)),
+            Rc::new(CornerRadius::new(8.0, 8.0, 0.0, 0.0)),
         );
         set_val(
             "DockDocumentTabItemMargin",
@@ -224,9 +226,9 @@ impl FerroGramTheme {
         );
         set_val(
             "DockDocumentTabItemPadding",
-            Rc::new(Thickness::new(10.0, 0.0, 8.0, 0.0)),
+            Rc::new(Thickness::new(11.0, 0.0, 9.0, 0.0)),
         );
-        set_val("DockDocumentContentBorderBrush", Rc::new(ThemePalette::brush(p.border_subtle)));
+        set_val("DockDocumentContentBorderBrush", Rc::new(ThemePalette::brush(p.divider)));
         set_val(
             "DockDocumentContentBorderThickness",
             Rc::new(Thickness::new(0.0, 1.0, 0.0, 0.0)),
@@ -249,19 +251,29 @@ impl FerroGramTheme {
         set_val("FerroGramDangerBrush", Rc::new(ThemePalette::brush(p.danger)));
         set_val("FerroGramCodeBgBrush", Rc::new(ThemePalette::brush(p.code_bg)));
 
-        // Notify live visual trees that dynamic resources updated.
         app.as_resource_host()
             .notify_hosted_resources_changed(ResourcesChangedEventArgs::create());
     }
 
-    /// Reusable declarative WinUI 3 style classes attached to the application.
+    /// Reusable declarative Telegram × WinUI 3 Fluent 2 style classes.
     fn custom_styles() -> Vec<Ref<Style>> {
         vec![
-            // Primary Telegram accent button
+            // Primary Telegram accent button (soft rounded 10px)
             style(of::<Button>().class("fg-accent"))
                 .dynamic_resource(TemplatedControl::background_property(), "FerroGramAccentBrush")
                 .dynamic_resource(TemplatedControl::foreground_property(), "FerroGramTextOnAccentBrush")
-                .set(TemplatedControl::corner_radius_property(), 6.0)
+                .set(TemplatedControl::corner_radius_property(), 10.0)
+                .set(TemplatedControl::border_thickness_property(), 0.0)
+                .nested(
+                    style(nesting().pointer_over())
+                        .set(ferroui_base::Visual::opacity_property(), 0.90),
+                )
+                .build(),
+            // Full pill Telegram CTA button (Login "Next", floating Send, etc.)
+            style(of::<Button>().class("fg-accent-pill"))
+                .dynamic_resource(TemplatedControl::background_property(), "FerroGramAccentBrush")
+                .dynamic_resource(TemplatedControl::foreground_property(), "FerroGramTextOnAccentBrush")
+                .set(TemplatedControl::corner_radius_property(), 22.0)
                 .set(TemplatedControl::border_thickness_property(), 0.0)
                 .nested(
                     style(nesting().pointer_over())
@@ -275,20 +287,20 @@ impl FerroGramTheme {
                     ThemePalette::color(0x00000000),
                 )
                 .dynamic_resource(TemplatedControl::foreground_property(), "FerroGramTextPrimaryBrush")
-                .set(TemplatedControl::corner_radius_property(), 6.0)
+                .set(TemplatedControl::corner_radius_property(), 9.0)
                 .set(TemplatedControl::border_thickness_property(), 0.0)
                 .nested(
                     style(nesting().pointer_over())
                         .dynamic_resource(TemplatedControl::background_property(), "FerroGramCardHoverBrush"),
                 )
                 .build(),
-            // Pill / reaction / tag button
+            // Soft pill / reaction / tag button (borderless subtle tonal fill)
             style(of::<Button>().class("fg-pill"))
                 .dynamic_resource(TemplatedControl::background_property(), "FerroGramCardBrush")
                 .dynamic_resource(TemplatedControl::border_brush_property(), "FerroGramBorderBrush")
                 .dynamic_resource(TemplatedControl::foreground_property(), "FerroGramTextPrimaryBrush")
                 .set(TemplatedControl::border_thickness_property(), 1.0)
-                .set(TemplatedControl::corner_radius_property(), 12.0)
+                .set(TemplatedControl::corner_radius_property(), 16.0)
                 .nested(
                     style(nesting().pointer_over())
                         .dynamic_resource(TemplatedControl::background_property(), "FerroGramCardHoverBrush"),
@@ -300,21 +312,29 @@ impl FerroGramTheme {
                 .dynamic_resource(TemplatedControl::border_brush_property(), "FerroGramAccentBrush")
                 .dynamic_resource(TemplatedControl::foreground_property(), "FerroGramTextPrimaryBrush")
                 .set(TemplatedControl::border_thickness_property(), 1.0)
-                .set(TemplatedControl::corner_radius_property(), 12.0)
+                .set(TemplatedControl::corner_radius_property(), 16.0)
                 .build(),
-            // Elevated WinUI 3 card container
+            // Elevated Fluent glass card container
             style(of::<Border>().class("fg-card"))
                 .dynamic_resource(Border::background_property(), "FerroGramCardBrush")
                 .dynamic_resource(Border::border_brush_property(), "FerroGramBorderBrush")
                 .set(Border::border_thickness_property(), 1.0)
-                .set(Border::corner_radius_property(), 10.0)
+                .set(Border::corner_radius_property(), 14.0)
                 .build(),
-            // Modern rounded search / composer TextBox
+            // Modern rounded Telegram search / form TextBox
             style(of::<TextBox>().class("fg-input"))
                 .dynamic_resource(TemplatedControl::background_property(), "FerroGramInputBrush")
                 .dynamic_resource(TemplatedControl::border_brush_property(), "FerroGramBorderBrush")
                 .dynamic_resource(TemplatedControl::foreground_property(), "FerroGramTextPrimaryBrush")
-                .set(TemplatedControl::corner_radius_property(), 8.0)
+                .set(TemplatedControl::corner_radius_property(), 12.0)
+                .set(TemplatedControl::border_thickness_property(), 1.0)
+                .build(),
+            // Full pill search input
+            style(of::<TextBox>().class("fg-search"))
+                .dynamic_resource(TemplatedControl::background_property(), "FerroGramInputBrush")
+                .dynamic_resource(TemplatedControl::border_brush_property(), "FerroGramBorderBrush")
+                .dynamic_resource(TemplatedControl::foreground_property(), "FerroGramTextPrimaryBrush")
+                .set(TemplatedControl::corner_radius_property(), 18.0)
                 .set(TemplatedControl::border_thickness_property(), 1.0)
                 .build(),
         ]

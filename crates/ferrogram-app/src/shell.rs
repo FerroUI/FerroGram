@@ -461,9 +461,9 @@ fn MobileBottomTabBar(state: Rc<AppState>, unread_total: u32) -> Element {
     rsx! {
         Border {
             background: ThemePalette::color(p.header_bg),
-            border_brush: ThemePalette::color(p.border_subtle),
+            border_brush: ThemePalette::color(p.divider),
             border_thickness: (0.0, 1.0, 0.0, 0.0),
-            padding: (6.0, 4.0),
+            padding: (6.0, 5.0, 6.0, 6.0),
             Grid {
                 column_definitions: [star(1.0), star(1.0), star(1.0), star(1.0)],
                 for entry in tabs.into_iter().enumerate() {
@@ -471,8 +471,8 @@ fn MobileBottomTabBar(state: Rc<AppState>, unread_total: u32) -> Element {
                         key: entry.1.0,
                         Grid.column: entry.0 as i32,
                         class: "fg-ghost",
-                        min_height: 48.0,
-                        padding: (4.0, 4.0),
+                        min_height: 50.0,
+                        padding: (4.0, 3.0),
                         horizontal_alignment: HorizontalAlignment::Stretch,
                         on_click: {
                             let st = state.clone();
@@ -480,25 +480,35 @@ fn MobileBottomTabBar(state: Rc<AppState>, unread_total: u32) -> Element {
                             move |_| st.navigate(dest)
                         },
                         StackPanel {
-                            spacing: 2.0,
+                            spacing: 3.0,
                             horizontal_alignment: HorizontalAlignment::Center,
                             vertical_alignment: VerticalAlignment::Center,
-                            StackPanel {
-                                orientation: Orientation::Horizontal,
-                                spacing: 4.0,
+                            Border {
+                                background: if entry.1.2 {
+                                    ThemePalette::color(p.accent_subtle)
+                                } else {
+                                    ThemePalette::color(0x00000000)
+                                },
+                                corner_radius: 14.0,
+                                padding: (14.0, 4.0),
                                 horizontal_alignment: HorizontalAlignment::Center,
-                                { vector_icon(entry.1.1, 19.0, if entry.1.2 { p.accent_light } else { p.text_secondary }) }
-                                if entry.1.3 == NavDestination::Chats && unread_total > 0 {
-                                    Border {
-                                        background: ThemePalette::color(p.badge_unread_bg),
-                                        corner_radius: 8.0,
-                                        padding: (5.0, 1.0),
-                                        vertical_alignment: VerticalAlignment::Center,
-                                        TextBlock {
-                                            text: unread_total.to_string(),
-                                            foreground: ThemePalette::color(p.text_on_accent),
-                                            font_size: 9.5,
-                                            font_weight: FontWeight::Bold,
+                                StackPanel {
+                                    orientation: Orientation::Horizontal,
+                                    spacing: 4.0,
+                                    horizontal_alignment: HorizontalAlignment::Center,
+                                    { vector_icon(entry.1.1, 18.5, if entry.1.2 { p.accent_light } else { p.text_secondary }) }
+                                    if entry.1.3 == NavDestination::Chats && unread_total > 0 {
+                                        Border {
+                                            background: ThemePalette::color(p.badge_unread_bg),
+                                            corner_radius: 8.0,
+                                            padding: (5.0, 1.0),
+                                            vertical_alignment: VerticalAlignment::Center,
+                                            TextBlock {
+                                                text: unread_total.to_string(),
+                                                foreground: ThemePalette::color(p.text_on_accent),
+                                                font_size: 9.5,
+                                                font_weight: FontWeight::Bold,
+                                            }
                                         }
                                     }
                                 }
@@ -507,7 +517,7 @@ fn MobileBottomTabBar(state: Rc<AppState>, unread_total: u32) -> Element {
                                 text: entry.1.0,
                                 foreground: ThemePalette::color(if entry.1.2 { p.accent_light } else { p.text_secondary }),
                                 font_size: 10.5,
-                                font_weight: if entry.1.2 { FontWeight::SemiBold } else { FontWeight::Normal },
+                                font_weight: if entry.1.2 { FontWeight::SemiBold } else { FontWeight::Medium },
                                 horizontal_alignment: HorizontalAlignment::Center,
                             }
                         }
@@ -536,21 +546,14 @@ fn NavigationContentHost(
     let toast = state.toast.get();
     let demo_on = state.demo_mode.get();
 
-    let (unread_total, active_chat_id, active_title, conn_label) = {
+    let (unread_total, active_chat_id, conn_label) = {
         let ws = state.workspace.borrow();
-        let title = ws
-            .chat(ws.active_chat_id)
-            .map(|c| c.title.clone())
-            .unwrap_or_else(|| "FerroGram".to_string());
         (
             ws.total_unread(),
             ws.active_chat_id,
-            title,
             ws.connection_mode.short_label(),
         )
     };
-    let open_tabs = dock_controller.document_tab_count();
-    let renderer_name = state.renderer_label.borrow().clone();
 
     let inner: Element = match vp_mode {
         // ══════════════════════════════════════════════════════════════════════════════════
@@ -686,10 +689,13 @@ fn NavigationContentHost(
                                     { vector_icon(ICON_PALETTE, 17.0, p.accent_light) }
                                 }
                                 Button {
-                                    class: "fg-accent",
-                                    min_width: 36.0,
-                                    min_height: 36.0,
-                                    padding: (8.0, 6.0),
+                                    class: "fg-accent-pill",
+                                    width: 34.0,
+                                    height: 34.0,
+                                    min_width: 34.0,
+                                    min_height: 34.0,
+                                    corner_radius: 17.0,
+                                    padding: 0.0,
                                     on_click: {
                                         let st = state.clone();
                                         move |_| st.active_modal.set(ModalKind::NewChat)
@@ -784,7 +790,7 @@ fn NavigationContentHost(
                     } else {
                         rsx! {
                             Grid {
-                                column_definitions: [px(275.0), star(1.0)],
+                                column_definitions: [px(305.0), star(1.0)],
                                 Border {
                                     Grid.column: 0,
                                     border_brush: ThemePalette::color(p.border_subtle),
@@ -900,242 +906,206 @@ fn NavigationContentHost(
         }
 
         // ══════════════════════════════════════════════════════════════════════════════════
-        // 3. DESKTOP WIDE (>= 1140px) — WinUI 3 NavigationView Rail + Full FerroDock Power IDE
+        // 3. DESKTOP WIDE (>= 1140px) — WinUI 3 NavigationView Rail + Spacious FerroDock
         // ══════════════════════════════════════════════════════════════════════════════════
         ViewportMode::Desktop => {
             if nav == NavDestination::Settings {
                 rsx! { SettingsView { state: state.clone(), show_back_to_login: false } }
             } else {
-            rsx! {
-                Grid {
-                    row_definitions: [auto(), star(1.0), auto()],
-                    background: ThemePalette::color(p.window_bg),
+                let brand_grad = linear_gradient(&[
+                    (0.0, ThemePalette::color(p.accent_light)),
+                    (1.0, ThemePalette::color(p.accent_dark)),
+                ]);
+                rsx! {
+                    Grid {
+                        row_definitions: [auto(), star(1.0)],
+                        background: ThemePalette::color(p.window_bg),
 
-                    // 1. Clean Non-Overlapping WinUI 3 Desktop Command Bar
-                    Border {
-                        Grid.row: 0,
-                        background: ThemePalette::color(p.header_bg),
-                        border_brush: ThemePalette::color(p.border_subtle),
-                        border_thickness: (0.0, 0.0, 0.0, 1.0),
-                        padding: if compact { (12.0, 4.0) } else { (14.0, 7.0) },
-                        Grid {
-                            column_definitions: [star(1.0), auto()],
-                            StackPanel {
-                                Grid.column: 0,
-                                orientation: Orientation::Horizontal,
-                                spacing: 10.0,
-                                vertical_alignment: VerticalAlignment::Center,
-
+                        // 1. Sleek Minimal Telegram × WinUI 3 Top Bar
+                        Border {
+                            Grid.row: 0,
+                            background: ThemePalette::color(p.header_bg),
+                            border_brush: ThemePalette::color(p.divider),
+                            border_thickness: (0.0, 0.0, 0.0, 1.0),
+                            padding: if compact { (14.0, 5.0) } else { (16.0, 7.0) },
+                            Grid {
+                                column_definitions: [star(1.0), auto()],
                                 StackPanel {
+                                    Grid.column: 0,
                                     orientation: Orientation::Horizontal,
-                                    spacing: 8.0,
+                                    spacing: 12.0,
                                     vertical_alignment: VerticalAlignment::Center,
-                                    Border {
-                                        width: 28.0,
-                                        height: 28.0,
-                                        corner_radius: 8.0,
-                                        background: ThemePalette::color(p.accent),
-                                        Grid {
-                                            Border {
-                                                horizontal_alignment: HorizontalAlignment::Center,
+
+                                    // Brand emblem + title + subtle status pill
+                                    StackPanel {
+                                        orientation: Orientation::Horizontal,
+                                        spacing: 9.0,
+                                        vertical_alignment: VerticalAlignment::Center,
+                                        Border {
+                                            width: 28.0,
+                                            height: 28.0,
+                                            corner_radius: 14.0,
+                                            background: brand_grad,
+                                            Grid {
+                                                Border {
+                                                    horizontal_alignment: HorizontalAlignment::Center,
+                                                    vertical_alignment: VerticalAlignment::Center,
+                                                    margin: (0.0, 0.0, 1.0, 0.0),
+                                                    { vector_icon(ICON_TELEGRAM, 15.0, 0xFFFFFFFF) }
+                                                }
+                                            }
+                                        }
+                                        TextBlock {
+                                            text: "FerroGram",
+                                            foreground: ThemePalette::color(p.text_primary),
+                                            font_weight: FontWeight::Bold,
+                                            font_size: 15.0,
+                                            vertical_alignment: VerticalAlignment::Center,
+                                        }
+                                        Border {
+                                            background: ThemePalette::color(if demo_on { p.accent_subtle } else { p.card_bg }),
+                                            corner_radius: 10.0,
+                                            padding: (8.0, 2.5),
+                                            vertical_alignment: VerticalAlignment::Center,
+                                            StackPanel {
+                                                orientation: Orientation::Horizontal,
+                                                spacing: 5.0,
                                                 vertical_alignment: VerticalAlignment::Center,
-                                                { vector_icon(ICON_TELEGRAM, 16.0, p.text_on_accent) }
+                                                Border {
+                                                    width: 6.0,
+                                                    height: 6.0,
+                                                    corner_radius: 3.0,
+                                                    background: ThemePalette::color(if demo_on { p.accent_light } else { p.online_green }),
+                                                    vertical_alignment: VerticalAlignment::Center,
+                                                }
+                                                TextBlock {
+                                                    text: if demo_on { "Demo".to_string() } else { conn_label },
+                                                    foreground: ThemePalette::color(if demo_on { p.accent_light } else { p.text_secondary }),
+                                                    font_weight: FontWeight::SemiBold,
+                                                    font_size: 10.5,
+                                                }
                                             }
                                         }
                                     }
-                                    TextBlock {
-                                        text: "FerroGram",
-                                        foreground: ThemePalette::color(p.text_primary),
-                                        font_weight: FontWeight::Bold,
-                                        font_size: 15.0,
-                                        vertical_alignment: VerticalAlignment::Center,
-                                    }
+
+                                    // Segmented FerroDock Layout Pill Strip
                                     Border {
-                                        background: ThemePalette::color(p.accent_subtle),
-                                        border_brush: ThemePalette::color(p.accent),
+                                        background: ThemePalette::color(p.surface_bg),
+                                        border_brush: ThemePalette::color(p.divider),
                                         border_thickness: 1.0,
-                                        corner_radius: 5.0,
-                                        padding: (6.0, 1.5),
+                                        corner_radius: 14.0,
+                                        padding: (3.0, 2.0),
                                         vertical_alignment: VerticalAlignment::Center,
-                                        TextBlock {
-                                            text: if demo_on { "DEMO" } else { "LIVE MTPROTO" },
-                                            foreground: ThemePalette::color(p.accent_light),
-                                            font_weight: FontWeight::Bold,
-                                            font_size: 10.0,
+                                        StackPanel {
+                                            orientation: Orientation::Horizontal,
+                                            spacing: 2.0,
+                                            for preset in WorkspacePreset::ALL {
+                                                Button {
+                                                    key: preset.short_label(),
+                                                    class: if preset == active_layout { "fg-pill-active" } else { "fg-ghost" },
+                                                    corner_radius: 11.0,
+                                                    padding: (10.0, 3.0),
+                                                    font_size: 11.5,
+                                                    font_weight: if preset == active_layout {
+                                                        FontWeight::SemiBold
+                                                    } else {
+                                                        FontWeight::Medium
+                                                    },
+                                                    on_click: {
+                                                        let st = state.clone();
+                                                        move |_| st.set_layout_preset(preset)
+                                                    },
+                                                    { preset.short_label() }
+                                                }
+                                            }
                                         }
                                     }
                                 }
 
-                                Border {
-                                    width: 1.0,
-                                    height: 20.0,
-                                    background: ThemePalette::color(p.divider),
-                                }
-
-                                // FerroDock Layout Preset Selector
+                                // Right Minimal Quick Actions (Subtle Toast + Theme Swatch + New Chat)
                                 StackPanel {
+                                    Grid.column: 1,
                                     orientation: Orientation::Horizontal,
-                                    spacing: 4.0,
+                                    spacing: 7.0,
+                                    margin: (10.0, 0.0, 0.0, 0.0),
                                     vertical_alignment: VerticalAlignment::Center,
-                                    for preset in WorkspacePreset::ALL {
+
+                                    if let Some(msg) = toast {
                                         Button {
-                                            key: preset.short_label(),
-                                            class: if preset == active_layout { "fg-pill-active" } else { "fg-ghost" },
-                                            padding: (9.0, 3.0),
-                                            font_size: 11.5,
+                                            class: "fg-ghost",
+                                            padding: (9.0, 4.0),
                                             on_click: {
                                                 let st = state.clone();
-                                                move |_| st.set_layout_preset(preset)
+                                                move |_| st.toast.set(None)
                                             },
-                                            { preset.short_label() }
+                                            TextBlock {
+                                                text: msg,
+                                                foreground: ThemePalette::color(p.text_secondary),
+                                                font_size: 11.0,
+                                            }
                                         }
                                     }
-                                }
-                            }
 
-                            // Right Quick Actions (no duplicates of NavigationView items -> zero clutter!)
-                            StackPanel {
-                                Grid.column: 1,
-                                orientation: Orientation::Horizontal,
-                                spacing: 6.0,
-                                margin: (10.0, 0.0, 0.0, 0.0),
-                                vertical_alignment: VerticalAlignment::Center,
-
-                                Button {
-                                    class: "fg-pill",
-                                    padding: (9.0, 4.0),
-                                    font_size: 11.5,
-                                    on_click: {
-                                        let st = state.clone();
-                                        move |_| st.set_theme(theme.next())
-                                    },
-                                    StackPanel {
-                                        orientation: Orientation::Horizontal,
-                                        spacing: 5.0,
-                                        vertical_alignment: VerticalAlignment::Center,
-                                        { vector_icon(ICON_PALETTE, 14.0, p.accent_light) }
-                                        TextBlock {
-                                            text: theme.short_name(),
-                                            font_size: 11.5,
-                                            foreground: ThemePalette::color(p.text_primary),
+                                    Button {
+                                        class: "fg-pill",
+                                        padding: (10.0, 5.0),
+                                        font_size: 11.5,
+                                        on_click: {
+                                            let st = state.clone();
+                                            move |_| st.set_theme(theme.next())
+                                        },
+                                        StackPanel {
+                                            orientation: Orientation::Horizontal,
+                                            spacing: 6.0,
+                                            vertical_alignment: VerticalAlignment::Center,
+                                            Border {
+                                                width: 10.0,
+                                                height: 10.0,
+                                                corner_radius: 5.0,
+                                                background: ThemePalette::color(p.accent),
+                                            }
+                                            TextBlock {
+                                                text: theme.short_name(),
+                                                font_size: 11.5,
+                                                font_weight: FontWeight::Medium,
+                                                foreground: ThemePalette::color(p.text_primary),
+                                            }
                                         }
                                     }
-                                }
-                                Button {
-                                    class: "fg-ghost",
-                                    padding: (9.0, 4.0),
-                                    font_size: 11.5,
-                                    on_click: {
-                                        let st = state.clone();
-                                        move |_| st.active_modal.set(ModalKind::NewChat)
-                                    },
-                                    "+ Chat"
-                                }
-                                Button {
-                                    class: "fg-accent",
-                                    padding: (10.0, 4.0),
-                                    font_size: 11.5,
-                                    font_weight: FontWeight::SemiBold,
-                                    on_click: {
-                                        let st = state.clone();
-                                        move |_| st.navigate(NavDestination::Settings)
-                                    },
-                                    "Settings"
+                                    Button {
+                                        class: "fg-accent-pill",
+                                        padding: (12.0, 5.0),
+                                        font_size: 11.5,
+                                        font_weight: FontWeight::SemiBold,
+                                        on_click: {
+                                            let st = state.clone();
+                                            move |_| st.active_modal.set(ModalKind::NewChat)
+                                        },
+                                        StackPanel {
+                                            orientation: Orientation::Horizontal,
+                                            spacing: 5.0,
+                                            vertical_alignment: VerticalAlignment::Center,
+                                            { vector_icon(ICON_PLUS, 13.5, p.text_on_accent) }
+                                            TextBlock {
+                                                text: "New Chat",
+                                                foreground: ThemePalette::color(p.text_on_accent),
+                                                font_size: 11.5,
+                                                font_weight: FontWeight::SemiBold,
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    // 2. Main Multi-Pane FerroDock Control
-                    Border {
-                        Grid.row: 1,
-                        background: ThemePalette::color(p.window_bg),
-                        padding: (4.0, 2.0, 4.0, 2.0),
-                        { Element::Existing(dock_controller.dock_control().upcast()) }
-                    }
-
-                    // 3. WinUI 3 Bottom Telemetry & Status Bar
-                    Border {
-                        Grid.row: 2,
-                        background: ThemePalette::color(p.header_bg),
-                        border_brush: ThemePalette::color(p.border_subtle),
-                        border_thickness: (0.0, 1.0, 0.0, 0.0),
-                        padding: (12.0, 4.0),
-                        Grid {
-                            column_definitions: [star(1.0), auto()],
-                            StackPanel {
-                                Grid.column: 0,
-                                orientation: Orientation::Horizontal,
-                                spacing: 14.0,
-                                vertical_alignment: VerticalAlignment::Center,
-                                StackPanel {
-                                    orientation: Orientation::Horizontal,
-                                    spacing: 5.0,
-                                    vertical_alignment: VerticalAlignment::Center,
-                                    Border {
-                                        width: 7.0,
-                                        height: 7.0,
-                                        corner_radius: 3.5,
-                                        background: ThemePalette::color(p.online_green),
-                                    }
-                                    TextBlock {
-                                        text: conn_label,
-                                        foreground: ThemePalette::color(p.text_primary),
-                                        font_size: 11.0,
-                                        font_weight: FontWeight::SemiBold,
-                                    }
-                                }
-                                TextBlock {
-                                    text: format!("Active: {active_title}"),
-                                    foreground: ThemePalette::color(p.text_secondary),
-                                    font_size: 11.0,
-                                }
-                                TextBlock {
-                                    text: format!("Unread: {unread_total} · Dock Tabs: {open_tabs}"),
-                                    foreground: ThemePalette::color(p.text_tertiary),
-                                    font_size: 11.0,
-                                }
-                                if let Some(msg) = toast {
-                                    Border {
-                                        background: ThemePalette::color(p.accent_subtle),
-                                        corner_radius: 4.0,
-                                        padding: (7.0, 1.0),
-                                        TextBlock {
-                                            text: msg,
-                                            foreground: ThemePalette::color(p.accent_light),
-                                            font_size: 11.0,
-                                            font_weight: FontWeight::SemiBold,
-                                        }
-                                    }
-                                }
-                            }
-
-                            StackPanel {
-                                Grid.column: 1,
-                                orientation: Orientation::Horizontal,
-                                spacing: 14.0,
-                                margin: (14.0, 0.0, 0.0, 0.0),
-                                vertical_alignment: VerticalAlignment::Center,
-                                TextBlock {
-                                    text: format!(
-                                        "WinUI 3 ({} · {})",
-                                        theme.label(),
-                                        if compact { "Compact" } else { "Normal" }
-                                    ),
-                                    foreground: ThemePalette::color(p.text_secondary),
-                                    font_size: 11.0,
-                                }
-                                TextBlock {
-                                    text: format!("Renderer: {renderer_name}"),
-                                    foreground: ThemePalette::color(p.accent_light),
-                                    font_weight: FontWeight::SemiBold,
-                                    font_size: 11.0,
-                                }
-                            }
+                        // 2. Full-Height Spacious FerroDock Workspace (zero overlapping overlays!)
+                        Border {
+                            Grid.row: 1,
+                            background: ThemePalette::color(p.window_bg),
+                            { Element::Existing(dock_controller.dock_control().upcast()) }
                         }
                     }
                 }
-            }
             }
         }
     };

@@ -506,7 +506,7 @@ pub fn initial_chats() -> Vec<Chat> {
                         bytes: arch_pdf.bytes.clone(),
                     }),
                     reactions: vec![
-                        Reaction { emoji: "⬒".to_string(), count: 16, chosen_by_me: true },
+                        Reaction { emoji: "⭐".to_string(), count: 16, chosen_by_me: true },
                         Reaction { emoji: "😀".to_string(), count: 11, chosen_by_me: false },
                     ],
                     inline_keyboard: vec![],
@@ -609,7 +609,7 @@ pub fn initial_chats() -> Vec<Chat> {
                         listened: false,
                     }),
                     reactions: vec![
-                        Reaction { emoji: "◆".to_string(), count: 14, chosen_by_me: false },
+                        Reaction { emoji: "♥".to_string(), count: 14, chosen_by_me: false },
                         Reaction { emoji: "★".to_string(), count: 11, chosen_by_me: true },
                     ],
                     inline_keyboard: vec![],
@@ -667,8 +667,8 @@ pub fn initial_chats() -> Vec<Chat> {
                         bytes: winui_pdf.bytes.clone(),
                     }),
                     reactions: vec![
-                        Reaction { emoji: "❖".to_string(), count: 24, chosen_by_me: true },
-                        Reaction { emoji: "◆".to_string(), count: 15, chosen_by_me: false },
+                        Reaction { emoji: "⭐".to_string(), count: 24, chosen_by_me: true },
+                        Reaction { emoji: "♥".to_string(), count: 15, chosen_by_me: false },
                     ],
                     inline_keyboard: vec![],
                     status: DeliveryStatus::Read,
@@ -861,10 +861,10 @@ pub fn initial_chats() -> Vec<Chat> {
                     inline_keyboard: vec![
                         vec![
                             InlineButton { text: "🦀 Generate Rust Snippet".to_string(), callback_data: "bot:gen_code".to_string(), accent: true },
-                            InlineButton { text: "⬒ Send PDF Report".to_string(), callback_data: "bot:send_pdf".to_string(), accent: false },
+                            InlineButton { text: "Send PDF Report".to_string(), callback_data: "bot:send_pdf".to_string(), accent: false },
                         ],
                         vec![
-                            InlineButton { text: "◆ Workspace Stats".to_string(), callback_data: "bot:stats".to_string(), accent: false },
+                            InlineButton { text: "Workspace Stats".to_string(), callback_data: "bot:stats".to_string(), accent: false },
                             InlineButton { text: "★ Launch Quick Poll".to_string(), callback_data: "bot:poll".to_string(), accent: false },
                         ],
                     ],
@@ -1130,7 +1130,7 @@ pub fn initial_chats() -> Vec<Chat> {
                         bytes: sec_pdf.bytes.clone(),
                     }),
                     reactions: vec![
-                        Reaction { emoji: "◆".to_string(), count: 2, chosen_by_me: true },
+                        Reaction { emoji: "⭐".to_string(), count: 2, chosen_by_me: true },
                     ],
                     inline_keyboard: vec![],
                     status: DeliveryStatus::Read,

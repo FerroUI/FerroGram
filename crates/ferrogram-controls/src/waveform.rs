@@ -148,9 +148,9 @@ pub fn VoiceNotePlayer(
                     vertical_alignment: VerticalAlignment::Center,
                     Button {
                         class: "fg-accent",
-                        width: 34.0,
-                        height: 34.0,
-                        corner_radius: 17.0,
+                        width: 36.0,
+                        height: 36.0,
+                        corner_radius: 18.0,
                         padding: 0.0,
                         on_click: move |_| {
                             let next = !playing.get();
@@ -159,7 +159,17 @@ pub fn VoiceNotePlayer(
                                 progress.update(|v| *v = (*v + 0.18).fract().max(0.15));
                             }
                         },
-                        if playing.get() { "▪▪" } else { "▶" }
+                        {
+                            crate::icons::vector_icon(
+                                if playing.get() {
+                                    crate::icons::ICON_PAUSE
+                                } else {
+                                    crate::icons::ICON_PLAY
+                                },
+                                16.0,
+                                0xFFFFFFFF,
+                            )
+                        }
                     }
                     StackPanel {
                         spacing: 3.0,

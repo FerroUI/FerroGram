@@ -314,10 +314,10 @@ fn index_workspace_attachments(
 
 fn preset_from_name(name: &str) -> WorkspacePreset {
     match name.to_ascii_lowercase().as_str() {
-        "classic" | "telegramclassic" => WorkspacePreset::TelegramClassic,
-        "docs" | "pdf" | "documentstudio" => WorkspacePreset::DocumentStudio,
+        "ide" | "dev" | "dev ide" | "split ide" | "developeride" => WorkspacePreset::DeveloperIde,
+        "docs" | "pdf" | "docs studio" | "documentstudio" => WorkspacePreset::DocumentStudio,
         "focus" | "focuschat" => WorkspacePreset::FocusChat,
-        _ => WorkspacePreset::DeveloperIde,
+        _ => WorkspacePreset::TelegramClassic,
     }
 }
 
@@ -340,7 +340,7 @@ impl AppState {
         let initial_preset = INITIAL_PRESET
             .with(|s| *s.borrow())
             .or_else(|| saved.as_ref().map(|p| preset_from_name(&p.layout_preset)))
-            .unwrap_or(WorkspacePreset::DeveloperIde);
+            .unwrap_or(WorkspacePreset::TelegramClassic);
 
         let initial_compact = saved.as_ref().map(|p| p.compact_density).unwrap_or(false);
         let (init_w, init_h) = INITIAL_VIEWPORT.with(|s| *s.borrow());

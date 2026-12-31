@@ -65,8 +65,8 @@ impl WorkspacePreset {
 
     pub fn short_label(self) -> &'static str {
         match self {
-            Self::TelegramClassic => "Classic",
-            Self::DeveloperIde => "Dev IDE",
+            Self::TelegramClassic => "Telegram",
+            Self::DeveloperIde => "Split IDE",
             Self::DocumentStudio => "Docs Studio",
             Self::FocusChat => "Focus",
         }
@@ -240,24 +240,6 @@ impl FactoryImpl for FerroGramDockFactory {
             Some(contacts_tool.clone()),
         ])));
 
-        let right_dock = ToolDock::new();
-        right_dock.set_id("RightTools".to_string());
-        right_dock.set_proportion(0.24);
-        right_dock.set_alignment(Alignment::Right);
-        right_dock.set_active_dockable(Some(files_tool.clone()));
-        right_dock.set_visible_dockables(Some(this.create_list(vec![
-            Some(files_tool.clone()),
-            Some(search_tool.clone()),
-            Some(telemetry_tool.clone()),
-        ])));
-
-        let bottom_dock = ToolDock::new();
-        bottom_dock.set_id("BottomTools".to_string());
-        bottom_dock.set_proportion(0.16);
-        bottom_dock.set_alignment(Alignment::Bottom);
-        bottom_dock.set_active_dockable(Some(voice_tool.clone()));
-        bottom_dock.set_visible_dockables(Some(this.create_list(vec![Some(voice_tool.clone())])));
-
         let primary_docs = DocumentDock::new();
         primary_docs.set_id("PrimaryDocuments".to_string());
         primary_docs.set_is_collapsable(false);
@@ -276,7 +258,11 @@ impl FactoryImpl for FerroGramDockFactory {
 
         match preset {
             WorkspacePreset::TelegramClassic => {
-                primary_docs.set_proportion(0.84);
+                // Spacious, unmistakable Telegram Desktop 2-pane workspace:
+                // Left Chats/Contacts (24%) + Full-Width Active Chat (76%) with FerroText / PDF / Markdown tabs,
+                // while Shared Files, Global Search, Telemetry, and Voice Stage stay cleanly edge-pinned on demand!
+                left_dock.set_proportion(0.24);
+                primary_docs.set_proportion(0.76);
                 primary_docs.set_active_dockable(Some(chat_doc.clone()));
                 primary_docs.set_visible_dockables(Some(this.create_list(vec![
                     Some(chat_doc),
@@ -285,38 +271,34 @@ impl FactoryImpl for FerroGramDockFactory {
                     Some(md_doc),
                 ])));
 
-                let center_col = ProportionalDock::new();
-                center_col.set_orientation(Orientation::Vertical);
-                center_col.set_proportion(0.52);
-                center_col.set_visible_dockables(Some(this.create_list(vec![
-                    Some(primary_docs.clone() as Rc<dyn IDockable>),
-                    Some(ProportionalDockSplitter::new() as Rc<dyn IDockable>),
-                    Some(bottom_dock as Rc<dyn IDockable>),
-                ])));
-
                 main_layout.set_visible_dockables(Some(this.create_list(vec![
                     Some(left_dock as Rc<dyn IDockable>),
                     Some(ProportionalDockSplitter::new() as Rc<dyn IDockable>),
-                    Some(center_col as Rc<dyn IDockable>),
-                    Some(ProportionalDockSplitter::new() as Rc<dyn IDockable>),
-                    Some(right_dock as Rc<dyn IDockable>),
+                    Some(primary_docs.clone() as Rc<dyn IDockable>),
                 ])));
 
                 root.set_left_pinned_dockables(Some(this.create_list(Vec::new())));
-                root.set_right_pinned_dockables(Some(this.create_list(Vec::new())));
+                root.set_right_pinned_dockables(Some(this.create_list(vec![
+                    Some(files_tool),
+                    Some(search_tool),
+                    Some(telemetry_tool),
+                ])));
                 root.set_top_pinned_dockables(Some(this.create_list(Vec::new())));
-                root.set_bottom_pinned_dockables(Some(this.create_list(Vec::new())));
+                root.set_bottom_pinned_dockables(Some(this.create_list(vec![Some(voice_tool)])));
             }
             WorkspacePreset::DeveloperIde => {
-                // Split center: Chat on left + FerroText / PDF / Markdown on right!
-                primary_docs.set_proportion(0.48);
+                // Spacious 3-pane Developer Split: Chats (23.5%) + Active Chat (36%) + FerroText/PDF/MD (40.5%),
+                // with Shared Files, Search, Telemetry, and Voice Stage cleanly edge-pinned!
+                left_dock.set_proportion(0.235);
+
+                primary_docs.set_proportion(0.47);
                 primary_docs.set_active_dockable(Some(chat_doc.clone()));
                 primary_docs.set_visible_dockables(Some(this.create_list(vec![Some(chat_doc)])));
 
                 let secondary = DocumentDock::new();
                 secondary.set_id("SecondaryDocuments".to_string());
                 secondary.set_is_collapsable(false);
-                secondary.set_proportion(0.52);
+                secondary.set_proportion(0.53);
                 secondary.set_active_dockable(Some(code_doc.clone()));
                 secondary.set_visible_dockables(Some(this.create_list(vec![
                     Some(code_doc),
@@ -327,40 +309,31 @@ impl FactoryImpl for FerroGramDockFactory {
 
                 let split_docs = ProportionalDock::new();
                 split_docs.set_orientation(Orientation::Horizontal);
-                split_docs.set_proportion(0.84);
+                split_docs.set_proportion(0.765);
                 split_docs.set_visible_dockables(Some(this.create_list(vec![
                     Some(primary_docs.clone() as Rc<dyn IDockable>),
                     Some(ProportionalDockSplitter::new() as Rc<dyn IDockable>),
                     Some(secondary as Rc<dyn IDockable>),
                 ])));
 
-                let center_col = ProportionalDock::new();
-                center_col.set_orientation(Orientation::Vertical);
-                center_col.set_proportion(0.56);
-                center_col.set_visible_dockables(Some(this.create_list(vec![
-                    Some(split_docs as Rc<dyn IDockable>),
-                    Some(ProportionalDockSplitter::new() as Rc<dyn IDockable>),
-                    Some(bottom_dock as Rc<dyn IDockable>),
-                ])));
-
-                left_dock.set_proportion(0.22);
-                right_dock.set_proportion(0.22);
                 main_layout.set_visible_dockables(Some(this.create_list(vec![
                     Some(left_dock as Rc<dyn IDockable>),
                     Some(ProportionalDockSplitter::new() as Rc<dyn IDockable>),
-                    Some(center_col as Rc<dyn IDockable>),
-                    Some(ProportionalDockSplitter::new() as Rc<dyn IDockable>),
-                    Some(right_dock as Rc<dyn IDockable>),
+                    Some(split_docs as Rc<dyn IDockable>),
                 ])));
 
                 root.set_left_pinned_dockables(Some(this.create_list(Vec::new())));
-                root.set_right_pinned_dockables(Some(this.create_list(Vec::new())));
+                root.set_right_pinned_dockables(Some(this.create_list(vec![
+                    Some(files_tool),
+                    Some(search_tool),
+                    Some(telemetry_tool),
+                ])));
                 root.set_top_pinned_dockables(Some(this.create_list(Vec::new())));
-                root.set_bottom_pinned_dockables(Some(this.create_list(Vec::new())));
+                root.set_bottom_pinned_dockables(Some(this.create_list(vec![Some(voice_tool)])));
             }
             WorkspacePreset::DocumentStudio => {
-                // Wide Split: Chats on left, Chat + PDF Viewer/Markdown Studio side-by-side!
-                left_dock.set_proportion(0.21);
+                // Wide Split: Chats on left (23.5%), Chat + PDF Viewer/Markdown Studio side-by-side!
+                left_dock.set_proportion(0.235);
                 left_dock.set_visible_dockables(Some(this.create_list(vec![
                     Some(chats_tool),
                     Some(files_tool),
@@ -385,7 +358,7 @@ impl FactoryImpl for FerroGramDockFactory {
 
                 let docs_row = ProportionalDock::new();
                 docs_row.set_orientation(Orientation::Horizontal);
-                docs_row.set_proportion(0.79);
+                docs_row.set_proportion(0.765);
                 docs_row.set_visible_dockables(Some(this.create_list(vec![
                     Some(primary_docs.clone() as Rc<dyn IDockable>),
                     Some(ProportionalDockSplitter::new() as Rc<dyn IDockable>),
