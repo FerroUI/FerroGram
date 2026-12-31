@@ -38,15 +38,23 @@ pub struct ChatTreeRow {
 }
 
 impl ChatTreeRow {
-    fn from_chat(chat: &Chat, active_chat_id: ChatId) -> Rc<Self> {
+    fn from_chat(chat: &Chat, active_chat_id: ChatId, touch_friendly: bool) -> Rc<Self> {
         let truncate = |s: &str, max_chars: usize| -> String {
             let clean = s.replace("**", "").replace('`', "");
             if clean.chars().count() > max_chars {
-                format!("{}…", clean.chars().take(max_chars.saturating_sub(1)).collect::<String>())
+                format!(
+                    "{}…",
+                    clean
+                        .chars()
+                        .take(max_chars.saturating_sub(1))
+                        .collect::<String>()
+                )
             } else {
                 clean
             }
         };
+        let title_limit = if touch_friendly { 28 } else { 19 };
+        let preview_limit = if touch_friendly { 42 } else { 23 };
 
         let children: Vec<Rc<ChatTreeRow>> = chat
             .topics
@@ -55,8 +63,8 @@ impl ChatTreeRow {
                 Rc::new(ChatTreeRow {
                     chat_id: chat.id,
                     topic_id: Some(t.id),
-                    title: format!("# {}", truncate(&t.title, 18)),
-                    preview: truncate(&t.last_message_preview, 21),
+                    title: format!("# {}", truncate(&t.title, title_limit)),
+                    preview: truncate(&t.last_message_preview, preview_limit),
                     timestamp: t.last_timestamp.clone(),
                     initials: t.icon_badge.clone(),
                     avatar_color: t.icon_color,
@@ -75,8 +83,8 @@ impl ChatTreeRow {
         Rc::new(ChatTreeRow {
             chat_id: chat.id,
             topic_id: None,
-            title: truncate(&chat.title, 19),
-            preview: truncate(&chat.last_preview(), 23),
+            title: truncate(&chat.title, title_limit),
+            preview: truncate(&chat.last_preview(), preview_limit),
             timestamp: chat.last_timestamp(),
             initials: chat.initials.clone(),
             avatar_color: chat.avatar_color,
@@ -108,6 +116,7 @@ pub fn ChatTreeGrid(
     chats: Vec<Chat>,
     active_chat_id: ChatId,
     theme: ThemePreset,
+    touch_friendly: bool,
     on_select_folder: FolderSelectCallback,
     on_select_chat: ChatSelectCallback,
 ) -> Element {
@@ -122,28 +131,44 @@ pub fn ChatTreeGrid(
                 || c.title.to_ascii_lowercase().contains(&q)
                 || c.username.to_ascii_lowercase().contains(&q)
                 || c.last_preview().to_ascii_lowercase().contains(&q)
-                || c.topics.iter().any(|t| t.title.to_ascii_lowercase().contains(&q))
+                || c.topics
+                    .iter()
+                    .any(|t| t.title.to_ascii_lowercase().contains(&q))
         })
-        .map(|c| ChatTreeRow::from_chat(c, active_chat_id))
+        .map(|c| ChatTreeRow::from_chat(c, active_chat_id, touch_friendly))
         .collect();
 
     let count_label = format!("{} chats", rows.len());
+    let is_empty = rows.is_empty();
 
     // Build hierarchical TreeDataGrid source with custom declarative templates
     let models = Rc::new(FerroList::from_items(rows)) as Models<ChatTreeRow>;
     let main_col = TreeDataGridTemplateColumn::new();
     main_col.set_cell_template(Some(template(move |row: ChatTreeRow| {
         let is_topic = row.topic_id.is_some();
-        let avatar_size = if is_topic { 22.0 } else { 32.0 };
-        let title_size = if is_topic { 11.5 } else { 12.5 };
+        let avatar_size = if is_topic {
+            if touch_friendly { 28.0 } else { 22.0 }
+        } else if touch_friendly {
+            40.0
+        } else {
+            32.0
+        };
+        let title_size = if is_topic {
+            if touch_friendly { 13.0 } else { 11.5 }
+        } else if touch_friendly {
+            14.5
+        } else {
+            12.5
+        };
+        let preview_size = if touch_friendly { 12.0 } else { 10.5 };
         rsx! {
             Grid {
                 column_definitions: [auto(), star(1.0), auto()],
-                margin: (2.0, 4.0, 6.0, 4.0),
+                margin: if touch_friendly { (4.0, 8.0, 8.0, 8.0) } else { (2.0, 4.0, 6.0, 4.0) },
                 vertical_alignment: VerticalAlignment::Center,
                 Border {
                     Grid.column: 0,
-                    margin: (0.0, 0.0, 8.0, 0.0),
+                    margin: (0.0, 0.0, 10.0, 0.0),
                     vertical_alignment: VerticalAlignment::Center,
                     AvatarBadge {
                         initials: row.initials.clone(),
@@ -159,7 +184,7 @@ pub fn ChatTreeGrid(
                     clip_to_bounds: true,
                     vertical_alignment: VerticalAlignment::Center,
                     StackPanel {
-                        spacing: 1.5,
+                        spacing: if touch_friendly { 3.0 } else { 1.5 },
                         vertical_alignment: VerticalAlignment::Center,
                         StackPanel {
                             orientation: Orientation::Horizontal,
@@ -183,41 +208,41 @@ pub fn ChatTreeGrid(
                                     text: "✓",
                                     foreground: ThemePalette::color(p.accent_light),
                                     font_weight: FontWeight::Bold,
-                                    font_size: 10.5,
+                                    font_size: 11.0,
                                 }
                             }
                             if row.is_pinned {
                                 TextBlock {
                                     text: "★",
                                     foreground: ThemePalette::color(p.accent_light),
-                                    font_size: 9.5,
+                                    font_size: 10.0,
                                 }
                             }
                             if row.is_muted {
                                 TextBlock {
                                     text: "∅",
                                     foreground: ThemePalette::color(p.text_tertiary),
-                                    font_size: 9.5,
+                                    font_size: 10.0,
                                 }
                             }
                         }
                         TextBlock {
                             text: row.preview.clone(),
                             foreground: ThemePalette::color(p.text_secondary),
-                            font_size: 10.5,
+                            font_size: preview_size,
                         }
                     }
                 }
                 StackPanel {
                     Grid.column: 2,
-                    spacing: 2.0,
-                    margin: (6.0, 0.0, 2.0, 0.0),
+                    spacing: 3.0,
+                    margin: (8.0, 0.0, 2.0, 0.0),
                     horizontal_alignment: HorizontalAlignment::Right,
                     vertical_alignment: VerticalAlignment::Center,
                     TextBlock {
                         text: row.timestamp.clone(),
                         foreground: ThemePalette::color(p.text_tertiary),
-                        font_size: 10.0,
+                        font_size: if touch_friendly { 11.0 } else { 10.0 },
                         horizontal_alignment: HorizontalAlignment::Right,
                     }
                     if row.unread_count > 0 {
@@ -227,14 +252,14 @@ pub fn ChatTreeGrid(
                             } else {
                                 ThemePalette::color(p.badge_unread_bg)
                             },
-                            corner_radius: 9.0,
-                            padding: (5.5, 1.0),
+                            corner_radius: 10.0,
+                            padding: if touch_friendly { (7.0, 2.0) } else { (5.5, 1.0) },
                             horizontal_alignment: HorizontalAlignment::Right,
                             TextBlock {
                                 text: row.unread_count.to_string(),
                                 foreground: ThemePalette::color(p.text_on_accent),
                                 font_weight: FontWeight::Bold,
-                                font_size: 9.5,
+                                font_size: if touch_friendly { 10.5 } else { 9.5 },
                             }
                         }
                     }
@@ -245,7 +270,11 @@ pub fn ChatTreeGrid(
 
     let source = HierarchicalTreeDataGridSource::new(models)
         .with_hierarchical_expander_column(
-            Some(Rc::new("Chats & Forum Topics".to_string())),
+            Some(Rc::new(if touch_friendly {
+                "Chats".to_string()
+            } else {
+                "Chats & Forum Topics".to_string()
+            })),
             &main_col,
             |row: &Rc<ChatTreeRow>| row.child_models(),
             |o| {
@@ -274,33 +303,36 @@ pub fn ChatTreeGrid(
             // Search & Filter Header
             Border {
                 Grid.row: 0,
-                padding: (10.0, 8.0),
+                padding: if touch_friendly { (12.0, 10.0) } else { (10.0, 8.0) },
                 border_brush: ThemePalette::color(p.border_subtle),
                 border_thickness: (0.0, 0.0, 0.0, 1.0),
                 StackPanel {
                     spacing: 6.0,
-                    DockPanel {
-                        TextBlock {
-                            DockPanel.dock: Dock::Right,
-                            text: count_label,
-                            foreground: ThemePalette::color(p.text_tertiary),
-                            font_size: 10.5,
-                            vertical_alignment: VerticalAlignment::Center,
-                        }
-                        TextBlock {
-                            text: "CONVERSATIONS (TREEDATAGRID)",
-                            foreground: ThemePalette::color(p.text_tertiary),
-                            font_weight: FontWeight::Bold,
-                            font_size: 10.0,
-                            vertical_alignment: VerticalAlignment::Center,
+                    if !touch_friendly {
+                        DockPanel {
+                            TextBlock {
+                                DockPanel.dock: Dock::Right,
+                                text: count_label,
+                                foreground: ThemePalette::color(p.text_tertiary),
+                                font_size: 10.5,
+                                vertical_alignment: VerticalAlignment::Center,
+                            }
+                            TextBlock {
+                                text: "CONVERSATIONS (TREEDATAGRID)",
+                                foreground: ThemePalette::color(p.text_tertiary),
+                                font_weight: FontWeight::Bold,
+                                font_size: 10.0,
+                                vertical_alignment: VerticalAlignment::Center,
+                            }
                         }
                     }
                     TextBox {
                         class: "fg-input",
-                        placeholder_text: "Filter chats, @handles, topics...",
+                        min_height: if touch_friendly { 40.0 } else { 30.0 },
+                        placeholder_text: "Search chats, @handles, topics...",
                         text: filter.two_way(),
-                        font_size: 12.0,
-                        padding: (8.0, 5.0),
+                        font_size: if touch_friendly { 14.0 } else { 12.0 },
+                        padding: if touch_friendly { (12.0, 8.0) } else { (8.0, 5.0) },
                     }
                 }
             }
@@ -311,16 +343,17 @@ pub fn ChatTreeGrid(
                 background: ThemePalette::color(p.header_bg),
                 border_brush: ThemePalette::color(p.border_subtle),
                 border_thickness: (0.0, 0.0, 0.0, 1.0),
-                padding: (8.0, 5.0),
+                padding: if touch_friendly { (10.0, 6.0) } else { (8.0, 5.0) },
                 WrapPanel {
                     orientation: Orientation::Horizontal,
                     for folder in &folders {
                         Button {
                             key: folder.id.0 as i64,
                             class: if folder.id == active_folder { "fg-pill-active" } else { "fg-ghost" },
-                            padding: (7.0, 2.0),
-                            margin: (0.0, 2.0, 4.0, 2.0),
-                            font_size: 11.0,
+                            min_height: if touch_friendly { 34.0 } else { 24.0 },
+                            padding: if touch_friendly { (11.0, 5.0) } else { (7.0, 2.0) },
+                            margin: (0.0, 2.0, 5.0, 2.0),
+                            font_size: if touch_friendly { 12.5 } else { 11.0 },
                             on_click: {
                                 let fid = folder.id;
                                 let cb = on_select_folder.clone();
@@ -332,14 +365,37 @@ pub fn ChatTreeGrid(
                 }
             }
 
-            // Virtualized Hierarchical TreeDataGrid
+            // Virtualized Hierarchical TreeDataGrid (or clean empty state while syncing live Telegram)
             Border {
                 Grid.row: 2,
                 background: ThemePalette::color(p.sidebar_bg),
-                TreeDataGrid {
-                    source: source_ref,
-                    can_user_resize_columns: true,
-                    can_user_sort_columns: false,
+                if is_empty {
+                    Border {
+                        padding: (20.0, 28.0),
+                        StackPanel {
+                            spacing: 6.0,
+                            horizontal_alignment: HorizontalAlignment::Center,
+                            TextBlock {
+                                text: "No conversations in this folder",
+                                foreground: ThemePalette::color(p.text_primary),
+                                font_weight: FontWeight::SemiBold,
+                                font_size: 14.0,
+                                horizontal_alignment: HorizontalAlignment::Center,
+                            }
+                            TextBlock {
+                                text: "Live Telegram dialogs appear here automatically once synced.",
+                                foreground: ThemePalette::color(p.text_secondary),
+                                font_size: 12.0,
+                                horizontal_alignment: HorizontalAlignment::Center,
+                            }
+                        }
+                    }
+                } else {
+                    TreeDataGrid {
+                        source: source_ref,
+                        can_user_resize_columns: !touch_friendly,
+                        can_user_sort_columns: false,
+                    }
                 }
             }
         }

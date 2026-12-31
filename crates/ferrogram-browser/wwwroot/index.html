@@ -4,8 +4,12 @@
 <head>
     <title>FerroGram — Telegram Client for FerroUI ProGPU</title>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content">
-    <meta name="description" content="Full-featured Telegram client built with FerroUI declarative Rust, ProGPU WebGPU, FerroDock, TreeDataGrid, FerroText, Markdown, PDF Viewer, and a custom WinUI 3 theme.">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="theme-color" content="#111620">
+    <meta name="description" content="Full-featured mobile & desktop Telegram client built with FerroUI declarative Rust, pure-Rust MTProto 2.0, ProGPU WebGPU, WinUI 3 NavigationView, FerroDock, TreeDataGrid, FerroText, Markdown, and PDF Viewer.">
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <link rel="stylesheet" href="./app.css" />
     <link rel="modulepreload" href="./main.js" />
@@ -15,7 +19,7 @@
     <link rel="preload" href="./ferrogram_browser.wasm" as="fetch" type="application/wasm" crossorigin />
 </head>
 
-<body style="margin: 0; overflow: hidden">
+<body>
 <div id="out">
     <div class="ferroui-splash">
         <div class="ferroui-splash-inner">
@@ -31,7 +35,7 @@
             </svg>
             <div>
                 <h2>FerroGram</h2>
-                <p>Booting ProGPU WebGPU · WinUI 3 · FerroDock&hellip;</p>
+                <p>Booting MTProto 2.0 · ProGPU WebGPU · WinUI 3&hellip;</p>
             </div>
         </div>
     </div>

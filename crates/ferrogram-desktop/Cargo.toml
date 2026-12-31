@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 ferrogram-app = { workspace = true }
 ferrogram-core = { workspace = true }
+ferrogram-mtproto = { workspace = true }
 ferroui-base = { workspace = true }
 ferroui-controls = { workspace = true }
 ferroui-headless = { workspace = true }

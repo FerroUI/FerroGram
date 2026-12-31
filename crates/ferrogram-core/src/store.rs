@@ -33,7 +33,7 @@ impl Default for TelegramWorkspace {
 }
 
 impl TelegramWorkspace {
-    /// Creates a freshly seeded, immediately usable Telegram workspace.
+    /// Creates a freshly seeded demo workspace (enabled only via the Settings -> Demo Mode switch).
     pub fn new() -> Self {
         let users = initial_users();
         let current_user = users[0].clone();
@@ -55,6 +55,63 @@ impl TelegramWorkspace {
             next_chat_id: 2_000,
             next_event_id: 100,
             clock_minute: 31,
+        }
+    }
+
+    /// Creates a clean, empty real-Telegram workspace with zero seeded demo data.
+    /// Populated exclusively from live Telegram MTProto 2.0 dialogs, messages, and contacts.
+    pub fn new_live_empty() -> Self {
+        Self {
+            current_user: User {
+                id: UserId(0),
+                first_name: "Telegram".to_string(),
+                last_name: "User".to_string(),
+                username: String::new(),
+                phone: String::new(),
+                bio: String::new(),
+                avatar_color: 0xFF2AABEE,
+                initials: "TG".to_string(),
+                presence: PeerPresence::Recently,
+                is_verified: false,
+                is_premium: false,
+                is_bot: false,
+                has_story: false,
+                mutual_groups: 0,
+            },
+            users: Vec::new(),
+            folders: vec![
+                ChatFolder {
+                    id: FOLDER_ALL,
+                    name: "All Chats".to_string(),
+                    badge: "ALL".to_string(),
+                    include_archived: false,
+                },
+                ChatFolder {
+                    id: FOLDER_ARCHIVED,
+                    name: "Archived".to_string(),
+                    badge: "ARC".to_string(),
+                    include_archived: true,
+                },
+            ],
+            chats: Vec::new(),
+            active_folder_id: FOLDER_ALL,
+            active_chat_id: ChatId(0),
+            voice_call: VoiceCallState {
+                active: false,
+                chat_id: ChatId(0),
+                title: "Voice Stage".to_string(),
+                elapsed_secs: 0,
+                self_muted: true,
+                self_deafened: false,
+                screen_sharing: false,
+                participants: Vec::new(),
+            },
+            connection_mode: ConnectionMode::Disconnected,
+            activity_log: Vec::new(),
+            next_message_id: 1,
+            next_chat_id: 1,
+            next_event_id: 1,
+            clock_minute: 0,
         }
     }
 

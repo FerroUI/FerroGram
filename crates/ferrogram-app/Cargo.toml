@@ -14,11 +14,13 @@ ferrogram-controls = { workspace = true }
 ferrogram-core = { workspace = true }
 ferrogram-dock = { workspace = true }
 ferrogram-markdown = { workspace = true }
+ferrogram-mtproto = { workspace = true }
 ferrogram-pdf = { workspace = true }
 ferrogram-theme = { workspace = true }
 ferroui-base = { workspace = true }
 ferroui-controls = { workspace = true }
 ferroui-view = { workspace = true, features = ["treedatagrid", "markdown"] }
+serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 
 [dev-dependencies]

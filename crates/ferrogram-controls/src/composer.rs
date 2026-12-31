@@ -34,6 +34,7 @@ pub fn MessageComposer(
     reply_to: Option<ReplyPreview>,
     editing: Option<(MessageId, String)>,
     theme: ThemePreset,
+    compact_mode: bool,
     on_submit: ComposerSubmitCallback,
     on_cancel_context: CancelContextCallback,
 ) -> Element {
@@ -43,6 +44,7 @@ pub fn MessageComposer(
     let show_preview = use_signal(|| false);
     let show_emojis = use_signal(|| false);
     let show_attach = use_signal(|| false);
+    let show_format = use_signal(|| false);
     let schedule_mode = use_signal(|| false);
 
     // Sync composer text when entering edit mode
@@ -90,12 +92,15 @@ pub fn MessageComposer(
         }
     };
 
+    let format_bar_visible = !compact_mode || show_format.get();
+    let btn_min_h = if compact_mode { 40.0 } else { 34.0 };
+
     rsx! {
         Border {
             background: ThemePalette::color(p.header_bg),
             border_brush: ThemePalette::color(p.border_subtle),
             border_thickness: (0.0, 1.0, 0.0, 0.0),
-            padding: (12.0, 8.0),
+            padding: if compact_mode { (8.0, 6.0) } else { (12.0, 8.0) },
             StackPanel {
                 spacing: 6.0,
 
@@ -111,7 +116,7 @@ pub fn MessageComposer(
                             Button {
                                 DockPanel.dock: Dock::Right,
                                 class: "fg-ghost",
-                                padding: (6.0, 2.0),
+                                padding: (8.0, 3.0),
                                 on_click: {
                                     let cancel = on_cancel_context.clone();
                                     move |_| {
@@ -141,7 +146,7 @@ pub fn MessageComposer(
                             Button {
                                 DockPanel.dock: Dock::Right,
                                 class: "fg-ghost",
-                                padding: (6.0, 2.0),
+                                padding: (8.0, 3.0),
                                 on_click: {
                                     let cancel = on_cancel_context.clone();
                                     move |_| (cancel.0)()
@@ -205,7 +210,8 @@ pub fn MessageComposer(
                                 Button {
                                     key: em_entry.0,
                                     class: "fg-ghost",
-                                    padding: (6.0, 3.0),
+                                    min_height: 36.0,
+                                    padding: (8.0, 4.0),
                                     font_size: 15.0,
                                     on_click: {
                                         let em = *em_entry.1;
@@ -218,7 +224,7 @@ pub fn MessageComposer(
                     }
                 }
 
-                // Quick Attachment Tray (Code, PDF, Poll, Voice)
+                // Quick Attachment Tray (WrapPanel prevents narrow overflow!)
                 if show_attach.get() {
                     Border {
                         background: ThemePalette::color(p.surface_bg),
@@ -226,12 +232,13 @@ pub fn MessageComposer(
                         border_thickness: 1.0,
                         corner_radius: 8.0,
                         padding: (8.0, 6.0),
-                        StackPanel {
+                        WrapPanel {
                             orientation: Orientation::Horizontal,
-                            spacing: 8.0,
                             Button {
                                 class: "fg-pill",
-                                padding: (9.0, 4.0),
+                                min_height: 36.0,
+                                padding: (10.0, 5.0),
+                                margin: (0.0, 0.0, 6.0, 4.0),
                                 font_size: 11.5,
                                 on_click: {
                                     let on_submit = on_submit.clone();
@@ -258,7 +265,9 @@ pub fn MessageComposer(
                             }
                             Button {
                                 class: "fg-pill",
-                                padding: (9.0, 4.0),
+                                min_height: 36.0,
+                                padding: (10.0, 5.0),
+                                margin: (0.0, 0.0, 6.0, 4.0),
                                 font_size: 11.5,
                                 on_click: {
                                     let on_submit = on_submit.clone();
@@ -288,7 +297,9 @@ pub fn MessageComposer(
                             }
                             Button {
                                 class: "fg-pill",
-                                padding: (9.0, 4.0),
+                                min_height: 36.0,
+                                padding: (10.0, 5.0),
+                                margin: (0.0, 0.0, 6.0, 4.0),
                                 font_size: 11.5,
                                 on_click: {
                                     let on_submit = on_submit.clone();
@@ -322,7 +333,9 @@ pub fn MessageComposer(
                             }
                             Button {
                                 class: "fg-pill",
-                                padding: (9.0, 4.0),
+                                min_height: 36.0,
+                                padding: (10.0, 5.0),
+                                margin: (0.0, 0.0, 6.0, 4.0),
                                 font_size: 11.5,
                                 on_click: {
                                     let on_submit = on_submit.clone();
@@ -351,16 +364,14 @@ pub fn MessageComposer(
                     }
                 }
 
-                // Markdown Formatting Mini-Bar
-                Grid {
-                    column_definitions: [star(1.0), auto()],
-                    StackPanel {
-                        Grid.column: 0,
+                // Markdown Formatting Mini-Bar (WrapPanel — zero button collisions at any width!)
+                if format_bar_visible {
+                    WrapPanel {
                         orientation: Orientation::Horizontal,
-                        spacing: 4.0,
                         Button {
                             class: "fg-ghost",
-                            padding: (6.0, 2.0),
+                            padding: (7.0, 3.0),
+                            margin: (0.0, 0.0, 4.0, 2.0),
                             font_size: 11.0,
                             font_weight: FontWeight::Bold,
                             on_click: move |_| draft.update(|s| s.push_str("**bold**")),
@@ -368,56 +379,59 @@ pub fn MessageComposer(
                         }
                         Button {
                             class: "fg-ghost",
-                            padding: (6.0, 2.0),
+                            padding: (7.0, 3.0),
+                            margin: (0.0, 0.0, 4.0, 2.0),
                             font_size: 11.0,
                             on_click: move |_| draft.update(|s| s.push_str("*italic*")),
                             "I"
                         }
                         Button {
                             class: "fg-ghost",
-                            padding: (6.0, 2.0),
+                            padding: (7.0, 3.0),
+                            margin: (0.0, 0.0, 4.0, 2.0),
                             font_size: 11.0,
                             on_click: move |_| draft.update(|s| s.push_str("`code`")),
                             "</>"
                         }
                         Button {
                             class: "fg-ghost",
-                            padding: (6.0, 2.0),
+                            padding: (7.0, 3.0),
+                            margin: (0.0, 0.0, 4.0, 2.0),
                             font_size: 11.0,
                             on_click: move |_| draft.update(|s| s.push_str("||spoiler||")),
                             "||"
                         }
                         Button {
                             class: if show_preview.get() { "fg-pill-active" } else { "fg-ghost" },
-                            padding: (7.0, 2.0),
+                            padding: (8.0, 3.0),
+                            margin: (0.0, 0.0, 4.0, 2.0),
                             font_size: 11.0,
                             on_click: move |_| show_preview.update(|v| *v = !*v),
-                            "Preview MD"
+                            "Preview"
                         }
-                    }
-                    StackPanel {
-                        Grid.column: 1,
-                        orientation: Orientation::Horizontal,
-                        spacing: 4.0,
                         Button {
                             class: if schedule_mode.get() { "fg-pill-active" } else { "fg-ghost" },
-                            padding: (7.0, 2.0),
+                            padding: (8.0, 3.0),
+                            margin: (0.0, 0.0, 0.0, 2.0),
                             font_size: 11.0,
                             on_click: move |_| schedule_mode.update(|v| *v = !*v),
-                            if schedule_mode.get() { "○ Scheduled" } else { "○ Schedule" }
+                            if schedule_mode.get() { "Scheduled" } else { "Schedule" }
                         }
                     }
                 }
 
-                // Input Row: Attach · TextBox · Emoji · Send
+                // Input Row: Attach · TextBox · (Aa on mobile) · Emoji · Send
                 Grid {
-                    column_definitions: [auto(), star(1.0), auto(), auto()],
+                    column_definitions: [auto(), star(1.0), auto(), auto(), auto()],
                     Button {
                         Grid.column: 0,
                         class: if show_attach.get() { "fg-pill-active" } else { "fg-ghost" },
-                        padding: (9.0, 6.0),
-                        margin: (0.0, 0.0, 6.0, 0.0),
+                        min_width: btn_min_h,
+                        min_height: btn_min_h,
+                        padding: (8.0, 6.0),
+                        margin: (0.0, 0.0, 5.0, 0.0),
                         font_weight: FontWeight::Bold,
+                        font_size: 15.0,
                         on_click: move |_| {
                             show_attach.update(|v| *v = !*v);
                             show_emojis.set(false);
@@ -427,10 +441,15 @@ pub fn MessageComposer(
                     TextBox {
                         Grid.column: 1,
                         class: "fg-input",
-                        placeholder_text: format!("Message {chat_title} (Markdown supported, Enter to send)..."),
+                        min_height: btn_min_h,
+                        placeholder_text: if compact_mode {
+                            "Message...".to_string()
+                        } else {
+                            format!("Message {chat_title} (Markdown supported, Enter to send)...")
+                        },
                         text: draft.two_way(),
-                        font_size: 13.0,
-                        padding: (10.0, 7.0),
+                        font_size: if compact_mode { 14.0 } else { 13.0 },
+                        padding: (10.0, 8.0),
                         on_key_down: {
                             let send = do_send.clone();
                             move |e: &KeyEventArgs| {
@@ -441,11 +460,27 @@ pub fn MessageComposer(
                             }
                         },
                     }
+                    if compact_mode {
+                        Button {
+                            Grid.column: 2,
+                            class: if show_format.get() { "fg-pill-active" } else { "fg-ghost" },
+                            min_width: 36.0,
+                            min_height: btn_min_h,
+                            padding: (7.0, 6.0),
+                            margin: (5.0, 0.0, 2.0, 0.0),
+                            font_size: 12.0,
+                            font_weight: FontWeight::SemiBold,
+                            on_click: move |_| show_format.update(|v| *v = !*v),
+                            "Aa"
+                        }
+                    }
                     Button {
-                        Grid.column: 2,
+                        Grid.column: 3,
                         class: if show_emojis.get() { "fg-pill-active" } else { "fg-ghost" },
-                        padding: (9.0, 6.0),
-                        margin: (6.0, 0.0, 6.0, 0.0),
+                        min_width: 36.0,
+                        min_height: btn_min_h,
+                        padding: (7.0, 6.0),
+                        margin: (4.0, 0.0, 5.0, 0.0),
                         on_click: move |_| {
                             show_emojis.update(|v| *v = !*v);
                             show_attach.set(false);
@@ -453,17 +488,18 @@ pub fn MessageComposer(
                         "😀"
                     }
                     Button {
-                        Grid.column: 3,
+                        Grid.column: 4,
                         class: "fg-accent",
-                        padding: (14.0, 7.0),
+                        min_height: btn_min_h,
+                        padding: if compact_mode { (12.0, 7.0) } else { (14.0, 7.0) },
                         font_weight: FontWeight::SemiBold,
                         on_click: move |_| do_send(),
                         if editing.is_some() {
-                            "Save ✓"
+                            "Save"
                         } else if schedule_mode.get() {
-                            "Schedule ○"
+                            "Sched"
                         } else {
-                            "Send →"
+                            "Send"
                         }
                     }
                 }

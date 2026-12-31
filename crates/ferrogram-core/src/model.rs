@@ -450,7 +450,18 @@ pub struct VoiceCallState {
 /// Active transport / backend mode.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConnectionMode {
+    Disconnected,
     LocalWorkspace,
+    MtProtoConnecting {
+        dc_id: u8,
+        status: String,
+    },
+    MtProtoLive {
+        dc_id: u8,
+        user_name: String,
+        username: String,
+        phone: String,
+    },
     TelegramBotApi {
         bot_token: String,
         bot_username: String,
@@ -470,7 +481,23 @@ pub enum ConnectionMode {
 impl ConnectionMode {
     pub fn short_label(&self) -> String {
         match self {
-            Self::LocalWorkspace => "Offline Workspace (Instant)".to_string(),
+            Self::Disconnected => "Sign in to Telegram".to_string(),
+            Self::LocalWorkspace => "Demo Mode (Offline)".to_string(),
+            Self::MtProtoConnecting { dc_id, status } => {
+                format!("DC{dc_id} · {status}")
+            }
+            Self::MtProtoLive {
+                dc_id,
+                user_name,
+                username,
+                ..
+            } => {
+                if !username.is_empty() {
+                    format!("Telegram DC{dc_id} · @{username}")
+                } else {
+                    format!("Telegram DC{dc_id} · {user_name}")
+                }
+            }
             Self::TelegramBotApi {
                 bot_username,
                 connected,
@@ -492,6 +519,21 @@ impl ConnectionMode {
                 }
             }
         }
+    }
+
+    pub fn is_live_connected(&self) -> bool {
+        matches!(
+            self,
+            Self::MtProtoLive { .. }
+                | Self::TelegramBotApi {
+                    connected: true,
+                    ..
+                }
+                | Self::MtProtoGateway {
+                    connected: true,
+                    ..
+                }
+        )
     }
 }
 

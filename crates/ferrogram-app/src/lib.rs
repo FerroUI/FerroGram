@@ -1,14 +1,23 @@
 //! `FerroGramApp`: shared FerroUI `Application` subclass for desktop and WebAssembly browser hosts.
 
+pub mod icons;
+pub mod login;
 pub mod modals;
+pub mod settings;
 pub mod shell;
 pub mod state;
+pub mod telegram_service;
 
 pub use ferrogram_dock::WorkspacePreset;
 pub use ferrogram_theme::ThemePreset;
 pub use state::{
-    active_state, set_http_fetcher, set_initial_preset, set_initial_theme, set_renderer_label,
-    AppState, ModalKind,
+    active_state, set_http_fetcher, set_initial_demo_mode, set_initial_preset, set_initial_theme,
+    set_initial_viewport, set_renderer_label, AppState, MobileDetail, ModalKind, NavDestination,
+    ViewportMode,
+};
+pub use telegram_service::{
+    set_platform_actions, set_socket_bridge, set_storage_bridge, PlatformActions, SocketBridge,
+    SocketCallbacks, StorageBridge, TelegramAuthState, TelegramService,
 };
 
 use crate::shell::MainShell;
@@ -122,10 +131,14 @@ impl ApplicationImpl for FerroGramApp {
         let owner = Owner::new_root();
         let app_state = owner.with(AppState::new);
 
-        // Apply configured initial theme (in case URL query overrode default before setup)
-        FerroGramTheme::apply(this, app_state.theme_preset.get(), app_state.compact_density.get());
+        // Apply configured initial theme (in case URL query or persisted settings overrode default)
+        FerroGramTheme::apply(
+            this,
+            app_state.theme_preset.get(),
+            app_state.compact_density.get(),
+        );
 
-        // Start a 1-second timer for the live Voice Stage call clock & speaking visualizer
+        // Start a 1-second timer for Voice Stage clock + MTProto keepalive pings & QR token auto-refresh
         let timer_state = app_state.clone();
         let timer = DispatcherTimer::run(
             move || {
@@ -134,6 +147,7 @@ impl ApplicationImpl for FerroGramApp {
                     timer_state.workspace.borrow_mut().tick_voice_call();
                     timer_state.bump();
                 }
+                timer_state.telegram.tick_1s();
                 true
             },
             Duration::from_secs(1),
@@ -150,8 +164,8 @@ impl ApplicationImpl for FerroGramApp {
                     .title("FerroGram · Telegram for FerroUI ProGPU")
                     .width(1460.0)
                     .height(920.0)
-                    .min_width(900.0)
-                    .min_height(600.0)
+                    .min_width(360.0)
+                    .min_height(360.0)
                     .child(rsx! { MainShell { state: shell_state } })
                     .into_element()
                     .mount()
@@ -178,7 +192,6 @@ impl ApplicationImpl for FerroGramApp {
             let root: Ref<Control> = owner.with(move || {
                 rsx! { MainShell { state: shell_state } }.mount()
             });
-            // Keep voice timer alive for the single-view lifetime (Owner is Copy and persists until disposed).
             std::mem::forget(timer);
             single.set_main_view(Some(root));
         }
@@ -193,18 +206,49 @@ mod tests {
     use ferrogram_core::ChatId;
 
     #[test]
-    fn app_state_mounts_and_switches_themes_and_presets() {
+    fn app_state_starts_in_real_telegram_mode_and_toggles_demo_mode_cleanly() {
         let owner = Owner::new_root();
         owner.with(|| {
             let st = AppState::new();
+            // Demo Mode MUST default to OFF until enabled in Settings
+            assert!(!st.demo_mode.get());
+            assert!(!st.is_workspace_unlocked());
+            assert_eq!(st.workspace.borrow().chats.len(), 0);
+
+            // Turning Demo Mode ON loads the rich showcase workspace
+            st.set_demo_mode(true);
+            assert!(st.demo_mode.get());
+            assert!(st.is_workspace_unlocked());
+            assert!(st.workspace.borrow().chats.len() >= 8);
+
+            // Theme, chat selection, and responsive viewport breakpoints work cleanly
             assert_eq!(st.theme_preset.get(), ThemePreset::TelegramCobalt);
             st.set_theme(ThemePreset::DaylightMica);
             assert_eq!(st.theme_preset.get(), ThemePreset::DaylightMica);
+
+            st.update_viewport(390.0, 844.0);
+            assert_eq!(st.viewport_mode(), ViewportMode::Mobile);
             st.open_chat(ChatId(1004), None);
-            assert_eq!(st.workspace.borrow().active_chat_id, ChatId(1004));
+            assert_eq!(st.mobile_detail.get(), MobileDetail::Chat(ChatId(1004)));
+            st.navigate_back();
+            assert_eq!(st.mobile_detail.get(), MobileDetail::None);
+
+            st.update_viewport(844.0, 390.0);
+            assert_eq!(st.viewport_mode(), ViewportMode::Tablet);
+
+            st.update_viewport(1440.0, 900.0);
+            assert_eq!(st.viewport_mode(), ViewportMode::Desktop);
+
             let diag = st.diagnostic_json();
             assert!(diag.contains("FerroGram"));
+            assert!(diag.contains("\"demoMode\":true"));
             assert!(diag.contains("Daylight Mica"));
+
+            // Turning Demo Mode OFF returns cleanly to real Telegram / Sign-In
+            st.set_demo_mode(false);
+            assert!(!st.demo_mode.get());
+            assert!(!st.is_workspace_unlocked());
+            assert_eq!(st.workspace.borrow().chats.len(), 0);
         });
         owner.dispose();
     }
