@@ -3,7 +3,7 @@
 use crate::icons::{vector_icon, ICON_CLOSE};
 use crate::state::{AppState, ModalKind, ViewportMode};
 use ferrogram_core::ChatKind;
-use ferrogram_theme::{ThemePalette, ThemePreset};
+use ferrogram_theme::{Radius, ThemePalette, ThemePreset};
 use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
 use ferroui_base::media::FontWeight;
 use ferroui_controls::Dock;
@@ -39,7 +39,7 @@ pub fn ModalLayer(state: Rc<AppState>) -> Element {
                     background: ThemePalette::color(p.surface_elevated),
                     border_brush: ThemePalette::color(p.border_subtle),
                     border_thickness: 1.0,
-                    corner_radius: 20.0,
+                    corner_radius: Radius::DIALOG,
                     padding: if is_mobile { (18.0, 18.0) } else { (24.0, 22.0) },
                     { content }
                 }
@@ -64,10 +64,10 @@ fn NewChatDialog(state: Rc<AppState>, theme: ThemePreset) -> Element {
                 Button {
                     DockPanel.dock: Dock::Right,
                     class: "fg-ghost",
-                    min_width: 34.0,
-                    min_height: 34.0,
-                    corner_radius: 17.0,
-                    padding: (8.0, 6.0),
+                    min_width: 32.0,
+                    min_height: 32.0,
+                    corner_radius: Radius::CONTROL,
+                    padding: (7.0, 5.0),
                     on_click: {
                         let st = state.clone();
                         move |_| st.active_modal.set(ModalKind::None)
@@ -88,7 +88,7 @@ fn NewChatDialog(state: Rc<AppState>, theme: ThemePreset) -> Element {
                     Button {
                         key: entry.0.to_string(),
                         class: if kind_idx.get() as usize == entry.0 { "fg-pill-active" } else { "fg-pill" },
-                        min_height: 36.0,
+                        min_height: 34.0,
                         padding: (12.0, 5.0),
                         margin: (0.0, 0.0, 6.0, 6.0),
                         font_size: 12.0,
@@ -102,15 +102,15 @@ fn NewChatDialog(state: Rc<AppState>, theme: ThemePreset) -> Element {
                 class: "fg-input",
                 placeholder_text: "Chat, group, or channel name",
                 text: title.two_way(),
-                min_height: 44.0,
-                padding: (14.0, 10.0),
+                min_height: 40.0,
+                padding: (12.0, 8.0),
             }
             TextBox {
                 class: "fg-input",
                 placeholder_text: "Description (optional)",
                 text: desc.two_way(),
-                min_height: 44.0,
-                padding: (14.0, 10.0),
+                min_height: 40.0,
+                padding: (12.0, 8.0),
             }
 
             StackPanel {
@@ -119,8 +119,8 @@ fn NewChatDialog(state: Rc<AppState>, theme: ThemePreset) -> Element {
                 horizontal_alignment: HorizontalAlignment::Right,
                 Button {
                     class: "fg-pill",
-                    min_height: 42.0,
-                    padding: (16.0, 8.0),
+                    min_height: 38.0,
+                    padding: (16.0, 7.0),
                     on_click: {
                         let st = state.clone();
                         move |_| st.active_modal.set(ModalKind::None)
@@ -128,9 +128,9 @@ fn NewChatDialog(state: Rc<AppState>, theme: ThemePreset) -> Element {
                     "Cancel"
                 }
                 Button {
-                    class: "fg-accent-pill",
-                    min_height: 42.0,
-                    padding: (20.0, 8.0),
+                    class: "fg-accent",
+                    min_height: 38.0,
+                    padding: (18.0, 7.0),
                     font_weight: FontWeight::SemiBold,
                     on_click: {
                         let st = state.clone();

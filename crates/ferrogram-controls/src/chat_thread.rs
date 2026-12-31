@@ -17,7 +17,7 @@ use crate::icons::{
 use crate::message_bubble::MessageBubble;
 use crate::wallpaper::{ChatWallpaper, WallpaperVariant};
 use ferrogram_core::{Chat, ChatKind, MessageId, ReplyPreview};
-use ferrogram_theme::{ThemePalette, ThemePreset};
+use ferrogram_theme::{Radius, ThemePalette, ThemePreset};
 use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
 use ferroui_base::media::FontWeight;
 use ferroui_controls::primitives::ScrollBarVisibility;
@@ -125,9 +125,9 @@ pub fn ChatThreadView(
                         Button {
                             Grid.column: 0,
                             class: "fg-ghost",
-                            min_width: 38.0,
-                            min_height: 38.0,
-                            corner_radius: 19.0,
+                            min_width: 36.0,
+                            min_height: 36.0,
+                            corner_radius: Radius::CONTROL,
                             padding: (8.0, 6.0),
                             margin: (0.0, 0.0, 4.0, 0.0),
                             on_click: {
@@ -202,14 +202,14 @@ pub fn ChatThreadView(
                     StackPanel {
                         Grid.column: 2,
                         orientation: Orientation::Horizontal,
-                        spacing: 3.0,
+                        spacing: 4.0,
                         margin: (8.0, 0.0, 0.0, 0.0),
                         vertical_alignment: VerticalAlignment::Center,
                         Button {
                             class: "fg-ghost",
-                            min_width: 36.0,
-                            min_height: 36.0,
-                            corner_radius: 18.0,
+                            min_width: 34.0,
+                            min_height: 34.0,
+                            corner_radius: Radius::CONTROL,
                             padding: (8.0, 6.0),
                             on_click: {
                                 let cb = on_chat_toggle.clone();
@@ -220,9 +220,9 @@ pub fn ChatThreadView(
                         if compact_mode {
                             Button {
                                 class: "fg-ghost",
-                                min_width: 36.0,
-                                min_height: 36.0,
-                                corner_radius: 18.0,
+                                min_width: 34.0,
+                                min_height: 34.0,
+                                corner_radius: Radius::CONTROL,
                                 padding: (8.0, 6.0),
                                 on_click: {
                                     let cb = on_chat_toggle.clone();
@@ -233,9 +233,9 @@ pub fn ChatThreadView(
                         } else {
                             Button {
                                 class: if chat.is_pinned { "fg-pill-active" } else { "fg-ghost" },
-                                min_width: 36.0,
-                                min_height: 36.0,
-                                corner_radius: 18.0,
+                                min_width: 34.0,
+                                min_height: 34.0,
+                                corner_radius: Radius::CONTROL,
                                 padding: (8.0, 6.0),
                                 on_click: {
                                     let cb = on_chat_toggle.clone();
@@ -245,9 +245,9 @@ pub fn ChatThreadView(
                             }
                             Button {
                                 class: if chat.is_muted { "fg-pill-active" } else { "fg-ghost" },
-                                min_width: 36.0,
-                                min_height: 36.0,
-                                corner_radius: 18.0,
+                                min_width: 34.0,
+                                min_height: 34.0,
+                                corner_radius: Radius::CONTROL,
                                 padding: (8.0, 6.0),
                                 on_click: {
                                     let cb = on_chat_toggle.clone();
@@ -452,7 +452,7 @@ pub fn ChatThreadView(
                                     background: ThemePalette::color(p.surface_elevated),
                                     border_brush: ThemePalette::color(p.border_subtle),
                                     border_thickness: 1.0,
-                                    corner_radius: 18.0,
+                                    corner_radius: Radius::SURFACE,
                                     padding: (20.0, 16.0),
                                     margin: (0.0, 28.0),
                                     horizontal_alignment: HorizontalAlignment::Center,

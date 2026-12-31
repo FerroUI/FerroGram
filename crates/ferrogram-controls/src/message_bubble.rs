@@ -12,7 +12,7 @@ use crate::poll_card::PollCard;
 use crate::waveform::VoiceNotePlayer;
 use ferrogram_core::{Attachment, DeliveryStatus, Message, ReplyPreview};
 use ferrogram_markdown::RichMarkdownView;
-use ferrogram_theme::{ThemePalette, ThemePreset};
+use ferrogram_theme::{Radius, ThemePalette, ThemePreset};
 use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
 use ferroui_base::media::{FontFamily, FontWeight, TextWrapping};
 use ferroui_controls::Dock;
@@ -44,9 +44,9 @@ pub fn MessageBubble(
         p.bubble_in_border
     };
     let bubble_radius = if outgoing {
-        (18.0, 18.0, 5.0, 18.0)
+        (Radius::DIALOG, Radius::DIALOG, Radius::MICRO, Radius::DIALOG)
     } else {
-        (18.0, 18.0, 18.0, 5.0)
+        (Radius::DIALOG, Radius::DIALOG, Radius::DIALOG, Radius::MICRO)
     };
 
     let initials: String = message
@@ -94,14 +94,14 @@ pub fn MessageBubble(
                     background: ThemePalette::color(p.code_bg),
                     border_brush: ThemePalette::color(p.border_subtle),
                     border_thickness: 1.0,
-                    corner_radius: 12.0,
+                    corner_radius: Radius::SURFACE,
                     padding: (11.0, 9.0),
                     StackPanel {
                         spacing: 7.0,
                         DockPanel {
                             Button {
                                 DockPanel.dock: Dock::Right,
-                                class: "fg-accent-pill",
+                                class: "fg-accent",
                                 padding: (10.0, 4.0),
                                 font_size: 11.0,
                                 font_weight: FontWeight::SemiBold,
@@ -115,7 +115,7 @@ pub fn MessageBubble(
                                 Border {
                                     width: 24.0,
                                     height: 24.0,
-                                    corner_radius: 7.0,
+                                    corner_radius: Radius::CONTROL,
                                     background: ThemePalette::color(p.accent_subtle),
                                     Grid {
                                         Border {
@@ -151,7 +151,7 @@ pub fn MessageBubble(
                         }
                         Border {
                             background: ThemePalette::color(p.window_bg),
-                            corner_radius: 8.0,
+                            corner_radius: Radius::CONTROL,
                             padding: (9.0, 7.0),
                             TextBlock {
                                 text: preview_lines,
@@ -190,7 +190,7 @@ pub fn MessageBubble(
                     background: ThemePalette::color(p.surface_bg),
                     border_brush: ThemePalette::color(p.border_subtle),
                     border_thickness: 1.0,
-                    corner_radius: 12.0,
+                    corner_radius: Radius::SURFACE,
                     padding: (11.0, 10.0),
                     Grid {
                         column_definitions: [auto(), star(1.0), auto()],
@@ -200,7 +200,7 @@ pub fn MessageBubble(
                             width: 40.0,
                             height: 44.0,
                             margin: (0.0, 0.0, 11.0, 0.0),
-                            corner_radius: 10.0,
+                            corner_radius: Radius::CONTROL,
                             background: pdf_badge_grad,
                             vertical_alignment: VerticalAlignment::Center,
                             StackPanel {
@@ -243,7 +243,7 @@ pub fn MessageBubble(
                         }
                         Button {
                             Grid.column: 2,
-                            class: "fg-accent-pill",
+                            class: "fg-accent",
                             vertical_alignment: VerticalAlignment::Center,
                             padding: (11.0, 6.0),
                             font_size: 11.5,
@@ -274,7 +274,7 @@ pub fn MessageBubble(
                     background: ThemePalette::color(p.surface_bg),
                     border_brush: ThemePalette::color(p.accent),
                     border_thickness: (3.0, 0.0, 0.0, 0.0),
-                    corner_radius: 10.0,
+                    corner_radius: Radius::SURFACE,
                     padding: (12.0, 10.0),
                     StackPanel {
                         spacing: 5.0,
@@ -358,7 +358,7 @@ pub fn MessageBubble(
             ]);
             rsx! {
                 Border {
-                    corner_radius: 12.0,
+                    corner_radius: Radius::SURFACE,
                     background: grad,
                     padding: (14.0, 14.0),
                     StackPanel {
@@ -368,7 +368,7 @@ pub fn MessageBubble(
                             spacing: 8.0,
                             Border {
                                 background: ThemePalette::color(0x55000000),
-                                corner_radius: 6.0,
+                                corner_radius: Radius::MICRO,
                                 padding: (7.0, 2.0),
                                 TextBlock {
                                     text: badge.clone(),
@@ -411,7 +411,7 @@ pub fn MessageBubble(
                 background: ThemePalette::color(p.surface_bg),
                 border_brush: ThemePalette::color(p.quote_bar),
                 border_thickness: (3.0, 0.0, 0.0, 0.0),
-                corner_radius: 8.0,
+                corner_radius: Radius::SURFACE,
                 padding: (10.0, 7.0),
                 StackPanel {
                     spacing: 2.0,
@@ -495,7 +495,7 @@ pub fn MessageBubble(
                     background: ThemePalette::color(if outgoing { 0x26FFFFFF } else { p.accent_subtle }),
                     border_brush: ThemePalette::color(p.quote_bar),
                     border_thickness: (3.0, 0.0, 0.0, 0.0),
-                    corner_radius: 7.0,
+                    corner_radius: Radius::CONTROL,
                     padding: (8.0, 5.0),
                     StackPanel {
                         spacing: 1.0,
@@ -562,7 +562,7 @@ pub fn MessageBubble(
                     background: ThemePalette::color(p.surface_bg),
                     border_brush: ThemePalette::color(p.border_subtle),
                     border_thickness: 1.0,
-                    corner_radius: 12.0,
+                    corner_radius: Radius::SURFACE,
                     padding: (8.0, 6.0),
                     StackPanel {
                         spacing: 6.0,

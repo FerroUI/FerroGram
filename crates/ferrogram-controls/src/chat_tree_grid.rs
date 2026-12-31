@@ -6,7 +6,7 @@ use crate::avatar::AvatarBadge;
 use crate::callbacks::{ChatSelectCallback, FolderSelectCallback};
 use crate::icons::{vector_icon, ICON_BELL_OFF, ICON_PIN, ICON_SEARCH};
 use ferrogram_core::{Chat, ChatFolder, ChatId, FolderId, TopicId};
-use ferrogram_theme::{ThemePalette, ThemePreset};
+use ferrogram_theme::{Radius, ThemePalette, ThemePreset};
 use ferroui_base::collections::FerroList;
 use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
 use ferroui_base::media::FontWeight;
@@ -212,7 +212,7 @@ pub fn ChatTreeGrid(
                 } else {
                     ThemePalette::color(0x00000000)
                 },
-                corner_radius: 12.0,
+                corner_radius: Radius::SURFACE,
                 margin: (0.0, 2.0, 6.0, 2.0),
                 padding: if touch_friendly { (8.0, 8.5) } else { (7.0, 7.0) },
 
@@ -277,7 +277,7 @@ pub fn ChatTreeGrid(
                                 if row.topic_count > 0 && !is_topic {
                                     Border {
                                         background: ThemePalette::color(p.accent_subtle),
-                                        corner_radius: 6.0,
+                                        corner_radius: Radius::MICRO,
                                         padding: (5.0, 1.0),
                                         vertical_alignment: VerticalAlignment::Center,
                                         TextBlock {
@@ -311,7 +311,7 @@ pub fn ChatTreeGrid(
                         }
                     }
 
-                    // Right: Crisp timestamp + Telegram unread pill or subtle pin vector icon
+                    // Right: Crisp timestamp + unread badge or subtle pin vector icon
                     StackPanel {
                         Grid.column: 2,
                         spacing: 5.0,
@@ -335,8 +335,8 @@ pub fn ChatTreeGrid(
                                 } else {
                                     ThemePalette::color(p.badge_unread_bg)
                                 },
-                                corner_radius: 10.0,
-                                min_width: 21.0,
+                                corner_radius: Radius::MICRO,
+                                min_width: 20.0,
                                 padding: (6.0, 1.5),
                                 horizontal_alignment: HorizontalAlignment::Right,
                                 TextBlock {
@@ -388,7 +388,7 @@ pub fn ChatTreeGrid(
             row_definitions: [auto(), auto(), star(1.0)],
             background: ThemePalette::color(p.sidebar_bg),
 
-            // 1. Sleek Telegram Pill Search Input
+            // 1. Crisp WinUI 3 Search Input
             Border {
                 Grid.row: 0,
                 padding: if touch_friendly { (12.0, 10.0, 12.0, 6.0) } else { (10.0, 10.0, 10.0, 6.0) },
@@ -396,8 +396,8 @@ pub fn ChatTreeGrid(
                     background: ThemePalette::color(p.input_bg),
                     border_brush: ThemePalette::color(p.border_subtle),
                     border_thickness: 1.0,
-                    corner_radius: 20.0,
-                    padding: (12.0, 2.0, 8.0, 2.0),
+                    corner_radius: Radius::CONTROL,
+                    padding: (10.0, 1.0, 8.0, 1.0),
                     Grid {
                         column_definitions: [auto(), star(1.0)],
                         Border {

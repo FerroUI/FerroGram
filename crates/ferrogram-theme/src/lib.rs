@@ -8,8 +8,10 @@
 //! - `ferroui-controls-pdf::PdfViewWinUITheme`
 
 pub mod palette;
+pub mod tokens;
 
 pub use palette::{ThemePalette, ThemePreset};
+pub use tokens::Radius;
 
 use ferrodock::themes::fluent::DockFluentTheme;
 use ferrodock::themes::DockDensityStyle;
@@ -211,14 +213,14 @@ impl FerroGramTheme {
         // Sleek low-profile Fluent 2 geometry for FerroDock tabs & chrome
         let tab_h = if compact { 28.0_f64 } else { 32.0_f64 };
         let header_h = if compact { 24.0_f64 } else { 26.0_f64 };
-        set_val("DockCornerRadiusSmall", Rc::new(8.0_f64));
+        set_val("DockCornerRadiusSmall", Rc::new(Radius::CONTROL));
         set_val("DockHeaderHeight", Rc::new(header_h));
         set_val("DockTabHeight", Rc::new(tab_h));
         set_val("DockTabHorizontalPadding", Rc::new(12.0_f64));
         set_val("DockDocumentTabItemMinHeight", Rc::new(tab_h - 4.0));
         set_val(
             "DockDocumentTabItemCornerRadius",
-            Rc::new(CornerRadius::new(8.0, 8.0, 0.0, 0.0)),
+            Rc::new(CornerRadius::new(Radius::CONTROL, Radius::CONTROL, 0.0, 0.0)),
         );
         set_val(
             "DockDocumentTabItemMargin",
@@ -255,86 +257,102 @@ impl FerroGramTheme {
             .notify_hosted_resources_changed(ResourcesChangedEventArgs::create());
     }
 
-    /// Reusable declarative Telegram × WinUI 3 Fluent 2 style classes.
+    /// Reusable declarative WinUI 3 Fluent 2 style classes with unified 6px control & 8px surface geometry.
     fn custom_styles() -> Vec<Ref<Style>> {
         vec![
-            // Primary Telegram accent button (soft rounded 10px)
+            // Primary WinUI 3 accent button (crisp 6px Fluent 2 geometry, zero oval distortion)
             style(of::<Button>().class("fg-accent"))
                 .dynamic_resource(TemplatedControl::background_property(), "FerroGramAccentBrush")
                 .dynamic_resource(TemplatedControl::foreground_property(), "FerroGramTextOnAccentBrush")
-                .set(TemplatedControl::corner_radius_property(), 10.0)
+                .set(TemplatedControl::corner_radius_property(), Radius::CONTROL)
                 .set(TemplatedControl::border_thickness_property(), 0.0)
                 .nested(
                     style(nesting().pointer_over())
                         .set(ferroui_base::Visual::opacity_property(), 0.90),
                 )
+                .nested(
+                    style(nesting().pressed())
+                        .set(ferroui_base::Visual::opacity_property(), 0.80),
+                )
                 .build(),
-            // Full pill Telegram CTA button (Login "Next", floating Send, etc.)
+            // Primary CTA button alias unified onto the exact same crisp 6px WinUI 3 Fluent geometry
             style(of::<Button>().class("fg-accent-pill"))
                 .dynamic_resource(TemplatedControl::background_property(), "FerroGramAccentBrush")
                 .dynamic_resource(TemplatedControl::foreground_property(), "FerroGramTextOnAccentBrush")
-                .set(TemplatedControl::corner_radius_property(), 22.0)
+                .set(TemplatedControl::corner_radius_property(), Radius::CONTROL)
                 .set(TemplatedControl::border_thickness_property(), 0.0)
                 .nested(
                     style(nesting().pointer_over())
                         .set(ferroui_base::Visual::opacity_property(), 0.90),
                 )
+                .nested(
+                    style(nesting().pressed())
+                        .set(ferroui_base::Visual::opacity_property(), 0.80),
+                )
                 .build(),
-            // Subtle ghost / toolbar icon button
+            // Subtle ghost / toolbar icon button (6px Fluent hover surface)
             style(of::<Button>().class("fg-ghost"))
                 .set(
                     TemplatedControl::background_property(),
                     ThemePalette::color(0x00000000),
                 )
                 .dynamic_resource(TemplatedControl::foreground_property(), "FerroGramTextPrimaryBrush")
-                .set(TemplatedControl::corner_radius_property(), 9.0)
+                .set(TemplatedControl::corner_radius_property(), Radius::CONTROL)
                 .set(TemplatedControl::border_thickness_property(), 0.0)
                 .nested(
                     style(nesting().pointer_over())
                         .dynamic_resource(TemplatedControl::background_property(), "FerroGramCardHoverBrush"),
                 )
+                .nested(
+                    style(nesting().pressed())
+                        .dynamic_resource(TemplatedControl::background_property(), "FerroGramAccentSubtleBrush"),
+                )
                 .build(),
-            // Soft pill / reaction / tag button (borderless subtle tonal fill)
+            // Secondary WinUI 3 control button / filter chip / reaction button (crisp 6px)
             style(of::<Button>().class("fg-pill"))
                 .dynamic_resource(TemplatedControl::background_property(), "FerroGramCardBrush")
                 .dynamic_resource(TemplatedControl::border_brush_property(), "FerroGramBorderBrush")
                 .dynamic_resource(TemplatedControl::foreground_property(), "FerroGramTextPrimaryBrush")
                 .set(TemplatedControl::border_thickness_property(), 1.0)
-                .set(TemplatedControl::corner_radius_property(), 16.0)
+                .set(TemplatedControl::corner_radius_property(), Radius::CONTROL)
                 .nested(
                     style(nesting().pointer_over())
                         .dynamic_resource(TemplatedControl::background_property(), "FerroGramCardHoverBrush"),
                 )
+                .nested(
+                    style(nesting().pressed())
+                        .dynamic_resource(TemplatedControl::background_property(), "FerroGramAccentSubtleBrush"),
+                )
                 .build(),
-            // Selected pill / active reaction / active folder
+            // Selected control / active chip / active segmented item (crisp 6px)
             style(of::<Button>().class("fg-pill-active"))
                 .dynamic_resource(TemplatedControl::background_property(), "FerroGramAccentSubtleBrush")
                 .dynamic_resource(TemplatedControl::border_brush_property(), "FerroGramAccentBrush")
                 .dynamic_resource(TemplatedControl::foreground_property(), "FerroGramTextPrimaryBrush")
                 .set(TemplatedControl::border_thickness_property(), 1.0)
-                .set(TemplatedControl::corner_radius_property(), 16.0)
+                .set(TemplatedControl::corner_radius_property(), Radius::CONTROL)
                 .build(),
-            // Elevated Fluent glass card container
+            // Elevated Fluent 2 card surface (8px)
             style(of::<Border>().class("fg-card"))
                 .dynamic_resource(Border::background_property(), "FerroGramCardBrush")
                 .dynamic_resource(Border::border_brush_property(), "FerroGramBorderBrush")
                 .set(Border::border_thickness_property(), 1.0)
-                .set(Border::corner_radius_property(), 14.0)
+                .set(Border::corner_radius_property(), Radius::SURFACE)
                 .build(),
-            // Modern rounded Telegram search / form TextBox
+            // Unified WinUI 3 TextBox input (6px)
             style(of::<TextBox>().class("fg-input"))
                 .dynamic_resource(TemplatedControl::background_property(), "FerroGramInputBrush")
                 .dynamic_resource(TemplatedControl::border_brush_property(), "FerroGramBorderBrush")
                 .dynamic_resource(TemplatedControl::foreground_property(), "FerroGramTextPrimaryBrush")
-                .set(TemplatedControl::corner_radius_property(), 12.0)
+                .set(TemplatedControl::corner_radius_property(), Radius::CONTROL)
                 .set(TemplatedControl::border_thickness_property(), 1.0)
                 .build(),
-            // Full pill search input
+            // Unified WinUI 3 search TextBox (6px)
             style(of::<TextBox>().class("fg-search"))
                 .dynamic_resource(TemplatedControl::background_property(), "FerroGramInputBrush")
                 .dynamic_resource(TemplatedControl::border_brush_property(), "FerroGramBorderBrush")
                 .dynamic_resource(TemplatedControl::foreground_property(), "FerroGramTextPrimaryBrush")
-                .set(TemplatedControl::corner_radius_property(), 18.0)
+                .set(TemplatedControl::corner_radius_property(), Radius::CONTROL)
                 .set(TemplatedControl::border_thickness_property(), 1.0)
                 .build(),
         ]

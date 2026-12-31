@@ -10,7 +10,7 @@ use crate::state::{AppState, ViewportMode};
 use crate::telegram_service::{platform_open_url, TelegramAuthState};
 use ferrogram_dock::WorkspacePreset;
 use ferrogram_mtproto::{dc_endpoint, TELEGRAM_DCS, TELEGRAM_LAYER};
-use ferrogram_theme::{ThemePalette, ThemePreset};
+use ferrogram_theme::{Radius, ThemePalette, ThemePreset};
 use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
 use ferroui_base::media::{FontWeight, TextWrapping};
 use ferroui_controls::{Dock, ToggleSwitch};
@@ -145,7 +145,7 @@ pub fn SettingsView(
                             background: ThemePalette::color(p.surface_elevated),
                             border_brush: ThemePalette::color(if demo_on { p.accent } else { p.border_subtle }),
                             border_thickness: 1.0,
-                            corner_radius: 16.0,
+                            corner_radius: Radius::SURFACE,
                             padding: (16.0, 14.0),
                             Grid {
                                 column_definitions: [star(1.0), auto()],
@@ -165,7 +165,7 @@ pub fn SettingsView(
                                         }
                                         Border {
                                             background: ThemePalette::color(if demo_on { p.accent_subtle } else { p.surface_bg }),
-                                            corner_radius: 5.0,
+                                            corner_radius: Radius::MICRO,
                                             padding: (6.0, 2.0),
                                             TextBlock {
                                                 text: if demo_on { "ACTIVE" } else { "OFF" },
@@ -208,7 +208,7 @@ pub fn SettingsView(
                             background: ThemePalette::color(p.surface_elevated),
                             border_brush: ThemePalette::color(p.border_subtle),
                             border_thickness: 1.0,
-                            corner_radius: 16.0,
+                            corner_radius: Radius::SURFACE,
                             padding: (16.0, 14.0),
                             StackPanel {
                                 spacing: 10.0,
@@ -247,7 +247,7 @@ pub fn SettingsView(
                                         WrapPanel {
                                             Button {
                                                 class: "fg-pill",
-                                                min_height: 40.0,
+                                                min_height: 36.0,
                                                 padding: (14.0, 6.0),
                                                 margin: (0.0, 0.0, 8.0, 6.0),
                                                 on_click: {
@@ -271,7 +271,7 @@ pub fn SettingsView(
                                             }
                                             Button {
                                                 class: "fg-pill",
-                                                min_height: 40.0,
+                                                min_height: 36.0,
                                                 padding: (14.0, 6.0),
                                                 margin: (0.0, 0.0, 8.0, 6.0),
                                                 on_click: {
@@ -297,9 +297,9 @@ pub fn SettingsView(
                                             text_wrapping: TextWrapping::Wrap,
                                         }
                                         Button {
-                                            class: "fg-accent-pill",
-                                            min_height: 42.0,
-                                            padding: (16.0, 8.0),
+                                            class: "fg-accent",
+                                            min_height: 38.0,
+                                            padding: (16.0, 7.0),
                                             horizontal_alignment: HorizontalAlignment::Left,
                                             on_click: {
                                                 let st = state.clone();
@@ -323,7 +323,7 @@ pub fn SettingsView(
                             background: ThemePalette::color(p.surface_elevated),
                             border_brush: ThemePalette::color(p.border_subtle),
                             border_thickness: 1.0,
-                            corner_radius: 16.0,
+                            corner_radius: Radius::SURFACE,
                             padding: (16.0, 14.0),
                             StackPanel {
                                 spacing: 10.0,
@@ -349,14 +349,14 @@ pub fn SettingsView(
                                     class: "fg-input",
                                     placeholder_text: "api_id (numeric)",
                                     text: api_id_input.two_way(),
-                                    min_height: 42.0,
+                                    min_height: 40.0,
                                     padding: (12.0, 8.0),
                                 }
                                 TextBox {
                                     class: "fg-input",
                                     placeholder_text: "api_hash (32-char hex)",
                                     text: api_hash_input.two_way(),
-                                    min_height: 42.0,
+                                    min_height: 40.0,
                                     padding: (12.0, 8.0),
                                 }
                                 WrapPanel {
@@ -364,7 +364,7 @@ pub fn SettingsView(
                                         Button {
                                             key: dc.dc_id.to_string(),
                                             class: if dc_selected.get() == dc.dc_id { "fg-pill-active" } else { "fg-pill" },
-                                            min_height: 36.0,
+                                            min_height: 34.0,
                                             padding: (10.0, 5.0),
                                             margin: (0.0, 0.0, 6.0, 6.0),
                                             font_size: 11.5,
@@ -375,9 +375,9 @@ pub fn SettingsView(
                                 }
                                 WrapPanel {
                                     Button {
-                                        class: "fg-accent-pill",
-                                        min_height: 42.0,
-                                        padding: (16.0, 8.0),
+                                        class: "fg-accent",
+                                        min_height: 38.0,
+                                        padding: (16.0, 7.0),
                                         margin: (0.0, 0.0, 8.0, 6.0),
                                         on_click: {
                                             let st = state.clone();
@@ -391,8 +391,8 @@ pub fn SettingsView(
                                     }
                                     Button {
                                         class: "fg-pill",
-                                        min_height: 42.0,
-                                        padding: (14.0, 8.0),
+                                        min_height: 38.0,
+                                        padding: (14.0, 7.0),
                                         margin: (0.0, 0.0, 8.0, 6.0),
                                         on_click: move |_| platform_open_url("https://my.telegram.org/apps"),
                                         "Open my.telegram.org/apps"
@@ -406,7 +406,7 @@ pub fn SettingsView(
                             background: ThemePalette::color(p.surface_elevated),
                             border_brush: ThemePalette::color(p.border_subtle),
                             border_thickness: 1.0,
-                            corner_radius: 16.0,
+                            corner_radius: Radius::SURFACE,
                             padding: (16.0, 14.0),
                             StackPanel {
                                 spacing: 12.0,
@@ -430,8 +430,8 @@ pub fn SettingsView(
                                             margin: (0.0, 0.0, 8.0, 8.0),
                                             Button {
                                                 class: if preset == theme { "fg-pill-active" } else { "fg-pill" },
-                                                min_height: 42.0,
-                                                padding: (12.0, 6.0),
+                                                min_height: 36.0,
+                                                padding: (12.0, 5.0),
                                                 on_click: {
                                                     let st = state.clone();
                                                     move |_| st.set_theme(preset)
@@ -513,7 +513,7 @@ pub fn SettingsView(
                                             Button {
                                                 key: layout.short_label(),
                                                 class: if layout == active_layout { "fg-pill-active" } else { "fg-pill" },
-                                                min_height: 38.0,
+                                                min_height: 36.0,
                                                 padding: (12.0, 5.0),
                                                 margin: (0.0, 0.0, 6.0, 6.0),
                                                 font_size: 12.0,
@@ -534,7 +534,7 @@ pub fn SettingsView(
                             background: ThemePalette::color(p.surface_bg),
                             border_brush: ThemePalette::color(p.border_subtle),
                             border_thickness: 1.0,
-                            corner_radius: 12.0,
+                            corner_radius: Radius::SURFACE,
                             padding: (14.0, 10.0),
                             StackPanel {
                                 spacing: 4.0,

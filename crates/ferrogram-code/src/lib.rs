@@ -1,7 +1,7 @@
 //! Declarative FerroText (`ferroui-edit::TextEditor` + `ferroui-textmate`) reusable code editor
 //! control and interactive workbench for FerroGram.
 
-use ferrogram_theme::{ThemePalette, ThemePreset};
+use ferrogram_theme::{Radius, ThemePalette, ThemePreset};
 use ferroui_base::interactivity::RoutingStrategies;
 use ferroui_base::layout::{Orientation, VerticalAlignment};
 use ferroui_base::media::{FontFamily, FontWeight};
@@ -353,7 +353,7 @@ pub fn CodeWorkbenchView(
                                 vertical_alignment: VerticalAlignment::Center,
                                 Border {
                                     background: ThemePalette::color(p.accent_subtle),
-                                    corner_radius: 6.0,
+                                    corner_radius: Radius::MICRO,
                                     padding: (6.0, 2.0),
                                     TextBlock {
                                         text: "IDE",
@@ -375,7 +375,7 @@ pub fn CodeWorkbenchView(
                         if let Some(cb) = on_send_to_chat.clone() {
                             Button {
                                 Grid.column: 1,
-                                class: "fg-accent-pill",
+                                class: "fg-accent",
                                 margin: (8.0, 0.0, 0.0, 0.0),
                                 min_height: 30.0,
                                 padding: (12.0, 4.0),
@@ -394,7 +394,7 @@ pub fn CodeWorkbenchView(
                         }
                     }
 
-                    // Row 2: Language pills + editor controls (cleanly wraps on 390px mobile!)
+                    // Row 2: Language controls + editor toggles (single clean row on 390px/430px mobile!)
                     WrapPanel {
                         orientation: Orientation::Horizontal,
                         vertical_alignment: VerticalAlignment::Center,
@@ -402,53 +402,64 @@ pub fn CodeWorkbenchView(
                             Button {
                                 key: lang_pair.0,
                                 class: if lang_now == lang_pair.0 { "fg-pill-active" } else { "fg-ghost" },
-                                min_height: 28.0,
-                                padding: (8.0, 2.0),
-                                margin: (0.0, 0.0, 4.0, 3.0),
+                                min_height: 26.0,
+                                padding: if is_narrow { (6.0, 2.0) } else { (8.0, 2.0) },
+                                margin: (0.0, 0.0, if is_narrow { 3.0 } else { 4.0 }, 2.0),
                                 font_size: 11.0,
                                 on_click: move |_| active_lang.set(lang_pair.0.to_string()),
-                                { lang_pair.1 }
+                                {
+                                    if is_narrow {
+                                        match lang_pair.0 {
+                                            "typescript" => "TS",
+                                            "javascript" => "JS",
+                                            "python" => "Py",
+                                            _ => lang_pair.1,
+                                        }
+                                    } else {
+                                        lang_pair.1
+                                    }
+                                }
                             }
                         }
                         Border {
                             width: 1.0,
-                            height: 16.0,
+                            height: 15.0,
                             background: ThemePalette::color(p.divider),
-                            margin: (4.0, 0.0, 8.0, 3.0),
+                            margin: if is_narrow { (3.0, 0.0, 5.0, 2.0) } else { (4.0, 0.0, 8.0, 2.0) },
                             vertical_alignment: VerticalAlignment::Center,
                         }
                         Button {
                             class: if show_lines.get() { "fg-pill-active" } else { "fg-pill" },
-                            min_height: 28.0,
-                            padding: (8.0, 2.0),
-                            margin: (0.0, 0.0, 4.0, 3.0),
+                            min_height: 26.0,
+                            padding: if is_narrow { (7.0, 2.0) } else { (8.0, 2.0) },
+                            margin: (0.0, 0.0, 3.0, 2.0),
                             font_size: 11.0,
                             on_click: move |_| show_lines.update(|v| *v = !*v),
                             "Lines"
                         }
                         Button {
                             class: if word_wrap.get() { "fg-pill-active" } else { "fg-pill" },
-                            min_height: 28.0,
-                            padding: (8.0, 2.0),
-                            margin: (0.0, 0.0, 4.0, 3.0),
+                            min_height: 26.0,
+                            padding: if is_narrow { (7.0, 2.0) } else { (8.0, 2.0) },
+                            margin: (0.0, 0.0, 3.0, 2.0),
                             font_size: 11.0,
                             on_click: move |_| word_wrap.update(|v| *v = !*v),
                             "Wrap"
                         }
                         Button {
                             class: "fg-ghost",
-                            min_height: 28.0,
-                            padding: (6.0, 2.0),
-                            margin: (0.0, 0.0, 2.0, 3.0),
+                            min_height: 26.0,
+                            padding: (5.0, 2.0),
+                            margin: (0.0, 0.0, 2.0, 2.0),
                             font_size: 11.0,
                             on_click: move |_| font_size.update(|s| *s = (*s - 1.0).max(10.0)),
                             "A−"
                         }
                         Button {
                             class: "fg-ghost",
-                            min_height: 28.0,
-                            padding: (6.0, 2.0),
-                            margin: (0.0, 0.0, 0.0, 3.0),
+                            min_height: 26.0,
+                            padding: (5.0, 2.0),
+                            margin: (0.0, 0.0, 0.0, 2.0),
                             font_size: 11.0,
                             on_click: move |_| font_size.update(|s| *s = (*s + 1.0).min(22.0)),
                             "A+"

@@ -1,7 +1,7 @@
 //! Pure-ProGPU ISO/IEC 18004 QR Code vector control for real Telegram QR Sign-In (`tg://login?token=...`).
 
 use ferrogram_mtproto::QrMatrix;
-use ferrogram_theme::{ThemePalette, ThemePreset};
+use ferrogram_theme::{Radius, ThemePalette, ThemePreset};
 use ferroui_base::input::InputElementImpl;
 use ferroui_base::interactivity::InteractiveImpl;
 use ferroui_base::layout::{HorizontalAlignment, LayoutableImpl, VerticalAlignment};
@@ -67,7 +67,11 @@ impl VisualImpl for QrCodeControl {
         )));
 
         // Crisp rounded white quiet-zone card so phone cameras always scan reliably even on dark themes
-        context.fill_rectangle(&white, Rect::new(origin_x, origin_y, side, side), 16.0);
+        context.fill_rectangle(
+            &white,
+            Rect::new(origin_x, origin_y, side, side),
+            Radius::SURFACE as f32,
+        );
 
         let mat_ref = this.matrix.borrow();
         let Some(qr) = mat_ref.as_ref() else {
@@ -79,7 +83,7 @@ impl VisualImpl for QrCodeControl {
             context.fill_rectangle(
                 &placeholder,
                 Rect::new(origin_x + pad, origin_y + pad, side - 2.0 * pad, side - 2.0 * pad),
-                10.0,
+                Radius::CONTROL as f32,
             );
             return;
         };
@@ -190,7 +194,7 @@ pub fn QrCodeView(
     theme: ThemePreset,
 ) -> Element {
     let p = theme.palette();
-    let ctrl = use_hook(QrCodeControl::new);
+    let ctrl = QrCodeControl::new();
     ctrl.set_qr(matrix, p.accent, size);
 
     rsx! {
@@ -199,7 +203,7 @@ pub fn QrCodeView(
             vertical_alignment: VerticalAlignment::Center,
             width: size,
             height: size,
-            corner_radius: 16.0,
+            corner_radius: Radius::SURFACE,
             border_brush: ThemePalette::color(p.border_strong),
             border_thickness: 1.0,
             { Element::Existing(ctrl.upcast()) }

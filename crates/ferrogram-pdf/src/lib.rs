@@ -11,7 +11,7 @@ pub mod parser;
 pub use canvas::PdfPageCanvas;
 pub use parser::{ParsedPdfDocument, ParsedPdfPage, PdfInfo, PdfOutlineEntry, PdfSearchHit};
 
-use ferrogram_theme::{ThemePalette, ThemePreset};
+use ferrogram_theme::{Radius, ThemePalette, ThemePreset};
 use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
 use ferroui_base::media::FontWeight;
 use ferroui_controls::primitives::ScrollBarVisibility;
@@ -187,7 +187,7 @@ pub fn PdfDocumentViewer(
                                 if !is_narrow {
                                     Border {
                                         background: ThemePalette::color(p.accent_subtle),
-                                        corner_radius: 6.0,
+                                        corner_radius: Radius::MICRO,
                                         padding: (6.0, 2.0),
                                         vertical_alignment: VerticalAlignment::Center,
                                         TextBlock {
@@ -208,7 +208,7 @@ pub fn PdfDocumentViewer(
                             }
                         }
 
-                        // Page & Zoom segmented pill controls
+                        // Page & Zoom controls
                         StackPanel {
                             Grid.column: 1,
                             orientation: Orientation::Horizontal,
@@ -341,8 +341,8 @@ pub fn PdfDocumentViewer(
                                     background: ThemePalette::color(p.card_bg),
                                     border_brush: ThemePalette::color(p.divider),
                                     border_thickness: 1.0,
-                                    corner_radius: 8.0,
-                                    padding: (8.0, 3.0),
+                                    corner_radius: Radius::MICRO,
+                                    padding: (7.0, 3.0),
                                     vertical_alignment: VerticalAlignment::Center,
                                     TextBlock {
                                         text: engine_label,
