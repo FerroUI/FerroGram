@@ -614,6 +614,7 @@ fn InputRow(pen: Pen, hint: String) -> Element {
                     icon: icons::ATTACH,
                     tip: "Attach",
                     size: 38.0,
+                    above: true,
                     entries: Rc::new(move || attach_menu(pen.thread)) as Rc<dyn Fn() -> Vec<Entry>>,
                 }
             }

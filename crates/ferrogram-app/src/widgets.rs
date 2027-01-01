@@ -717,6 +717,10 @@ ferroui_base::ferro_thread_local! {
 
 /// Opens a menu below a control, or at the pointer.
 pub fn show_menu(target: &Ref<Control>, at_pointer: bool, entries: Vec<Entry>) {
+    show_menu_at(target, if at_pointer { PlacementMode::Pointer } else { PlacementMode::BottomEdgeAlignedRight }, entries);
+}
+
+fn show_menu_at(target: &Ref<Control>, place: PlacementMode, entries: Vec<Entry>) {
     close_menu();
     let p = ui().theme.get_untracked().palette();
     let owner = Owner::new_root();
@@ -724,7 +728,7 @@ pub fn show_menu(target: &Ref<Control>, at_pointer: bool, entries: Vec<Entry>) {
         let entries: Vec<Element> = entries.into_iter().map(|entry| menu_entry(entry, p)).collect();
         context_menu()
             .min_width(200.0)
-            .placement(if at_pointer { PlacementMode::Pointer } else { PlacementMode::BottomEdgeAlignedRight })
+            .placement(place)
             .on_closed(|_| {
                 ui().covered.update(|count| *count = count.saturating_sub(1));
                 // The menu is still closing: its parts go when that is done.
@@ -761,15 +765,17 @@ pub fn close_menu() {
     }
 }
 
-/// A round button that opens a menu.
+/// A round button that opens a menu: below it from its right edge, or `above` it from its left edge.
 #[component(rerender)]
 pub fn MenuButton(
     entries: Rc<dyn Fn() -> Vec<Entry>>,
     #[prop(default = icons::MORE)] icon: &'static str,
     #[prop(default = "More")] tip: &'static str,
     #[prop(default = 36.0)] size: f64,
+    #[prop(default = false)] above: bool,
 ) -> Element {
     let p = theme().palette();
+    let place = if above { PlacementMode::TopEdgeAlignedLeft } else { PlacementMode::BottomEdgeAlignedRight };
     let target: NodeRef<ferroui_controls::Button> = use_hook(NodeRef::new);
     rsx! {
         Button {
@@ -784,7 +790,7 @@ pub fn MenuButton(
             ToolTip.tip: tip,
             on_click: move |_| {
                 if let Some(target) = target.get() {
-                    show_menu(&target.upcast(), false, entries());
+                    show_menu_at(&target.upcast(), place, entries());
                 }
             },
             Icon { path: icon, size: 20.0, color: p.text_secondary }

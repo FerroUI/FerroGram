@@ -559,6 +559,9 @@ impl Client {
         }
         let mut message = self.outgoing(key, options);
         message.body = body;
+        if !self.is_live() && !options.no_link_preview {
+            message.media = text::first_link(&message.body.text).and_then(|link| demo::web_page(&link)).map(Media::WebPage);
+        }
         self.show_outgoing(message.clone(), options);
         if self.is_live() {
             self.post_text(message, options.clone());

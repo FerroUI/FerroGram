@@ -688,6 +688,44 @@ fn recent_actions_say_what_changed() {
 }
 
 #[test]
+fn a_mention_is_found_and_counted_as_seen() {
+    let bench = Bench::live();
+    let client = &bench.client;
+    let team = PeerId::channel(TEAM);
+    let mention = |id| message(id, in_team(), ADA, "@me look").flag("mentioned", true).flag("media_unread", true);
+    let page = tl("messages.channelMessages")
+        .arg("pts", 50)
+        .arg("count", 2)
+        .arg("messages", vec![mention(6), mention(7)])
+        .arg("topics", none())
+        .arg("chats", none())
+        .arg("users", none());
+    let key = ThreadKey::chat(team);
+    client.open(key);
+    bench.answer("messages.getHistory", ok(page));
+    client.change(crate::Part::CHATS, |store| store.chats.get_mut(&team).unwrap().unread_mentions = 2);
+    client.heard(team, &[MessageId::server(6)]);
+    assert!(client.net.open_calls().contains(&"channels.readMessageContents"));
+    assert_eq!(1, client.store.borrow().chats[&team].unread_mentions);
+    // A second look at the same message changes nothing.
+    client.heard(team, &[MessageId::server(6)]);
+    assert_eq!(1, client.store.borrow().chats[&team].unread_mentions);
+
+    let found: Rc<RefCell<Option<MessageId>>> = Rc::default();
+    let slot = found.clone();
+    client.next_mention(key, move |id| *slot.borrow_mut() = Some(id));
+    let page = tl("messages.channelMessages")
+        .arg("pts", 50)
+        .arg("count", 1)
+        .arg("messages", vec![mention(7)])
+        .arg("topics", none())
+        .arg("chats", none())
+        .arg("users", none());
+    bench.answer("messages.getUnreadMentions", ok(page));
+    assert_eq!(Some(MessageId::server(7)), *found.borrow());
+}
+
+#[test]
 fn a_story_is_posted_with_its_audience() {
     let bench = Bench::live();
     let file = crate::host::PickedFile {

@@ -495,7 +495,7 @@ fn HoverTools(shown: Signal<bool>, message: MessageRef, look: ChatLook, menu: Ac
                 if shown && look.can_send {
                     IconButton {
                         icon: icons::REPLY,
-                        tip: "Answer",
+                        tip: "Reply",
                         size: 30.0,
                         glyph_size: 17.0,
                         tint: p.service_text,
@@ -1012,7 +1012,7 @@ pub fn message_menu(messages: &[MessageRef], look: ChatLook) -> Vec<Entry> {
     }
     if look.can_send {
         let target = message.clone();
-        entries.push(entry(icons::REPLY, "Answer", move || ui().reply_to(key, &target, String::new())));
+        entries.push(entry(icons::REPLY, "Reply", move || ui().reply_to(key, &target, String::new())));
         if let Some(marked) = marked.filter(|marked| speaker.body.text.contains(marked.trim())) {
             let target = speaker.clone();
             entries.push(entry(icons::REPLY, "Quote and reply", move || {
