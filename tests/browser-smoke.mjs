@@ -83,7 +83,7 @@ const drag = async (from, to, held = async () => {}) => {
 };
 const resize = async (width, height, mobile = false) => {
     await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
-    return until("the new size", ({ size }) => Math.abs(size[0] - width) < 2);
+    return until("the new size", ({ size }) => Math.abs(size[0] - width) < 2 && Math.abs(size[1] - height) < 2);
 };
 const check = async (name, run) => {
     await run();
@@ -378,10 +378,13 @@ try {
     });
 
     await check("light and dark, and every accent", async () => {
+        const around = () => page.evaluate(`document.documentElement.dataset.theme + " " + [...document.querySelectorAll('meta[name="theme-color"]')].map((meta) => meta.content)`);
         assert.equal((await go("theme:light")).dark, false);
+        assert.equal(await around(), "light #e9edf0,#e9edf0", "the page around the window is light");
         await shoot("06-light");
         for (let accent = 5; accent >= 0; accent -= 1) { await go(`accent:${accent}`, 120); }
         assert.equal((await go("theme:dark")).dark, true);
+        assert.equal(await around(), "dark #0f161e,#0f161e", "and dark");
         await shoot("07-dark");
     });
 
@@ -390,6 +393,7 @@ try {
         await resize(900, 700);
         await go("chat:0", 400);
         await shoot("08-tablet");
+        const tabs = (await state()).documents;
         assert.equal((await resize(390, 844, true)).phone, true);
         await shoot("09-phone-chat");
         await go("info", 400);
@@ -444,6 +448,17 @@ try {
         await go("chat:Ada Lovett", 700);
         assert.equal((await swipe(300, 260, "11-phone-swipe-short")).replying, false, "a short swipe answers nothing");
         assert.equal((await swipe(300, 160, "11-phone-swipe-reply")).replying, true, "a swipe answers a message");
+        // Two fingers enlarge a photo.
+        assert.equal((await go("view:photo", 700)).viewing, true);
+        const fingers = (apart) => [{ x: 195 - apart, y: 400, id: 1 }, { x: 195 + apart, y: 400, id: 2 }];
+        await touch("touchStart", fingers(40).slice(0, 1));
+        await touch("touchStart", fingers(40));
+        for (const apart of [60, 80, 100, 120]) { await touch("touchMove", fingers(apart)); }
+        await until("the larger photo", ({ zoom }) => zoom > 2);
+        await touch("touchEnd", []);
+        await shoot("11-phone-pinch");
+        assert.equal((await state()).viewing, true, "lifting the fingers leaves the photo open");
+        await go("back");
         assert.equal((await swipe(100, 300, "11-phone-swipe-back")).chat, "", "a swipe goes back");
         // In the chats they go from folder to folder, and not further than the first one.
         const all = (await state()).folder;
@@ -452,7 +467,14 @@ try {
         await shoot("11-phone-folder-next");
         assert.equal((await swipe(100, 300, "11-phone-folder-back")).folder, all);
         assert.equal((await swipe(100, 300, "11-phone-folder-first")).folder, all);
-        await resize(1440, 900);
+        // The smallest phones.
+        await resize(320, 640, true);
+        await go("chat:Tatra weekend", 400);
+        await shoot("11-phone-small");
+        // A phone on its side.
+        await resize(667, 320, true);
+        await shoot("11-phone-side");
+        assert.equal((await resize(1440, 900)).documents, tabs, "a phone opens no tabs");
     });
 
     await check("the letters the fonts of the site do not have", async () => {

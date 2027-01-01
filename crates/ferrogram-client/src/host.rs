@@ -119,6 +119,10 @@ pub trait Host {
     fn has_documents(&self) -> bool {
         false
     }
+    /// Whether that viewer shows no more than the first page.
+    fn shows_one_page(&self) -> bool {
+        false
+    }
     fn document_show(&self, _bytes: Rc<[u8]>, _mime: &str, _bounds: [f64; 4]) {}
     fn document_move(&self, _bounds: [f64; 4]) {}
     fn document_hide(&self) {}
@@ -154,6 +158,12 @@ pub trait Host {
     }
     fn notify(&self, _title: &str, _text: &str, _tag: &str) {}
     fn set_unread(&self, _count: i32) {}
+    /// Whether a keyboard comes up on the screen when an input gets the focus.
+    fn has_screen_keyboard(&self) -> bool {
+        false
+    }
+    /// Gives what surrounds the window the colors of the theme.
+    fn set_dark(&self, _dark: bool) {}
     fn play_message_sound(&self) {}
 
     /// Tells when the user opens a notification, with its tag.

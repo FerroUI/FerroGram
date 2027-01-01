@@ -197,6 +197,8 @@ pub struct Ui {
     pub chat: Signal<Option<ThreadKey>>,
     pub dialog: Signal<Option<Dialog>>,
     pub viewing: Signal<Option<Viewing>>,
+    /// How much its picture is enlarged.
+    pub zoomed: Cell<f64>,
     /// The stories that play: whose, and the place in them.
     pub story: Signal<Option<(PeerId, usize)>>,
     /// The file shown over everything on a phone.
@@ -274,6 +276,7 @@ impl Ui {
                 chat: signal(None),
                 dialog: signal(None),
                 viewing: signal(None),
+                zoomed: Cell::new(1.0),
                 story: signal(None),
                 file: signal(None),
                 jump: signal(None),

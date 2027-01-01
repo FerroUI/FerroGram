@@ -357,6 +357,7 @@ pub fn state() -> String {
             ("replying", key.is_some_and(|key| ui.writing(key).with(|writing| writing.reply.is_some())).to_string()),
             ("menuOpen", crate::widgets::menu_is_open().to_string()),
             ("viewing", ui.viewing.with(Option::is_some).to_string()),
+            ("zoom", ui.zoomed.get().to_string()),
             ("story", ui.story.with(Option::is_some).to_string()),
             ("file", quoted(&ui.file.get().unwrap_or_default())),
             ("playing", ui.playing.with(Option::is_some).to_string()),

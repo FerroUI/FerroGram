@@ -53,6 +53,8 @@ extern "C" {
     fn draw_glyphs(id: u32, wanted: &str);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = hasDocuments)]
     fn has_documents() -> bool;
+    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = showsOnePage)]
+    fn shows_one_page() -> bool;
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = documentShow)]
     fn document_show(bytes: &[u8], x: f64, y: f64, width: f64, height: f64);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = documentMove)]
@@ -87,6 +89,10 @@ extern "C" {
     fn notify(title: &str, text: &str, tag: &str);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = setUnread)]
     fn set_unread(count: i32);
+    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = hasScreenKeyboard)]
+    fn has_screen_keyboard() -> bool;
+    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = setDark)]
+    fn set_dark(dark: bool);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = playMessageSound)]
     fn play_message_sound();
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = utcOffset)]
@@ -307,6 +313,10 @@ impl Host for Page {
     fn has_documents(&self) -> bool {
         has_documents()
     }
+    fn shows_one_page(&self) -> bool {
+        shows_one_page()
+    }
+
     fn document_show(&self, bytes: Rc<[u8]>, _mime: &str, [x, y, width, height]: [f64; 4]) {
         document_show(&bytes, x, y, width, height);
     }
@@ -397,6 +407,12 @@ impl Host for Page {
     }
     fn set_unread(&self, count: i32) {
         set_unread(count);
+    }
+    fn has_screen_keyboard(&self) -> bool {
+        has_screen_keyboard()
+    }
+    fn set_dark(&self, dark: bool) {
+        set_dark(dark);
     }
     fn play_message_sound(&self) {
         play_message_sound();

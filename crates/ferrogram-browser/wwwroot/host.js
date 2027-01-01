@@ -215,6 +215,7 @@ class Layer {
     constructor() {
         this.element = null;
         this.address = "";
+        this.least = 0;
     }
     show(element, address, bounds) {
         this.hide();
@@ -226,11 +227,14 @@ class Layer {
     }
     move([x, y, width, height]) {
         if (this.element) {
+            // An element that needs a certain width is made smaller as a whole.
+            const scale = this.least > width && width > 0 ? width / this.least : 1;
             Object.assign(this.element.style, {
                 left: `${x}px`,
                 top: `${y}px`,
-                width: `${Math.max(0, width)}px`,
-                height: `${Math.max(0, height)}px`,
+                width: `${Math.max(0, width / scale)}px`,
+                height: `${Math.max(0, height / scale)}px`,
+                transform: scale < 1 ? `scale(${scale})` : "",
             });
         }
     }
@@ -243,6 +247,11 @@ class Layer {
         this.address = "";
     }
 }
+
+/** Safari on iOS shows the first page of a document in a page, in its real size. */
+const ON_IOS = "standalone" in navigator && navigator.maxTouchPoints > 1;
+/** The width of a sheet of paper, A4 or Letter. */
+const PAPER_WIDTH = 612;
 
 const paper = new Layer();
 const screen = new Layer();
@@ -548,11 +557,13 @@ globalThis.ferrogramHost = {
     },
 
     hasDocuments: () => navigator.pdfViewerEnabled === true,
+    showsOnePage: () => ON_IOS,
     documentShow(bytes, x, y, width, height) {
         const frame = document.createElement("iframe");
         const address = addressOf(bytes, "application/pdf");
         frame.title = "Document";
         frame.src = `${address}#navpanes=0&view=FitH`;
+        paper.least = ON_IOS ? PAPER_WIDTH : 0;
         paper.show(frame, address, [x, y, width, height]);
     },
     documentMove: (...bounds) => paper.move(bounds),
@@ -633,6 +644,15 @@ globalThis.ferrogramHost = {
         quietly(() => (count > 0 ? navigator.setAppBadge?.(count) : navigator.clearAppBadge?.())?.catch(() => {}));
     },
     playMessageSound: () => quietly(chime),
+    hasScreenKeyboard: () => matchMedia("(hover: none) and (pointer: coarse)").matches,
+    setDark(dark) {
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+        // The bars of the browser around the page, whatever the system prefers.
+        const around = getComputedStyle(document.documentElement).getPropertyValue("--window").trim();
+        for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
+            meta.content = around;
+        }
+    },
 
     utcOffset: () => -new Date().getTimezoneOffset() * 60,
     isVisible: () => document.visibilityState === "visible" && document.hasFocus(),
