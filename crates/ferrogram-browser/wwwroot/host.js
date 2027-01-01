@@ -644,6 +644,14 @@ globalThis.ferrogramHost = {
         quietly(() => (count > 0 ? navigator.setAppBadge?.(count) : navigator.clearAppBadge?.())?.catch(() => {}));
     },
     playMessageSound: () => quietly(chime),
+    setDark(dark) {
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+        // The bars of the browser around the page, whatever the system prefers.
+        const around = getComputedStyle(document.documentElement).getPropertyValue("--window").trim();
+        for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
+            meta.content = around;
+        }
+    },
 
     utcOffset: () => -new Date().getTimezoneOffset() * 60,
     isVisible: () => document.visibilityState === "visible" && document.hasFocus(),

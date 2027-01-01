@@ -40,8 +40,13 @@ html, body {
     touch-action: manipulation;
 }
 
+body {
+    position: relative;
+}
+
+/* Not fixed: Safari on iOS keeps the first color of what is fixed at an edge for its own bars. */
 #out {
-    position: fixed;
+    position: absolute;
     inset: env(safe-area-inset-top, 0) env(safe-area-inset-right, 0) env(safe-area-inset-bottom, 0) env(safe-area-inset-left, 0);
     overflow: hidden;
     background: var(--window);
@@ -165,7 +170,7 @@ iframe.layer {
 }
 
 .drop {
-    position: fixed;
+    position: absolute;
     inset: 10px;
     z-index: 3;
     display: flex;

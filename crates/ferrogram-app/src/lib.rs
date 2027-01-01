@@ -116,6 +116,7 @@ fn follow_theme(app: &Ref<FerroGramApp>) {
     let weak = app.downgrade();
     effect(move || {
         let theme = ui().theme.get();
+        host().set_dark(theme.dark);
         if let Some(app) = weak.upgrade() {
             ferrogram_theme::apply(&app, theme);
         }

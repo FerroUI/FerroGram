@@ -89,6 +89,8 @@ extern "C" {
     fn notify(title: &str, text: &str, tag: &str);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = setUnread)]
     fn set_unread(count: i32);
+    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = setDark)]
+    fn set_dark(dark: bool);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = playMessageSound)]
     fn play_message_sound();
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = utcOffset)]
@@ -403,6 +405,9 @@ impl Host for Page {
     }
     fn set_unread(&self, count: i32) {
         set_unread(count);
+    }
+    fn set_dark(&self, dark: bool) {
+        set_dark(dark);
     }
     fn play_message_sound(&self) {
         play_message_sound();

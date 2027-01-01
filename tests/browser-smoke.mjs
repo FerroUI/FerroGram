@@ -378,10 +378,13 @@ try {
     });
 
     await check("light and dark, and every accent", async () => {
+        const around = () => page.evaluate(`document.documentElement.dataset.theme + " " + [...document.querySelectorAll('meta[name="theme-color"]')].map((meta) => meta.content)`);
         assert.equal((await go("theme:light")).dark, false);
+        assert.equal(await around(), "light #e9edf0,#e9edf0", "the page around the window is light");
         await shoot("06-light");
         for (let accent = 5; accent >= 0; accent -= 1) { await go(`accent:${accent}`, 120); }
         assert.equal((await go("theme:dark")).dark, true);
+        assert.equal(await around(), "dark #0f161e,#0f161e", "and dark");
         await shoot("07-dark");
     });
 

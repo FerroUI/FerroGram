@@ -158,6 +158,8 @@ pub trait Host {
     }
     fn notify(&self, _title: &str, _text: &str, _tag: &str) {}
     fn set_unread(&self, _count: i32) {}
+    /// Gives what surrounds the window the colors of the theme.
+    fn set_dark(&self, _dark: bool) {}
     fn play_message_sound(&self) {}
 
     /// Tells when the user opens a notification, with its tag.
