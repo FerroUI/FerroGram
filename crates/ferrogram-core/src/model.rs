@@ -294,7 +294,7 @@ pub fn code_language(name: &str) -> Option<&'static str> {
         "json" | "jsonl" => "json",
         "yaml" | "yml" => "yaml",
         "toml" | "ini" | "cfg" | "conf" | "env" => "ini",
-        "xml" | "xaml" | "axaml" | "svg" | "plist" => "xml",
+        "xml" | "xaml" | "svg" | "plist" => "xml",
         "wgsl" | "glsl" | "hlsl" | "metal" => "hlsl",
         "txt" | "log" | "csv" | "diff" | "patch" => "plaintext",
         "lua" => "lua",

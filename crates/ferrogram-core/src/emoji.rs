@@ -36,7 +36,7 @@ fn title(key: &str) -> (&'static str, &'static str) {
     }
 }
 
-thread_local! {
+ferroui_base::ferro_thread_local! {
     static GROUPS: OnceCell<Rc<Vec<EmojiGroup>>> = const { OnceCell::new() };
 }
 

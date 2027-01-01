@@ -67,7 +67,7 @@ pub fn normalize_language_id(lang: &str, filename: &str) -> String {
         "sh" => "shellscript".to_string(),
         "go" => "go".to_string(),
         "cpp" | "cc" | "h" => "cpp".to_string(),
-        "xml" | "xaml" | "axaml" | "svg" | "plist" => "xml".to_string(),
+        "xml" | "xaml" | "svg" | "plist" => "xml".to_string(),
         "java" | "kt" | "swift" | "toml" | "ini" | "php" | "rb" | "lua" | "dart" | "c" | "ps1" | "bat" => ext,
         _ => "plaintext".to_string(),
     }

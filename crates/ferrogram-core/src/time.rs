@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-thread_local! {
+ferroui_base::ferro_thread_local! {
     static OFFSET: Cell<i64> = const { Cell::new(0) };
     static SKEW: Cell<i64> = const { Cell::new(0) };
 }
