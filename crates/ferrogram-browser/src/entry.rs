@@ -13,9 +13,12 @@ use ferroui_browser::rendering::RenderStatistics;
 use ferroui_browser::{BrowserPlatformOptions, BrowserRenderer, BrowserRenderingMode, BrowserWindowFallbackPolicy};
 use ferroui_controls::AppBuilder;
 use ferroui_fonts_inter::AppBuilderExtension;
+use ferroui_media_browser::{BrowserTextureImporter, WebGlFrameProducer};
+use ferroui_media_video_browser::BrowserVideoProvider;
 use ferroui_platform_integration::browser::{register_progpu_renderer, BrowserAppBuilder};
 use ferroui_progpu_integration::ProGpuApplicationExtensions;
 use std::collections::HashMap;
+use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 
 /// Prepares the scanner of the code previews.
@@ -55,6 +58,12 @@ pub fn run_main(address: &str) {
     let given = parameters(address);
     host::install();
     device_fonts::install(host::drawer());
+    // The way back of the browser closes what is open, and leaves the page when nothing is.
+    ferroui_browser::interop::navigation_helper::add_back_handler();
+    ferrogram_app::player::set_decoders(|interop, budget| {
+        let frames = WebGlFrameProducer::from_interop(interop, budget)?;
+        Ok((Rc::new(BrowserVideoProvider { frames }), Rc::new(BrowserTextureImporter)))
+    });
     register_progpu_renderer(|builder| {
         builder.use_progpu().use_text_shaping_subsystem(
             || {

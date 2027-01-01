@@ -9,6 +9,9 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+url = { workspace = true }
+ferroboard-controls = { workspace = true }
+ferroboard-core = { workspace = true }
 ferrogram-client = { workspace = true }
 ferrogram-code = { workspace = true }
 ferrogram-controls = { workspace = true }
@@ -19,7 +22,13 @@ ferrogram-mtproto = { workspace = true }
 ferrogram-theme = { workspace = true }
 ferroui-base = { workspace = true }
 ferroui-controls = { workspace = true }
+ferroui-controls-webview = { workspace = true }
+ferroui-media = { workspace = true }
+ferroui-media-controls = { workspace = true }
+ferroui-media-video = { workspace = true }
+ferroui-media-video-controls = { workspace = true }
 ferroui-view = { workspace = true, features = ["markdown"] }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 ferroui-base = { workspace = true, features = ["testing"] }

@@ -180,29 +180,30 @@ try {
         await until("the typed message", ({ newest }) => newest.includes("typed") || newest.length > 0);
     });
 
+    // The page inside the window that can be seen: a document, a mini app or a video.
+    const embedded = `[...document.querySelectorAll(".ferroui-native-host iframe")].find((page) => page.checkVisibility() && page.getBoundingClientRect().width > 1)`;
+
     await check("a video, a voice message and a document", async () => {
-        const layer = (kind) => `document.querySelector("${kind}.layer")`;
         await go("chat:Maya Chen", 400);
         await go("view:video");
-        await page.waitFor(`${layer("video")}?.currentTime > 0.2`, 20000);
+        // A renderer that takes no frames leaves the video to the player of the browser, in a page of its own.
+        await page.waitFor(`JSON.parse(ferrogram.ferrogramState()).video > 0.2 || ${embedded}`, 20000);
         await shoot("02-video");
         await go("back");
-        await page.waitFor(`!${layer("video")}`, 5000);
+        await page.waitFor(`!${embedded}`, 5000);
         await go("play:voice");
         await until("the voice message", ({ playing }) => playing);
         await until("the end of the voice message", ({ playing }) => !playing);
         await go("chat:Saved Messages", 400);
         await go("open:pdf");
-        await page.waitFor(`${layer("iframe")}?.src.startsWith("blob:")`, 20000);
+        await page.waitFor(`${embedded}?.src.startsWith("blob:")`, 20000);
         // Its tab splits the space at an edge, and goes back to the other one in the middle.
-        const place = async () => JSON.parse(await page.evaluate(`JSON.stringify(${layer("iframe")}.getBoundingClientRect())`));
+        const place = async () => JSON.parse(await page.evaluate(`JSON.stringify(${embedded}.getBoundingClientRect())`));
         const whole = await place();
         const [tab, right] = [[whole.left + 190, 19], [whole.right - 60, 500]];
-        await drag(tab, right, async () => {
-            await page.waitFor(`!${layer("iframe")}`, 20000);
-            await shoot("02-tab-dragged");
-        });
-        await page.waitFor(`${layer("iframe")}`, 20000);
+        // The places to drop it lie over the document.
+        await drag(tab, right, () => shoot("02-tab-dragged"));
+        await page.waitFor(`${embedded}`, 20000);
         const half = await place();
         assert.ok(half.width < whole.width * 0.6 && half.left > whole.left + 200, JSON.stringify({ whole, half }));
         await shoot("02-tabs-side-by-side");
@@ -210,10 +211,59 @@ try {
         const narrow = await place();
         assert.ok(narrow.left > half.left + 80, `the line between them: ${narrow.left} after ${half.left}`);
         await drag([narrow.left + 60, 19], [whole.left + (narrow.left - whole.left) / 2, 500]);
-        await page.waitFor(`${layer("iframe")}`, 20000);
+        await page.waitFor(`${embedded}`, 20000);
         assert.ok(Math.abs((await place()).width - whole.width) < 2, "one group again");
         await go("chat:0", 300);
-        await page.waitFor(`!${layer("iframe")}`, 5000);
+        await page.waitFor(`!${embedded}`, 5000);
+    });
+
+    await check("a page of a bot", async () => {
+        await go("chat:Build Bot", 400);
+        assert.equal((await go("app", 400)).app, true);
+        await page.waitFor(`${embedded}`, 20000);
+        await sleep(600);
+        await shoot("02-mini-app");
+        await go("back");
+        await until("the page closes", ({ app }) => !app);
+        await page.waitFor(`!${embedded}`, 5000);
+    });
+
+    await check("the keyboard of the application", async () => {
+        await go("chat:Noah Berg", 400);
+        await go("keyboard:on");
+        await resize(1280, 820);
+        const press = async (x, y) => {
+            await page.click(x, y);
+            await sleep(120);
+        };
+        await press(640, 790);
+        await until("the keyboard opens", ({ keyboard }) => keyboard);
+        await sleep(500);
+        await drawn();
+        await shoot("02-keyboard");
+        // H and I, and the key that sends.
+        await press(749, 681);
+        await press(915, 628);
+        await press(1104, 789);
+        await until("what the keys wrote", ({ newest }) => newest.toLowerCase().includes("hi"));
+        // It floats, and has the edge again on a phone, while it is open.
+        await go("keyboard:floating", 500);
+        await shoot("02-keyboard-floating");
+        await resize(390, 844);
+        await shoot("02-keyboard-phone");
+        await resize(1440, 900);
+        await go("keyboard:docked", 300);
+        await go("keyboard:off", 300);
+        await until("it closes", ({ keyboard }) => !keyboard);
+    });
+
+    await check("a window where nothing moves rests", async () => {
+        await go("chat:Rust Graphics", 1500);
+        const frames = async () => JSON.parse(await page.evaluate("ferrogram.ferrogramRendering()")).frames;
+        const before = await frames();
+        await sleep(1500);
+        const drawn = await frames() - before;
+        assert(drawn <= 6, `${drawn} frames of a window that stands still`);
     });
 
     await check("a voice message is recorded and sent", async () => {

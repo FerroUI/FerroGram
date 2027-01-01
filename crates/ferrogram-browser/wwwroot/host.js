@@ -171,11 +171,6 @@ function listenForFiles() {
         },
         true,
     );
-    // While something is dragged over a document, the document leaves the pointer to the page.
-    const press = (event) => document.body.classList.toggle("pressed", event.type === "pointerdown");
-    for (const event of ["pointerdown", "pointerup", "pointercancel"]) {
-        window.addEventListener(event, press, true);
-    }
     let hide = 0;
     window.addEventListener(
         "dragover",
@@ -208,62 +203,20 @@ const SHOWN = /^(application\/pdf|text\/plain|image\/(png|jpeg|gif|webp|avif|bmp
 
 const addressOf = (bytes, type) => URL.createObjectURL(new Blob([own(bytes)], { type }));
 
-// ---- What lies over the window --------------------------------------------------------------
-
-/** An element that covers a part of the window. */
-class Layer {
-    constructor() {
-        this.element = null;
-        this.address = "";
-        this.least = 0;
-    }
-    show(element, address, bounds) {
-        this.hide();
-        this.element = element;
-        this.address = address;
-        element.classList.add("layer");
-        this.move(bounds);
-        out.append(element);
-    }
-    move([x, y, width, height]) {
-        if (this.element) {
-            // An element that needs a certain width is made smaller as a whole.
-            const scale = this.least > width && width > 0 ? width / this.least : 1;
-            Object.assign(this.element.style, {
-                left: `${x}px`,
-                top: `${y}px`,
-                width: `${Math.max(0, width / scale)}px`,
-                height: `${Math.max(0, height / scale)}px`,
-                transform: scale < 1 ? `scale(${scale})` : "",
-            });
-        }
-    }
-    hide() {
-        this.element?.remove();
-        this.element = null;
-        if (this.address.startsWith("blob:")) {
-            URL.revokeObjectURL(this.address);
-        }
-        this.address = "";
-    }
-}
+// ---- Addresses of files -----------------------------------------------------------------------
 
 /** Safari on iOS shows the first page of a document in a page, in its real size. */
 const ON_IOS = "standalone" in navigator && navigator.maxTouchPoints > 1;
-/** The width of a sheet of paper, A4 or Letter. */
-const PAPER_WIDTH = 612;
+/** The pages around documents, with the address of the document in each. */
+const papers = new Map();
 
-const paper = new Layer();
-const screen = new Layer();
-
-/** Keys that the application waits for reach it even while a layer has the focus. */
-function passEscape(element) {
-    element.addEventListener("keydown", (event) => {
-        if (event.key === "Escape") {
-            event.preventDefault();
-            answer(0, "escape");
-        }
-    });
+/** A page that shows the first page of a document in the width it has. */
+function paperOf(address) {
+    const style = "html{background:#525659}body{margin:0}img{display:block;width:100%}";
+    const page = `<!DOCTYPE html><meta name="viewport" content="width=device-width"><style>${style}</style><img alt="" src="${address}">`;
+    const around = URL.createObjectURL(new Blob([page], { type: "text/html" }));
+    papers.set(around, address);
+    return around;
 }
 
 // ---- Sound ---------------------------------------------------------------------------------
@@ -558,33 +511,21 @@ globalThis.ferrogramHost = {
 
     hasDocuments: () => navigator.pdfViewerEnabled === true,
     showsOnePage: () => ON_IOS,
-    documentShow(bytes, x, y, width, height) {
-        const frame = document.createElement("iframe");
-        const address = addressOf(bytes, "application/pdf");
-        frame.title = "Document";
-        frame.src = `${address}#navpanes=0&view=FitH`;
-        paper.least = ON_IOS ? PAPER_WIDTH : 0;
-        paper.show(frame, address, [x, y, width, height]);
+    fileAddress(mime, bytes) {
+        const address = addressOf(bytes, mime);
+        if (mime !== "application/pdf") {
+            return address;
+        }
+        return ON_IOS ? paperOf(address) : `${address}#navpanes=0&view=FitH`;
     },
-    documentMove: (...bounds) => paper.move(bounds),
-    documentHide: () => paper.hide(),
-
-    videoShow(bytes, mime, url, looped, ...bounds) {
-        const video = document.createElement("video");
-        const address = url || addressOf(bytes, mime);
-        video.src = address;
-        video.controls = !looped;
-        video.loop = looped;
-        video.muted = looped;
-        video.playsInline = true;
-        video.autoplay = true;
-        video.onerror = () => answer(0, "video-failed");
-        passEscape(video);
-        screen.show(video, address, bounds);
-        video.play().catch(() => {});
+    releaseAddress(address) {
+        const [file] = address.split("#");
+        URL.revokeObjectURL(file);
+        if (papers.has(file)) {
+            URL.revokeObjectURL(papers.get(file));
+            papers.delete(file);
+        }
     },
-    videoMove: (...bounds) => screen.move(bounds),
-    videoHide: () => screen.hide(),
 
     audioPlay(id, bytes, mime, rate) {
         stopPlayer();
@@ -618,6 +559,7 @@ globalThis.ferrogramHost = {
         }
     },
     audioStop: stopPlayer,
+    keepSystemKeyboard,
     canRecord: () => Boolean(navigator.mediaDevices?.getUserMedia && globalThis.MediaRecorder),
     recordStart: (id) => void record(id),
     recordStop: (id, keep) => void endRecording(id, keep),
@@ -672,6 +614,39 @@ globalThis.ferrogramHost = {
         return `${browser.join(" ").trim()}\n${system}`;
     },
 };
+
+let keyboardGuard;
+
+/** The keyboard of a phone stays closed while the app shows its own: the inputs ask for none. */
+function keepSystemKeyboard(closed) {
+    const page = document.getElementById("out");
+    const mark = "ferrogramInput";
+    if (!closed) {
+        keyboardGuard?.disconnect();
+        keyboardGuard = undefined;
+        for (const input of page.querySelectorAll("[data-ferrogram-input]")) {
+            const before = input.dataset[mark];
+            delete input.dataset[mark];
+            before ? input.setAttribute("inputmode", before) : input.removeAttribute("inputmode");
+        }
+        return;
+    }
+    const close = () => {
+        for (const input of page.querySelectorAll("input, textarea, [contenteditable], [inputmode]")) {
+            const now = input.getAttribute("inputmode") ?? "";
+            if (now !== "none") {
+                input.dataset[mark] = now;
+                input.setAttribute("inputmode", "none");
+            }
+        }
+    };
+    close();
+    if (!keyboardGuard) {
+        keyboardGuard = new MutationObserver(close);
+        keyboardGuard.observe(page, { subtree: true, childList: true, attributeFilter: ["inputmode"] });
+    }
+    navigator.virtualKeyboard?.hide?.();
+}
 
 /** Connects the page with the application, before it starts. */
 export function attachHost(runtime) {

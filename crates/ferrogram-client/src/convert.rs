@@ -138,6 +138,8 @@ pub fn user(object: &TlObject) -> Option<User> {
         is_blocked: false,
         is_support: object.flag("support") || id == 777_000,
         commands: Vec::new(),
+        menu: None,
+        has_page: object.flag("bot_has_main_app"),
         inline_hint: object.str("bot_inline_placeholder").map(str::to_string),
         color: color(object, id),
         min: object.flag("min"),
@@ -295,6 +297,11 @@ pub fn member(object: &TlObject) -> Option<Member> {
         _ => (MemberRole::Member, AdminRights::default()),
     };
     Some(Member { user, role, title: text(object, "rank"), joined: object.int("date").unwrap_or(0) as i64, rights })
+}
+
+/// The button of a bot beside the input, unless it only opens the commands.
+pub fn bot_menu(button: &TlObject) -> Option<BotMenu> {
+    (button.name == "botMenuButton").then(|| BotMenu { text: text(button, "text"), url: text(button, "url") })
 }
 
 pub fn bot_commands(info: &TlObject) -> Vec<BotCommand> {
@@ -751,7 +758,8 @@ fn keyboard(object: &TlObject) -> Option<Keyboard> {
             "keyboardButtonSwitchInline" => {
                 ButtonAction::SwitchInline { query: text(button, "query"), same_chat: button.flag("same_peer") }
             }
-            "keyboardButtonWebView" | "keyboardButtonSimpleWebView" => ButtonAction::WebApp(text(button, "url")),
+            "keyboardButtonWebView" => ButtonAction::WebApp { url: text(button, "url"), keyboard: false },
+            "keyboardButtonSimpleWebView" => ButtonAction::WebApp { url: text(button, "url"), keyboard: true },
             "keyboardButtonCopy" => ButtonAction::Copy(text(button, "copy_text")),
             "keyboardButtonBuy" => ButtonAction::Buy,
             "keyboardButtonRequestPhone" => ButtonAction::RequestPhone,

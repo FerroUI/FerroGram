@@ -3,8 +3,8 @@
 use crate::common::*;
 use ferroui_base::input::{HoldingRoutedEventArgs, HoldingState, IPointer, PointerType};
 use ferroui_controls::automation::AutomationProperties;
-use ferroui_controls::{ContextMenu, PlacementMode, TopLevel};
-use std::cell::RefCell;
+use ferroui_controls::{ContextMenu, Decorator, PlacementMode, TopLevel};
+use std::cell::{Cell, RefCell};
 
 /// Something to do on a press.
 pub type Act = Rc<dyn Fn()>;
@@ -169,6 +169,13 @@ pub fn IconButton(
         (false, 0) => p.text_secondary,
         (false, tint) => tint,
     };
+    let mark: NodeRef<Decorator> = use_hook(NodeRef::new);
+    let last = use_hook(|| Rc::new(Cell::new(icon)));
+    if last.replace(icon) != icon {
+        if let Some(mark) = mark.get() {
+            motion::changes(&mark);
+        }
+    }
     let mut button = button()
         .class("plain")
         .width(size)
@@ -179,7 +186,7 @@ pub fn IconButton(
         .is_enabled(enabled)
         .vertical_alignment(VerticalAlignment::Center)
         .on_click(move |_| press())
-        .child(glyph(icon, glyph_size, tint));
+        .child(rsx! { Decorator { node_ref(mark), Icon { path: icon, size: glyph_size, color: tint } } });
     if !tip.is_empty() {
         button = button
             .tool_tip_tip(tip)
@@ -244,10 +251,44 @@ pub fn Spinner(#[prop(default = 28.0)] size: f64, #[prop(default = 0)] tint: u32
     }
 }
 
-/// The number of unread messages.
+/// Three points in a wave: somebody writes.
 #[component(rerender)]
-pub fn Badge(text: String, #[prop(default = false)] muted: bool, #[prop(default = false)] inverted: bool) -> Element {
+pub fn TypingDots(ink: u32) -> Element {
+    let dots: Vec<Element> = (0..3_usize)
+        .map(|index| {
+            rsx! {
+                Border {
+                    key: index as i64,
+                    width: 4.0,
+                    height: 4.0,
+                    corner_radius: 2.0,
+                    background: color(ink),
+                    with(move |dot| motion::waves(dot, index)),
+                }
+            }
+        })
+        .collect();
+    rsx! {
+        StackPanel { orientation: Orientation::Horizontal, spacing: 3.0, vertical_alignment: VerticalAlignment::Center, { in_order(dots) } }
+    }
+}
+
+/// The number of unread messages. A `fresh` one is new, and a number that grows beats.
+#[component(rerender)]
+pub fn Badge(
+    text: String,
+    #[prop(default = false)] muted: bool,
+    #[prop(default = false)] inverted: bool,
+    #[prop(default = false)] fresh: bool,
+) -> Element {
     let p = theme().palette();
+    let place: NodeRef<Border> = use_hook(NodeRef::new);
+    let last = use_hook(|| Rc::new(RefCell::new(text.clone())));
+    let before = last.replace(text.clone());
+    let grown = before.parse::<u32>().ok().zip(text.parse::<u32>().ok()).is_some_and(|(before, now)| now > before);
+    if let Some(place) = place.get().filter(|_| grown) {
+        motion::beats(&place);
+    }
     let (surface, ink) = match (inverted, muted) {
         (true, _) => (p.text_on_accent, p.accent_fill),
         (false, true) => (p.badge_muted_bg, p.badge_text),
@@ -255,6 +296,12 @@ pub fn Badge(text: String, #[prop(default = false)] muted: bool, #[prop(default 
     };
     rsx! {
         Border {
+            node_ref(place),
+            with(move |badge| {
+                if fresh {
+                    motion::arrives_once(badge, Way::Joy);
+                }
+            }),
             min_width: 20.0,
             height: 20.0,
             padding: (6.0, 0.0),
@@ -268,6 +315,16 @@ pub fn Badge(text: String, #[prop(default = false)] muted: bool, #[prop(default 
 }
 
 // ---- Pages ----------------------------------------------------------------------------------
+
+/// How a page comes in: from the right when it lies deeper than the one before, from the left on
+/// the way back.
+pub fn turn(before: usize, now: usize) -> Way {
+    match now.cmp(&before) {
+        std::cmp::Ordering::Greater => Way::Right,
+        std::cmp::Ordering::Less => Way::Left,
+        std::cmp::Ordering::Equal => Way::Fade,
+    }
+}
 
 /// The head of a page of a panel.
 #[component(rerender)]
@@ -526,6 +583,8 @@ pub fn Empty(icon: &'static str, title: String, #[prop(default = String::new())]
 
 // ---- Inputs ---------------------------------------------------------------------------------
 
+pub use ferroui_base::input::text_input::TextInputContentType as Asked;
+
 /// An input with a label above it.
 #[component(rerender, always)]
 pub fn Field(
@@ -537,8 +596,10 @@ pub fn Field(
     #[prop(default = false)] secret: bool,
     #[prop(default = 0)] most: i32,
     #[prop(default = None)] enter: Option<Act>,
+    #[prop(default = None)] kind: Option<Asked>,
 ) -> Element {
     let p = theme().palette();
+    let goes_on = enter.is_some();
     let input = text_box()
         .text(value.two_way())
         .placeholder_text(hint.to_string())
@@ -559,6 +620,7 @@ pub fn Field(
             }
         })
         .with(move |input| {
+            crate::system::asks_for(input, kind, goes_on);
             if focus {
                 focus_soon(input);
             }
@@ -721,6 +783,7 @@ ferroui_base::ferro_thread_local! {
 pub fn note_hold(e: &HoldingRoutedEventArgs) {
     if e.holding_state() == HoldingState::Started && e.pointer_type() != PointerType::Mouse {
         HELD.with(|held| *held.borrow_mut() = Some(e.pointer_event_args().pointer().clone()));
+        crate::system::feel(ferroui_controls::HapticFeedbackType::LongPress);
     }
 }
 
@@ -748,6 +811,8 @@ fn show_menu_at(target: &Ref<Control>, place: PlacementMode, entries: Vec<Entry>
             .min_width(200.0)
             .background(color(p.surface_elevated))
             .placement(place)
+            .with(|menu| ferroui_controls::PlatformMenu::set_use_system_menu(menu, client().settings.with_untracked(|settings| settings.system_menus)))
+            .with(move |menu| motion::arrives(menu, if place == PlacementMode::TopEdgeAlignedLeft { Way::Surface } else { Way::Menu }))
             .on_closed(|_| {
                 ui().covered.update(|count| *count = count.saturating_sub(1));
                 // The menu is still closing: its parts go when that is done.

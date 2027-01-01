@@ -563,7 +563,8 @@ pub enum ButtonAction {
     Url(String),
     Callback(Vec<u8>),
     SwitchInline { query: String, same_chat: bool },
-    WebApp(String),
+    /// The page of a bot. One of its keyboard may send the bot data.
+    WebApp { url: String, keyboard: bool },
     Copy(String),
     Buy,
     /// A button of a reply keyboard: its text is sent.
@@ -819,6 +820,12 @@ pub struct PeerPhoto {
     pub big: FileRef,
     pub tiny: Option<Blob>,
 }
+/// The button of a bot beside the input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BotMenu {
+    pub text: String,
+    pub url: String,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BotCommand {
@@ -850,6 +857,10 @@ pub struct User {
     pub is_blocked: bool,
     pub is_support: bool,
     pub commands: Vec<BotCommand>,
+    /// The page that the button beside the input opens.
+    pub menu: Option<BotMenu>,
+    /// The bot has a main page.
+    pub has_page: bool,
     /// What an inline bot expects after its name. Bots without inline answers have none.
     pub inline_hint: Option<String>,
     /// The index of the colour of the name.

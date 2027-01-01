@@ -4,6 +4,7 @@
 //! without a screen, after it went to each place of `ferrogram_app::tour`.
 
 mod host;
+mod media;
 
 use ferrogram_app::{configure_ferrogram_fonts, tour, FerroGramApp};
 use ferrogram_client::host::after;
@@ -139,6 +140,7 @@ fn main() -> ExitCode {
     }
 
     ferrogram_client::host::set_host(Rc::new(host::Desktop::new()));
+    media::install();
     if arguments.iter().any(|argument| argument == "--demo") {
         ferrogram_client::client().open_demo();
     }

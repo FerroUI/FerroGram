@@ -5,6 +5,7 @@ pub mod device_fonts;
 pub mod font_file;
 pub mod icons;
 pub mod lottie;
+pub mod motion;
 pub mod moving;
 pub mod picture;
 pub mod qr_code;

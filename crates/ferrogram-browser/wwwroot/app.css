@@ -152,24 +152,6 @@ body {
     display: none;
 }
 
-/* A video or a document over a part of the window. */
-.layer {
-    position: absolute;
-    z-index: 2;
-    border: 0;
-    background: #000;
-    object-fit: contain;
-    transform-origin: 0 0;
-}
-
-iframe.layer {
-    background: #fff;
-}
-
-.pressed iframe.layer {
-    pointer-events: none;
-}
-
 .drop {
     position: absolute;
     inset: 10px;

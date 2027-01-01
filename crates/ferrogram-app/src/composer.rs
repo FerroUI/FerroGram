@@ -5,6 +5,7 @@ use crate::bubble::press_button;
 use crate::common::*;
 use crate::media::StickerPart;
 use crate::message_list::show_end;
+use crate::mini_app::MenuPageButton;
 use crate::offers::{BotOffers, LinkOffer};
 use crate::ui::Writing;
 use ferrogram_client::host::{after, Recording};
@@ -68,7 +69,11 @@ pub fn Composer(thread: ThreadKey) -> Element {
     let p = theme().palette();
     let ending = use_memo(move || {
         let now = client().minute.get();
-        client().read(Part::CHATS.and(Part::MESSAGES).and(Part::ACCOUNT), |store| ending(store, thread, now))
+        let waits = ui().starts.with(|starts| starts.contains_key(&thread.peer));
+        client().read(Part::CHATS.and(Part::MESSAGES).and(Part::ACCOUNT), |store| match ending(store, thread, now) {
+            Ending::Write { .. } if waits => Ending::Start,
+            ending => ending,
+        })
     });
     let peer = thread.peer;
     let wide = |text: &str, press: Act| {
@@ -93,7 +98,11 @@ pub fn Composer(thread: ThreadKey) -> Element {
         Ending::Reader { muted } => wide(if muted { "Unmute" } else { "Mute" }, act(move || {
             client().mute(peer, if muted { 0 } else { crate::chat_list::FOREVER });
         })),
-        Ending::Start => wide("Start", act(move || client().start_bot(peer.bare(), ""))),
+        Ending::Start => wide("Start", act(move || {
+            let mut start = String::new();
+            ui().starts.update(|starts| start = starts.remove(&peer).unwrap_or_default());
+            client().start_bot(peer.bare(), &start);
+        })),
         Ending::Unblock => wide("Unblock", act(move || client().block(peer, false))),
         Ending::Closed(text) => rsx! {
             Border {
@@ -459,6 +468,7 @@ fn AboveInput(pen: Pen) -> Element {
     rsx! {
         Grid {
             column_definitions: "Auto,*,Auto",
+            with(|bar| motion::comes_and_goes(bar, Way::Rise)),
             margin: (14.0, 8.0, 8.0, 0.0),
             height: 40.0,
             Icon { path: if editing { icons::EDIT } else { icons::REPLY }, size: 21.0, color: p.accent }
@@ -536,6 +546,7 @@ fn Offers(pen: Pen) -> Element {
         .collect();
     rsx! {
         ScrollViewer {
+            with(|offers| motion::comes_and_goes(offers, Way::Rise)),
             max_height: 230.0,
             horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
             StackPanel { margin: 6.0, { in_order(rows) } }
@@ -555,6 +566,11 @@ fn InputRow(pen: Pen, hint: String) -> Element {
             let chat = store.chats.get(&pen.thread.peer);
             let user = store.users.get(&pen.thread.peer.bare()).filter(|_| pen.thread.peer.is_user());
             chat.is_some_and(|chat| !chat.commands.is_empty()) || user.is_some_and(|user| !user.commands.is_empty())
+        })
+    });
+    let page = use_memo(move || {
+        client().read(Part::CHATS, |store| {
+            store.users.get(&pen.thread.peer.bare()).filter(|_| pen.thread.peer.is_user()).and_then(|user| user.menu.clone())
         })
     });
     let version = use_memo(move || pen.writing.with(|writing| writing.version));
@@ -602,6 +618,11 @@ fn InputRow(pen: Pen, hint: String) -> Element {
             if ui().is_phone() {
                 pen.picker.set_if_changed(false);
             }
+            if let Some(input) = pen.input.get() {
+                // A phone has a button for that, and Enter starts a line.
+                let sends = client().settings.with_untracked(|settings| settings.enter_sends) && !ui().is_phone();
+                crate::keyboard::enter_sends(&input, sends);
+            }
         })
         .with(move |input| {
             // Keys are looked at before the input uses them.
@@ -622,7 +643,7 @@ fn InputRow(pen: Pen, hint: String) -> Element {
             Some(chat.writes_as.unwrap_or_else(|| store.self_peer()))
         })
     });
-    let can_record = host().can_record();
+    let records = empty && !editing && host().can_record();
     let picker = pen.picker.get();
     rsx! {
         Grid {
@@ -643,7 +664,14 @@ fn InputRow(pen: Pen, hint: String) -> Element {
                     entries: Rc::new(move || attach_menu(pen.thread)) as Rc<dyn Fn() -> Vec<Entry>>,
                 }
             }
-            if bot.get() && empty {
+            if let Some(menu) = page.get().filter(|_| empty && !editing) {
+                Decorator {
+                    Grid.column: 1,
+                    vertical_alignment: VerticalAlignment::Bottom,
+                    margin: (2.0, 4.0),
+                    MenuPageButton { peer: pen.thread.peer, menu, narrow: ui().is_phone() }
+                }
+            } else if bot.get() && empty {
                 Decorator {
                     Grid.column: 1,
                     vertical_alignment: VerticalAlignment::Bottom,
@@ -683,17 +711,14 @@ fn InputRow(pen: Pen, hint: String) -> Element {
                         ]);
                     }
                 },
-                if empty && !editing && can_record {
-                    IconButton { icon: icons::MICROPHONE, tip: "Record voice message", size: 38.0, press: act(move || record(pen)) }
-                } else {
-                    IconButton {
-                        icon: if editing { icons::CHECK } else { icons::SEND },
-                        tip: if editing { "Save" } else { "Send (right-click for options)" },
-                        size: 38.0,
-                        glyph_size: 22.0,
-                        active: !empty || editing,
-                        press: act(move || pen.send(false, None)),
-                    }
+                // One button, whose icon changes with what it does.
+                IconButton {
+                    icon: if records { icons::MICROPHONE } else if editing { icons::CHECK } else { icons::SEND },
+                    tip: if records { "Record voice message" } else if editing { "Save" } else { "Send (right-click for options)" },
+                    size: 38.0,
+                    glyph_size: if records { 20.0 } else { 22.0 },
+                    active: !empty || editing,
+                    press: act(move || if records { record(pen) } else { pen.send(false, None) }),
                 }
             }
         }
@@ -891,12 +916,13 @@ fn RecordingBar(pen: Pen) -> Element {
     let dot = 10.0 + level.clamp(0.0, 1.0) * 10.0;
     rsx! {
         Grid {
+            with(|bar| motion::arrives(bar, Way::Fade)),
             column_definitions: "Auto,Auto,*,Auto,Auto",
             margin: (8.0, 5.0),
             height: 40.0,
             Border {
                 width: 38.0,
-                Border { width: dot, height: dot, corner_radius: dot / 2.0, background: color(p.danger), horizontal_alignment: HorizontalAlignment::Center, vertical_alignment: VerticalAlignment::Center }
+                Border { with(|point| motion::breathes(point)), width: dot, height: dot, corner_radius: dot / 2.0, background: color(p.danger), horizontal_alignment: HorizontalAlignment::Center, vertical_alignment: VerticalAlignment::Center }
             }
             { strong(time::duration(seconds), Font::BODY, p.text_primary).grid_column(1).margin((6.0, 0.0)) }
             { line("Recording voice message", Font::CAPTION + 0.5, p.text_secondary).grid_column(2).margin((8.0, 0.0)) }
@@ -967,6 +993,7 @@ fn ReplyKeyboard(thread: ThreadKey) -> Element {
         .collect();
     rsx! {
         ScrollViewer {
+            with(|keys| motion::comes_and_goes(keys, Way::Rise)),
             max_height: 220.0,
             horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
             StackPanel {
@@ -1024,6 +1051,7 @@ fn Picker(pen: Pen) -> Element {
         .collect();
     rsx! {
         Border {
+            with(|picker| motion::comes_and_goes(picker, Way::Rise)),
             height: if phone { 332.0 } else { 300.0 },
             border_brush: color(p.divider),
             border_thickness: (0.0, 1.0, 0.0, 0.0),

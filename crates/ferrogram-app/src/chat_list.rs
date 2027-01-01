@@ -104,6 +104,9 @@ pub fn ChatRow(peer: PeerId, folder: i32) -> Element {
     });
     let active = use_memo(move || ui().current().is_some_and(|key| key.peer == peer));
     let row: NodeRef<ferroui_controls::Button> = use_hook(NodeRef::new);
+    // What is new since the row was made comes in; what was there then is just there.
+    let known = use_hook(|| Rc::new(std::cell::Cell::new(false)));
+    let fresh = known.replace(true);
     let Some(look) = look.get() else { return border().into_element() };
     let active = active.get();
     let p = theme().palette();
@@ -136,7 +139,13 @@ pub fn ChatRow(peer: PeerId, folder: i32) -> Element {
             Grid {
                 column_definitions: "Auto,*",
                 margin: (10.0, 0.0),
-                Decorator { PeerFace { peer, size: 50.0, marks: true, behind: if active { p.accent_fill } else { p.sidebar_bg } } }
+                Decorator {
+                    with(move |face| {
+                        motion::lives(face, format!("row:{}", peer.0));
+                        motion::lands(face, format!("chat:{}", peer.0), None);
+                    }),
+                    PeerFace { peer, size: 50.0, marks: true, behind: if active { p.accent_fill } else { p.sidebar_bg } }
+                }
                 Grid {
                     Grid.column: 1,
                     row_definitions: "Auto,Auto",
@@ -202,6 +211,9 @@ pub fn ChatRow(peer: PeerId, folder: i32) -> Element {
                                 Picture { source: Some(small), radius: CornerRadius::uniform(3.0) }
                             }
                         }
+                        if look.typing {
+                            Decorator { Grid.column: 1, margin: (1.0, 2.0, 7.0, 0.0), TypingDots { ink: text_ink } }
+                        }
                         { line(look.text.clone(), Font::BODY - 0.5, text_ink).grid_column(2) }
                         StackPanel {
                             Grid.column: 3,
@@ -209,13 +221,13 @@ pub fn ChatRow(peer: PeerId, folder: i32) -> Element {
                             spacing: 4.0,
                             margin: (8.0, 0.0, 0.0, 0.0),
                             if look.mentions {
-                                Badge { text: "@", inverted: active }
+                                Badge { text: "@", inverted: active, fresh }
                             }
                             if look.reactions {
-                                Badge { text: "\u{2665}", inverted: active }
+                                Badge { text: "\u{2665}", inverted: active, fresh }
                             }
                             if look.unread > 0 {
-                                Badge { text: time::compact_count(look.unread), muted: look.muted, inverted: active }
+                                Badge { text: time::compact_count(look.unread), muted: look.muted, inverted: active, fresh }
                             } else if look.mark {
                                 Badge { text: " ", muted: look.muted, inverted: active }
                             } else if look.pinned {
@@ -230,6 +242,10 @@ pub fn ChatRow(peer: PeerId, folder: i32) -> Element {
 }
 
 fn open_row(peer: PeerId) {
+    // On a phone the chat takes the place of the list.
+    if ui().is_phone() {
+        motion::departs(&format!("chat:{}", peer.0), &format!("row:{}", peer.0));
+    }
     ui().open_chat(ThreadKey::chat(peer));
 }
 
@@ -364,6 +380,20 @@ pub fn ChatsPage() -> Element {
         }
     });
     let folder = ui().folder.get();
+    // Another folder comes from its side: the folders are beside each other on a phone, and below
+    // each other on the rail.
+    let list: NodeRef<ferroui_controls::Decorator> = use_hook(NodeRef::new);
+    let last = use_hook(|| Rc::new(std::cell::Cell::new(folder)));
+    let before = last.replace(folder);
+    if let Some(list) = list.get().filter(|_| before != folder) {
+        let place = |id: i32| crate::shell::folders().iter().position(|(known, ..)| *known == id);
+        motion::arrives_now(&list, match (untrack(|| place(folder) > place(before)), phone) {
+            (true, true) => Way::Right,
+            (false, true) => Way::Left,
+            (true, false) => Way::Up,
+            (false, false) => Way::Drop,
+        });
+    }
     let title = match folder {
         // A phone names the folders above the chats.
         id if id == FOLDER_ALL || phone && id != FOLDER_ARCHIVE => "Chats".to_string(),
@@ -385,6 +415,7 @@ pub fn ChatsPage() -> Element {
             }
             Decorator {
                 Grid.row: 3,
+                node_ref(list),
                 if has_query {
                     SearchPage { query }
                 } else {
@@ -622,10 +653,14 @@ fn StoryButton(peer: PeerId) -> Element {
             height: 78.0,
             corner_radius: Radius::SURFACE,
             ToolTip.tip: "View stories",
-            on_click: move |_| ui().story.set(Some((peer, 0))),
+            on_click: move |_| ui().open_story(peer, &format!("ring:{}", peer.0)),
             StackPanel {
                 spacing: 5.0,
-                PeerFace { peer, size: 52.0, marks: true, own: true }
+                Decorator {
+                    horizontal_alignment: HorizontalAlignment::Center,
+                    with(move |ring| motion::lives(ring, format!("ring:{}", peer.0))),
+                    PeerFace { peer, size: 52.0, marks: true, own: true }
+                }
                 { line(name, Font::SMALL, p.text_secondary).horizontal_alignment(HorizontalAlignment::Center).max_width(62.0) }
             }
         }

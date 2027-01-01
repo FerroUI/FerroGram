@@ -3,7 +3,9 @@
 use ferroui_base::layout::VerticalAlignment;
 use ferroui_controls::primitives::ScrollBarVisibility;
 use ferroui_controls::ScrollViewer;
+use crate::motion::{self, Way};
 use ferroui_view::prelude::*;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// Makes the row with a number: what it is known by and what it shows.
@@ -17,6 +19,44 @@ pub fn visible(offset: f64, height: f64, row: f64, count: usize) -> (usize, usiz
     let last = ((offset.max(0.0) + height.max(0.0)) / row).ceil() as usize;
     let from = (first / STEP * STEP).saturating_sub(STEP);
     (from.min(count), ((last / STEP + 2) * STEP).min(count))
+}
+
+/// New rows among those that were there: this many come in one by one, more are another list.
+const NEW: usize = 3;
+
+/// Which of `next` were not there before, when the rows at the places from `from` on were `known`.
+/// A row that comes into sight because the list is scrolled is none of them.
+fn fresh(known: &[Key], from: usize, next: &[(Key, usize)]) -> Vec<usize> {
+    let within = |at: usize| at >= from && at < from + known.len();
+    let new: Vec<usize> = next.iter().filter(|(key, at)| within(*at) && !known.contains(key)).map(|(_, at)| *at).collect();
+    if new.len() > NEW { Vec::new() } else { new }
+}
+
+/// A row in its place. When the list changes around it, it goes to its new place from the old one.
+#[component(rerender, always)]
+fn Place(top: f64, height: f64, fresh: bool, children: Element) -> Element {
+    let row: NodeRef<Border> = use_hook(NodeRef::new);
+    let last = use_hook(|| Rc::new(Cell::new(top)));
+    let before = last.replace(top);
+    if before != top {
+        if let Some(row) = row.get() {
+            motion::moved_from(&row, 0.0, before - top);
+        }
+    }
+    rsx! {
+        Border {
+            node_ref(row),
+            with(move |row| {
+                if fresh {
+                    motion::arrives_once(row, Way::Fade);
+                }
+            }),
+            height,
+            vertical_alignment: VerticalAlignment::Top,
+            margin: (0.0, top, 0.0, 0.0),
+            { children }
+        }
+    }
 }
 
 /// `above` scrolls with the rows; `near_end` is called when the last rows come into sight.
@@ -35,11 +75,15 @@ pub fn Rows(
     // The list may have become shorter.
     let (from, to) = (from.min(count), to.min(count));
     let from = if from == to { to.saturating_sub(28) } else { from };
-    let rows: Vec<(Key, Element, f64)> = (from..to)
-        .map(|index| {
-            let (key, element) = (row.0)(index);
-            (key, element, index as f64 * row_height)
-        })
+    let made: Vec<(Key, Element)> = (from..to).map(|index| (row.0)(index)).collect();
+    let known = use_hook(|| Rc::new(RefCell::new((0_usize, Vec::<Key>::new()))));
+    let keys: Vec<(Key, usize)> = made.iter().enumerate().map(|(at, (key, _))| (key.clone(), from + at)).collect();
+    let new = fresh(&known.borrow().1, known.borrow().0, &keys);
+    *known.borrow_mut() = (from, keys.into_iter().map(|(key, _)| key).collect());
+    let rows: Vec<(Key, Element, f64, bool)> = made
+        .into_iter()
+        .enumerate()
+        .map(|(at, (key, element))| (key, element, (from + at) as f64 * row_height, new.contains(&(from + at))))
         .collect();
 
     rsx! {
@@ -64,13 +108,7 @@ pub fn Rows(
                 Panel {
                     height: count as f64 * row_height + end_space,
                     for row in rows {
-                        Border {
-                            key: row.0,
-                            height: row_height,
-                            vertical_alignment: VerticalAlignment::Top,
-                            margin: (0.0, row.2, 0.0, 0.0),
-                            { row.1 }
-                        }
+                        Place { key: row.0, top: row.2, height: row_height, fresh: row.3, { row.1 } }
                     }
                 }
             }
@@ -80,7 +118,28 @@ pub fn Rows(
 
 #[cfg(test)]
 mod tests {
-    use super::visible;
+    use super::{fresh, visible};
+    use ferroui_view::prelude::Key;
+
+    fn keys(ids: &[i64]) -> Vec<Key> {
+        ids.iter().map(|id| Key::from(*id)).collect()
+    }
+
+    fn at(from: usize, ids: &[i64]) -> Vec<(Key, usize)> {
+        ids.iter().enumerate().map(|(at, id)| (Key::from(*id), from + at)).collect()
+    }
+
+    #[test]
+    fn only_a_row_that_is_new_to_the_list_comes_in() {
+        // A new chat at the top, and one that only moved there.
+        assert_eq!(vec![0], fresh(&keys(&[1, 2, 3]), 0, &at(0, &[9, 1, 2, 3])));
+        assert!(fresh(&keys(&[1, 2, 3]), 0, &at(0, &[3, 1, 2])).is_empty());
+        // Scrolled: the rows below those that were made are not new.
+        assert!(fresh(&keys(&[1, 2, 3]), 0, &at(2, &[3, 4, 5])).is_empty());
+        // Another list, and the first one.
+        assert!(fresh(&keys(&[1, 2, 3, 4]), 0, &at(0, &[5, 6, 7, 8])).is_empty());
+        assert!(fresh(&[], 0, &at(0, &[1, 2])).is_empty());
+    }
 
     #[test]
     fn the_rows_in_sight_are_made_with_some_around_them() {

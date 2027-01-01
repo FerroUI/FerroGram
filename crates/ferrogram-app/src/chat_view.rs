@@ -72,7 +72,15 @@ pub fn ChatView(thread: ThreadKey) -> Element {
                 if topics {
                     TopicList { peer }
                 } else {
-                    SwipeArea { thread: Some(thread), MessageList { look } }
+                    Decorator {
+                        // On a phone the whole page comes in.
+                        with(move |list| {
+                            if !phone {
+                                motion::arrives(list, Way::Up);
+                            }
+                        }),
+                        SwipeArea { thread: Some(thread), MessageList { look } }
+                    }
                 }
             }
             if !topics {
@@ -91,8 +99,8 @@ fn ChatHead(thread: ThreadKey, look: ChatLook) -> Element {
         ui().selected.with(|selected| selected.as_ref().filter(|(key, _)| *key == thread).map(|(_, ids)| ids.iter().copied().collect::<Vec<_>>()))
     });
     let content = match selected.get() {
-        Some(ids) => rsx! { SelectionHead { thread, ids, look } },
-        None => rsx! { TitleHead { thread } },
+        Some(ids) => rsx! { Decorator { key: "selection", with(|head| motion::comes_and_goes(head, Way::Drop)), SelectionHead { thread, ids, look } } },
+        None => rsx! { TitleHead { key: "title", thread } },
     };
     rsx! {
         Border {
@@ -135,6 +143,9 @@ fn TitleHead(thread: ThreadKey) -> Element {
     });
     let Some((title, status, lively, dot, (verified, beside), muted, scam)) = shown.get() else { return border().into_element() };
     let back = act(|| ui().leave_chat());
+    // The dots are drawn when somebody writes.
+    let writes = status.ends_with('\u{2026}');
+    let status = status.trim_end_matches('\u{2026}').to_string();
     rsx! {
         Grid {
             column_definitions: "Auto,*,Auto",
@@ -155,7 +166,14 @@ fn TitleHead(thread: ThreadKey) -> Element {
                     if let Some(dot) = dot {
                         TopicMark { tint: dot, size: 38.0 }
                     } else {
-                        PeerFace { peer, size: 38.0 }
+                        Decorator {
+                            with(move |face| {
+                                motion::lives(face, format!("head:{}", peer.0));
+                                let key = if phone { "chat" } else { "profile" };
+                                motion::lands(face, format!("{key}:{}", peer.0), None);
+                            }),
+                            PeerFace { peer, size: 38.0 }
+                        }
                     }
                     StackPanel {
                         margin: (11.0, 0.0, 0.0, 0.0),
@@ -178,7 +196,14 @@ fn TitleHead(thread: ThreadKey) -> Element {
                                 { strong("SCAM", Font::SMALL, p.danger) }
                             }
                         }
-                        { line(status, Font::CAPTION, if lively { p.accent_light } else { p.text_secondary }).max_width(if phone { 190.0 } else { 420.0 }).horizontal_alignment(HorizontalAlignment::Left) }
+                        StackPanel {
+                            orientation: Orientation::Horizontal,
+                            spacing: 6.0,
+                            if writes {
+                                TypingDots { ink: p.accent_light }
+                            }
+                            { line(status, Font::CAPTION, if lively { p.accent_light } else { p.text_secondary }).max_width(if phone { 190.0 } else { 420.0 }).horizontal_alignment(HorizontalAlignment::Left) }
+                        }
                     }
                 }
             }
@@ -441,7 +466,7 @@ fn SearchBar(thread: ThreadKey) -> Element {
     if !open.get() {
         return border().into_element();
     }
-    rsx! { OpenSearch { thread } }
+    rsx! { Decorator { with(|bar| motion::comes_and_goes(bar, Way::Drop)), OpenSearch { thread } } }
 }
 
 #[component(rerender)]

@@ -22,6 +22,17 @@ pub enum PanelPlace {
     Hidden,
 }
 
+/// How much moves in the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Motion {
+    /// As the system says: everything, or only fades when it asks for less.
+    #[default]
+    System,
+    Full,
+    Calm,
+    Off,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -29,7 +40,10 @@ pub struct Settings {
     /// The place of the accent colour in the list of the theme.
     pub accent: usize,
     pub wallpaper: usize,
+    pub motion: Motion,
     pub text_size: i32,
+    /// Menus are those of the system, where it has its own.
+    pub system_menus: bool,
     /// Enter sends and Shift+Enter starts a line, or the other way round.
     pub enter_sends: bool,
     pub notifications: bool,
@@ -40,7 +54,14 @@ pub struct Settings {
     pub load_files_mb: i32,
     /// Stickers that can move do so in the chats.
     pub move_stickers: bool,
+    /// GIFs and video messages play by themselves in the chats.
+    pub play_gifs: bool,
+    /// The on-screen keyboard, and how it is set, as JSON.
+    pub keyboard: bool,
+    pub keyboard_look: String,
     pub recent_emoji: Vec<String>,
+    /// The bots whose pages were opened after a question.
+    pub known_apps: Vec<i64>,
     pub chats_panel: PanelPlace,
     pub info_panel: PanelPlace,
     pub chats_width: f64,
@@ -56,7 +77,9 @@ impl Default for Settings {
             theme: ThemeChoice::System,
             accent: 0,
             wallpaper: 0,
+            motion: Motion::System,
             text_size: 14,
+            system_menus: true,
             enter_sends: true,
             notifications: true,
             notification_text: true,
@@ -64,7 +87,11 @@ impl Default for Settings {
             load_photos: true,
             load_files_mb: 5,
             move_stickers: true,
+            play_gifs: true,
+            keyboard: false,
+            keyboard_look: String::new(),
             recent_emoji: Vec::new(),
+            known_apps: Vec::new(),
             chats_panel: PanelPlace::Pinned,
             info_panel: PanelPlace::Hidden,
             chats_width: 340.0,

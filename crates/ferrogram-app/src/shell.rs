@@ -5,7 +5,9 @@ use crate::chat_view::ChatView;
 use crate::common::*;
 use crate::dialogs::Dialogs;
 use crate::info::InfoPanel;
+use crate::keyboard::ScreenKeys;
 use crate::login::LoginPage;
+use crate::mini_app::MiniApps;
 use crate::people::{ContactsPage, NewChannelPage, NewGroupPage};
 use crate::settings::{FolderPage, SettingsPage};
 use crate::swipe::SwipeArea;
@@ -17,19 +19,9 @@ use ferrogram_core::{FOLDER_ALL, FOLDER_ARCHIVE};
 use ferrogram_dock::{Documents, Dragged, Panel, Panels, Place, MAIN};
 use ferroui_base::input::KeyModifiers;
 use ferroui_base::interactivity::RoutingStrategies;
-use ferroui_controls::TopLevel;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 
 const RAIL: f64 = 68.0;
-
-ferroui_base::ferro_thread_local! {
-    static MAIN_WINDOW: RefCell<Option<Ref<TopLevel>>> = const { RefCell::new(None) };
-}
-
-/// Whether a window is the one that holds the chats, and not a floating document.
-pub fn is_main_window(window: &Ref<TopLevel>) -> bool {
-    MAIN_WINDOW.with(|slot| slot.borrow().as_ref().is_some_and(|main| Ref::ptr_eq(main, window)))
-}
 
 /// Everything in the window.
 #[component]
@@ -41,6 +33,7 @@ pub fn Shell() -> Element {
     let account = memo(move |_| (mode.get() != Mode::Login).then(|| accounts.with(|accounts| accounts.active)));
     rsx! {
         Grid {
+            row_definitions: "*,Auto",
             background: move || color(ui().theme.get().palette().window_bg),
             on_holding: |e| note_hold(e),
             on_size_changed: move |e| {
@@ -56,20 +49,27 @@ pub fn Shell() -> Element {
                 }
             },
             with(|root| {
+                let _ = root.add_handler_with(ferroui_base::input::InputElement::key_down_event(), |_, e| keys(e), RoutingStrategies::BUBBLE, false);
+                crate::keyboard::follow_focus(root);
                 let weak = root.downgrade();
                 root.attached_to_visual_tree(move |_| {
-                    let top = weak.upgrade().and_then(|root| TopLevel::get_top_level(Some(&root)));
-                    MAIN_WINDOW.with(|slot| *slot.borrow_mut() = top);
+                    let Some(root) = weak.upgrade() else { return };
+                    if let Some(window) = ferroui_controls::TopLevel::get_top_level(Some(&root)) {
+                        crate::system::follow_window(&window);
+                    }
                 })
                 .detach();
-                let _ = root.add_handler_with(ferroui_base::input::InputElement::key_down_event(), |_, e| keys(e), RoutingStrategies::BUBBLE, false);
             }),
             { dynamic(move || match account.get() {
-                Some(slot) => rsx! { Main { key: slot as i64 } },
+                Some(slot) => {
+                    crate::system::login_ended();
+                    rsx! { Main { key: slot as i64 } }
+                }
                 None => rsx! { LoginPage { key: -1 } },
             }) }
             Dialogs {}
             Notices {}
+            ScreenKeys {}
         }
     }
 }
@@ -88,18 +88,12 @@ fn keys(e: &ferroui_base::input::KeyEventArgs) {
             }
         }
         KeyName::F if command => {
-            if let Some(key) = untrack(|| ui.current()) {
-                e.set_handled(true);
-                ui.searching.set(Some(key));
-            }
+            e.set_handled(true);
+            find_in_chat();
         }
         KeyName::K if command => {
             e.set_handled(true);
-            ui.left.set(vec![LeftPage::Chats]);
-            if untrack(|| ui.chats_place()) != PanelPlace::Pinned {
-                ui.left_open.set(true);
-            }
-            ui.searches.update(|count| *count += 1);
+            search_everywhere();
         }
         KeyName::OemComma if command => {
             e.set_handled(true);
@@ -113,8 +107,23 @@ fn keys(e: &ferroui_base::input::KeyEventArgs) {
     }
 }
 
+pub fn find_in_chat() {
+    if let Some(key) = untrack(|| ui().current()) {
+        ui().searching.set(Some(key));
+    }
+}
+
+pub fn search_everywhere() {
+    let ui = ui();
+    ui.left.set(vec![LeftPage::Chats]);
+    if untrack(|| ui.chats_place()) != PanelPlace::Pinned {
+        ui.left_open.set(true);
+    }
+    ui.searches.update(|count| *count += 1);
+}
+
 /// Opens the chat below or above the one in front.
-fn next_chat(by: isize) {
+pub fn next_chat(by: isize) {
     let ui = ui();
     let folder = ui.folder.get_untracked();
     let list = client().store.borrow().chat_list(folder, time::now());
@@ -158,6 +167,7 @@ fn Main() -> Element {
             Drawer {}
             Viewer {}
             Stories {}
+            MiniApps {}
         }
     }
 }
@@ -307,7 +317,13 @@ fn DraggedTab(dragged: Signal<Option<Dragged>>) -> Element {
 #[component(rerender)]
 fn LeftPanel() -> Element {
     let p = theme().palette();
-    let page = ui().left.with(|pages| pages.last().copied()).unwrap_or(LeftPage::Chats);
+    let (page, depth) = ui().left.with(|pages| (pages.last().copied().unwrap_or(LeftPage::Chats), pages.len()));
+    let holder: NodeRef<ferroui_controls::Decorator> = use_hook(NodeRef::new);
+    let last = use_hook(|| Rc::new(Cell::new((page, depth))));
+    let before = last.replace((page, depth));
+    if let Some(holder) = holder.get().filter(|_| before.0 != page) {
+        motion::arrives_now(&holder, turn(before.1, depth));
+    }
     let content = match page {
         LeftPage::Chats => rsx! { ChatsPage { key: "chats" } },
         LeftPage::Archive => rsx! { ArchivePage { key: "archive" } },
@@ -317,7 +333,7 @@ fn LeftPanel() -> Element {
         LeftPage::Settings(section) => rsx! { SettingsPage { key: format!("{section:?}"), section } },
         LeftPage::Folder(id) => rsx! { FolderPage { key: format!("folder{id}"), id } },
     };
-    rsx! { Border { background: color(p.sidebar_bg), { content } } }
+    rsx! { Border { background: color(p.sidebar_bg), Decorator { node_ref(holder), { content } } } }
 }
 
 /// The chats as faces, at the edge.
@@ -408,7 +424,7 @@ fn RightStrip() -> Element {
 // ---- The rail -------------------------------------------------------------------------------
 
 /// What the rail and the drawer list: all chats, the folders and the archive.
-fn folders() -> Vec<(i32, &'static str, String, usize, bool)> {
+pub fn folders() -> Vec<(i32, &'static str, String, usize, bool)> {
     let now = client().minute.get();
     client().read(Part::CHATS.and(Part::ACCOUNT), |store| {
         let mut list = vec![(FOLDER_ALL, icons::CHAT, "All chats".to_string())];
@@ -534,7 +550,13 @@ fn FolderTab(id: i32, title: String, chosen: bool, count: usize, loud: bool) -> 
                     }
                 }
                 if chosen {
-                    Border { height: 3.0, corner_radius: 1.5, vertical_alignment: VerticalAlignment::Bottom, background: color(p.accent_light) }
+                    Border {
+                        height: 3.0,
+                        corner_radius: 1.5,
+                        vertical_alignment: VerticalAlignment::Bottom,
+                        background: color(p.accent_light),
+                        with(|mark| motion::marks(mark, "folder tab")),
+                    }
                 }
             }
         }
@@ -596,7 +618,9 @@ fn RailItem(
             width: RAIL - 8.0,
             height: 54.0,
             corner_radius: Radius::SURFACE,
+            padding: 0.0,
             horizontal_alignment: HorizontalAlignment::Center,
+            horizontal_content_alignment: HorizontalAlignment::Stretch,
             background: color(if chosen { p.accent_subtle } else { 0 }),
             ToolTip.tip: title.clone(),
             on_click: move |_| press(),
@@ -606,8 +630,22 @@ fn RailItem(
                     show_menu(&target.upcast(), true, folder_menu(folder));
                 }
             },
+            Grid {
+            if chosen {
+                Border {
+                    width: 3.0,
+                    height: 20.0,
+                    corner_radius: 1.5,
+                    margin: (1.0, 0.0),
+                    horizontal_alignment: HorizontalAlignment::Left,
+                    vertical_alignment: VerticalAlignment::Center,
+                    background: color(p.accent),
+                    with(|mark| motion::marks(mark, "rail")),
+                }
+            }
             StackPanel {
                 spacing: 3.0,
+                vertical_alignment: VerticalAlignment::Center,
                 Grid {
                     horizontal_alignment: HorizontalAlignment::Center,
                     Icon { path: icon, size: 22.0, color: ink }
@@ -621,6 +659,7 @@ fn RailItem(
                     }
                 }
                 { line(title, 10.5, ink).max_width(RAIL - 14.0).horizontal_alignment(HorizontalAlignment::Center) }
+            }
             }
         }
     }
@@ -713,11 +752,24 @@ fn Phone() -> Element {
         _ => rsx! { LeftPanel { key: "left" } },
     };
     let in_chat = ui().file.get().is_none() && !info && chat.is_some();
+    // One page deeper comes from the right, over the whole width of it; the way back is shorter.
+    let depth = match (ui().file.get().is_some(), info, chat.is_some()) {
+        (true, ..) => 3_usize,
+        (_, true, _) => 2,
+        (_, _, true) => 1,
+        _ => 0,
+    };
+    let holder: NodeRef<ferroui_controls::Decorator> = use_hook(NodeRef::new);
+    let last = use_hook(|| Rc::new(Cell::new(depth)));
+    let before = last.replace(depth);
+    if let Some(holder) = holder.get().filter(|_| before != depth) {
+        motion::arrives_now(&holder, if depth > before { Way::Page } else { Way::Left });
+    }
     rsx! {
         Grid {
             row_definitions: "Auto,*",
             PlayerBar {}
-            Decorator { Grid.row: 1, if in_chat { { page } } else { SwipeArea { { page } } } }
+            Decorator { Grid.row: 1, node_ref(holder), if in_chat { { page } } else { SwipeArea { { page } } } }
         }
     }
 }
@@ -752,8 +804,10 @@ fn Drawer() -> Element {
     let dark = theme().dark;
     rsx! {
         Grid {
-            Border { background: color(p.scrim), on_pointer_pressed: move |e| { e.set_handled(true); close(); } }
+            with(|drawer| motion::leaves(drawer, Way::Fade)),
+            Border { background: color(p.scrim), with(|veil| motion::arrives(veil, Way::Fade)), on_pointer_pressed: move |e| { e.set_handled(true); close(); } }
             Border {
+                with(|panel| motion::arrives(panel, Way::FromLeft)),
                 width: 288.0,
                 horizontal_alignment: HorizontalAlignment::Left,
                 background: color(p.sidebar_bg),
@@ -822,6 +876,7 @@ fn PlayerBar() -> Element {
     rsx! {
         Border {
             height: 48.0,
+            with(|bar| motion::comes_and_goes(bar, Way::Drop)),
             background: color(p.header_bg),
             border_brush: color(p.divider),
             border_thickness: (0.0, 0.0, 0.0, 1.0),
@@ -891,41 +946,33 @@ fn PlayerBar() -> Element {
 fn Notices() -> Element {
     let p = theme().palette();
     let notice = client().notice.get();
-    let shown = use_signal(|| false);
-    use_effect_with(notice.as_ref().map(|notice| notice.id), move |id: &Option<u64>| {
-        shown.set(false);
-        if id.is_some() {
-            ferrogram_client::host::after(std::time::Duration::from_millis(20), move || {
-                if shown.is_alive() {
-                    shown.set(true);
+    rsx! {
+        Grid {
+            horizontal_alignment: HorizontalAlignment::Center,
+            vertical_alignment: VerticalAlignment::Bottom,
+            if let Some(notice) = notice {
+                Border {
+                    key: notice.id as i64,
+                    with(|notice| motion::comes_and_goes(notice, Way::Rise)),
+                    margin: (16.0, 0.0, 16.0, 84.0),
+                    max_width: 520.0,
+                    padding: (16.0, 11.0),
+                    corner_radius: Radius::SURFACE,
+                    background: color(p.surface_elevated),
+                    border_brush: color(p.border_strong),
+                    border_thickness: 1.0,
+                    box_shadow: shadow(0.0, 8.0, 26.0, color(0x44000000)),
+                    Grid {
+                        column_definitions: "Auto,*",
+                        Icon {
+                            path: if notice.error { icons::WARNING } else { icons::INFO },
+                            size: 19.0,
+                            color: if notice.error { p.warning } else { p.accent_light },
+                        }
+                        { words(notice.text, Font::BODY, p.text_primary).grid_column(1).margin((11.0, 0.0, 0.0, 0.0)) }
+                    }
                 }
-            });
-        }
-    });
-    let Some(notice) = notice else { return border().is_visible(false).into_element() };
-    let (icon, tint) = if notice.error { (icons::WARNING, p.warning) } else { (icons::INFO, p.accent_light) };
-    border()
-        .horizontal_alignment(HorizontalAlignment::Center)
-        .vertical_alignment(VerticalAlignment::Bottom)
-        .margin((16.0, 0.0, 16.0, if shown.get() { 84.0 } else { 64.0 }))
-        .opacity(if shown.get() { 1.0 } else { 0.0 })
-        .transitions(transitions([
-            transition(ferroui_base::Visual::opacity_property(), ms(160)),
-            transition(ferroui_base::layout::Layoutable::margin_property(), ms(200)),
-        ]))
-        .max_width(520.0)
-        .padding((16.0, 11.0))
-        .corner_radius(Radius::SURFACE)
-        .background(color(p.surface_elevated))
-        .border_brush(color(p.border_strong))
-        .border_thickness(1.0)
-        .box_shadow(shadow(0.0, 8.0, 26.0, color(0x44000000)))
-        .child(rsx! {
-            Grid {
-                column_definitions: "Auto,*",
-                Icon { path: icon, size: 19.0, color: tint }
-                { words(notice.text, Font::BODY, p.text_primary).grid_column(1).margin((11.0, 0.0, 0.0, 0.0)) }
             }
-        })
-        .into_element()
+        }
+    }
 }

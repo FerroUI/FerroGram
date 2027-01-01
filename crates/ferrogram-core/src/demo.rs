@@ -290,6 +290,8 @@ pub fn fill(store: &mut Store, now: i64) {
     bot.is_contact = false;
     bot.bio = "Starts builds and reports their results.".into();
     bot.inline_hint = Some("Number or branch of a build".into());
+    bot.menu = Some(BotMenu { text: "New build".into(), url: String::new() });
+    bot.has_page = true;
     bot.commands = [
         ("start", "Show what the bot can do"),
         ("build", "Start a build of the main branch"),

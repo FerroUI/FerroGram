@@ -64,13 +64,6 @@ pub struct PlayState {
     pub ended: bool,
 }
 
-/// What a video player shows.
-#[derive(Clone, Debug, PartialEq)]
-pub enum VideoSource {
-    Bytes { bytes: Rc<[u8]>, mime: String },
-    Url(String),
-}
-
 pub trait Host {
     fn socket_open(&self, _connection: u64, _dc: i32, events: SocketEvents) {
         (events.closed)("this host has no network".into());
@@ -115,17 +108,20 @@ pub trait Host {
         done(None);
     }
 
-    /// Shows a document with the viewer of the host over a part of the window.
+    /// An address under which a file in memory can be opened by a player or a page of the web, until
+    /// it is released.
+    fn address_of(&self, _name: &str, _mime: &str, _bytes: Rc<[u8]>) -> Option<String> {
+        None
+    }
+    fn release_address(&self, _address: &str) {}
+    /// Whether the web engine of the system shows documents.
     fn has_documents(&self) -> bool {
         false
     }
-    /// Whether that viewer shows no more than the first page.
+    /// Whether it shows no more than the first page.
     fn shows_one_page(&self) -> bool {
         false
     }
-    fn document_show(&self, _bytes: Rc<[u8]>, _mime: &str, _bounds: [f64; 4]) {}
-    fn document_move(&self, _bounds: [f64; 4]) {}
-    fn document_hide(&self) {}
 
     /// Whether the host can play and record.
     fn has_audio(&self) -> bool {
@@ -136,6 +132,9 @@ pub trait Host {
     fn audio_seek(&self, _seconds: f64) {}
     fn audio_rate(&self, _rate: f64) {}
     fn audio_stop(&self) {}
+    /// The keyboard of the system does not open by itself while the app shows its own.
+    fn keep_system_keyboard(&self, _closed: bool) {}
+
     fn can_record(&self) -> bool {
         false
     }
@@ -143,14 +142,6 @@ pub trait Host {
     fn record_stop(&self, _keep: bool, done: Box<dyn FnOnce(Option<Recording>)>) {
         done(None);
     }
-
-    /// Shows a video over a part of the window, in units of the window.
-    fn has_video(&self) -> bool {
-        false
-    }
-    fn video_show(&self, _source: VideoSource, _bounds: [f64; 4], _looped: bool) {}
-    fn video_move(&self, _bounds: [f64; 4]) {}
-    fn video_hide(&self) {}
 
     /// The permission for notifications, asked for when `ask` holds.
     fn notifications_allowed(&self, _ask: bool, done: Box<dyn FnOnce(bool)>) {

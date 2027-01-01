@@ -4,7 +4,7 @@
 use ferrogram_app::ui;
 use ferrogram_client::client;
 use ferrogram_client::host::{
-    set_host, Decoded, Host, PickKind, PickedFile, PlayState, Recording, SocketEvents, VideoSource,
+    set_host, Decoded, Host, PickKind, PickedFile, PlayState, Recording, SocketEvents,
 };
 use ferrogram_controls::device_fonts::{Drawer, Wanted};
 use ferrogram_core::voice;
@@ -55,18 +55,10 @@ extern "C" {
     fn has_documents() -> bool;
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = showsOnePage)]
     fn shows_one_page() -> bool;
-    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = documentShow)]
-    fn document_show(bytes: &[u8], x: f64, y: f64, width: f64, height: f64);
-    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = documentMove)]
-    fn document_move(x: f64, y: f64, width: f64, height: f64);
-    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = documentHide)]
-    fn document_hide();
-    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = videoShow)]
-    fn video_show(bytes: &[u8], mime: &str, url: &str, looped: bool, x: f64, y: f64, width: f64, height: f64);
-    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = videoMove)]
-    fn video_move(x: f64, y: f64, width: f64, height: f64);
-    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = videoHide)]
-    fn video_hide();
+    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = fileAddress)]
+    fn file_address(mime: &str, bytes: &[u8]) -> String;
+    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = releaseAddress)]
+    fn release_address(address: &str);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = audioPlay)]
     fn audio_play(id: u32, bytes: &[u8], mime: &str, rate: f64);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = audioPause)]
@@ -77,6 +69,8 @@ extern "C" {
     fn audio_rate(rate: f64);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = audioStop)]
     fn audio_stop();
+    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = keepSystemKeyboard)]
+    fn keep_system_keyboard(closed: bool);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = canRecord)]
     fn can_record() -> bool;
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = recordStart)]
@@ -203,7 +197,6 @@ impl Page {
             "escape" => {
                 ui().back();
             }
-            "video-failed" => client().complain("This browser cannot play the video. Save it to watch it."),
             "sound-failed" => client().complain("This browser cannot play the sound. Save it to listen to it."),
             _ => {
                 let taken = self.files.borrow().clone();
@@ -317,14 +310,11 @@ impl Host for Page {
         shows_one_page()
     }
 
-    fn document_show(&self, bytes: Rc<[u8]>, _mime: &str, [x, y, width, height]: [f64; 4]) {
-        document_show(&bytes, x, y, width, height);
+    fn address_of(&self, _name: &str, mime: &str, bytes: Rc<[u8]>) -> Option<String> {
+        Some(file_address(mime, &bytes))
     }
-    fn document_move(&self, [x, y, width, height]: [f64; 4]) {
-        document_move(x, y, width, height);
-    }
-    fn document_hide(&self) {
-        document_hide();
+    fn release_address(&self, address: &str) {
+        release_address(address);
     }
 
     fn has_audio(&self) -> bool {
@@ -355,6 +345,9 @@ impl Host for Page {
     fn audio_stop(&self) {
         audio_stop();
     }
+    fn keep_system_keyboard(&self, closed: bool) {
+        keep_system_keyboard(closed);
+    }
     fn can_record(&self) -> bool {
         can_record()
     }
@@ -381,22 +374,6 @@ impl Host for Page {
             }));
         });
         record_stop(id, keep);
-    }
-
-    fn has_video(&self) -> bool {
-        true
-    }
-    fn video_show(&self, source: VideoSource, [x, y, width, height]: [f64; 4], looped: bool) {
-        match source {
-            VideoSource::Bytes { bytes, mime } => video_show(&bytes, &mime, "", looped, x, y, width, height),
-            VideoSource::Url(url) => video_show(&[], "", &url, looped, x, y, width, height),
-        }
-    }
-    fn video_move(&self, [x, y, width, height]: [f64; 4]) {
-        video_move(x, y, width, height);
-    }
-    fn video_hide(&self) {
-        video_hide();
     }
 
     fn notifications_allowed(&self, ask: bool, done: Box<dyn FnOnce(bool)>) {

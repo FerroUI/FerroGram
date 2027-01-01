@@ -17,8 +17,9 @@ ferrogram-app = { workspace = true }
 ferrogram-client = { workspace = true }
 ferrogram-mtproto = { workspace = true }
 ferroui-base = { workspace = true }
-ferroui-controls = { workspace = true }
+ferroui-controls = { workspace = true, features = ["text-menu", "autofill"] }
 ferroui-headless = { workspace = true }
+ferroui-media = { workspace = true }
 ferroui-platform-integration = { workspace = true, features = ["headless"] }
 ferroui-progpu = { workspace = true }
 ferroui-progpu-integration = { workspace = true, features = ["progpu"] }
@@ -28,13 +29,20 @@ ferroui-fonts-inter = { path = "../../FerroUI/src/FerroUI.Fonts.Inter", default-
 ferrogram-controls = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ferroui-media-linux = { workspace = true, features = ["controls"] }
+ferroui-media-video-linux = { workspace = true }
 ferroui-x11 = { workspace = true }
 ferroui-platform-integration = { workspace = true, features = ["x11"] }
 
 [target.'cfg(windows)'.dependencies]
-ferroui-win32 = { path = "../../FerroUI/src/Windows/FerroUI.Win32", default-features = false }
-ferroui-platform-integration = { workspace = true, features = ["win32"] }
+ferroui-media-video-windows = { workspace = true }
+ferroui-media-windows = { workspace = true, features = ["controls"] }
+ferroui-win32 = { path = "../../FerroUI/src/Windows/FerroUI.Win32", default-features = false, features = ["share", "text-menu"] }
+ferroui-platform-integration = { workspace = true, features = ["win32", "win32-text-menu"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-ferroui-native = { workspace = true }
+ferroui-media-apple = { workspace = true, features = ["controls"] }
+ferroui-media-video-apple = { workspace = true, features = ["controls"] }
+# The services of macOS: its menus, its share sheet, its passwords, the feel of the trackpad and its scrolling.
+ferroui-native = { workspace = true, features = ["platform-menu", "text-menu", "share", "autofill", "haptics", "trackpad-scroll", "alerts"] }
 ferroui-platform-integration = { workspace = true, features = ["macos"] }

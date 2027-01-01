@@ -1,9 +1,10 @@
 //! The settings: the account, notifications, privacy, data, looks, folders and devices.
 
 use crate::common::*;
+use crate::keyboard;
 use crate::people::{PeerAction, PeerRow, PhotoButton};
 use ferrogram_client::host::PickedFile;
-use ferrogram_client::{PasswordState, Settings, ThemeChoice, LANGUAGES};
+use ferrogram_client::{Motion, PasswordState, Settings, ThemeChoice, LANGUAGES};
 use ferrogram_core::{Folder, PrivacyKey, PrivacyRule};
 use ferrogram_theme::{ACCENTS, WALLPAPERS};
 use std::time::Duration;
@@ -24,6 +25,7 @@ pub fn SettingsPage(section: Section) -> Element {
         Section::Sessions => rsx! { SessionsPage {} },
         Section::Sites => rsx! { SitesPage {} },
         Section::Stickers => rsx! { StickersPage {} },
+        Section::Keyboard => rsx! { KeyboardPage {} },
         Section::About => rsx! { AboutPage {} },
     }
 }
@@ -63,6 +65,7 @@ fn MainPage() -> Element {
     });
     let demo = client().mode.get() == Mode::Demo;
     let language = client().settings.with(|settings| language_name(&settings.translate_to));
+    let keyboard = client().settings.with(|settings| settings.keyboard);
     let leave = act(move || {
         let (title, text, yes) = match demo {
             true => ("Leave demo", "You will return to the login screen.", "Leave"),
@@ -101,6 +104,7 @@ fn MainPage() -> Element {
                         LinkRow { icon: icons::LOCK, title: "Privacy", leads: true, press: open(Section::Privacy) }
                         LinkRow { icon: icons::DOWNLOAD, title: "Data and storage", leads: true, press: open(Section::Data) }
                         LinkRow { icon: icons::PALETTE, title: "Appearance", leads: true, press: open(Section::Appearance) }
+                        LinkRow { icon: icons::KEYBOARD, title: "Keyboard", value: if keyboard { "On" } else { "Off" }, leads: true, press: open(Section::Keyboard) }
                         LinkRow { icon: icons::LANGUAGE, title: "Translate to", value: language, leads: true, press: open(Section::Language) }
                     }
                 }
@@ -429,6 +433,114 @@ fn LanguagePage() -> Element {
     }
 }
 
+// ---- The on-screen keyboard -----------------------------------------------------------------
+
+#[component(rerender)]
+fn KeyboardPage() -> Element {
+    let p = theme().palette();
+    let on = client().settings.with(|settings| settings.keyboard);
+    let sample = use_signal(String::new);
+    let all = use_signal(|| false);
+    let look = on.then(keyboard::look).flatten();
+    let switches = |list: &[(&'static str, &'static str, keyboard::Switch)]| {
+        let rows: Vec<Element> = list
+            .iter()
+            .map(|(title, below, switch)| {
+                let switch = *switch;
+                rsx! {
+                    SwitchRow {
+                        key: *title,
+                        title: title.to_string(),
+                        below: below.to_string(),
+                        on: look.as_ref().is_some_and(|look| look.has(switch)),
+                        change: Rc::new(move |on: bool| keyboard::turn(switch, on)) as Rc<dyn Fn(bool)>,
+                    }
+                }
+            })
+            .collect();
+        in_order(rows)
+    };
+    use keyboard::Switch;
+    let layout = switches(&[
+        ("Number row", "", Switch::Numbers),
+        ("Floating", "Drag it by its handle to where it is in nobody's way", Switch::Floats),
+        ("In two halves", "For two thumbs on a wide window", Switch::Split),
+        ("Show the pressed key", "", Switch::Preview),
+    ]);
+    let typing = switches(&[
+        ("Suggestions", "", Switch::Suggestions),
+        ("Correct words", "", Switch::Corrections),
+        ("Capital letters", "At the start of a sentence", Switch::Capitals),
+        ("Swipe over the letters", "Write a word without lifting the finger", Switch::Glide),
+    ]);
+    let languages: Vec<Element> = look
+        .as_ref()
+        .map(|look| look.languages.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|language| language.chosen || all.get())
+        .map(|language| {
+            let id = language.id.clone();
+            rsx! {
+                ChoiceRow {
+                    key: language.id.clone(),
+                    title: language.name,
+                    below: language.layout,
+                    chosen: language.chosen,
+                    press: act(move || keyboard::turn_language(&id)),
+                }
+            }
+        })
+        .collect();
+    let size = look.as_ref().map_or(1.0, |look| look.size);
+    rsx! {
+        Page {
+            title: "Keyboard",
+            back: back(),
+            StackPanel {
+                Card {
+                    note: "It opens when you write, and types into the field you are in. Hold a key for more letters.",
+                    { device_switch("On-screen keyboard", "", |s| s.keyboard, |s, on| s.keyboard = on) }
+                }
+                if on {
+                    Card { Border { padding: (14.0, 12.0), Field { value: sample, hint: "Try it here" } } }
+                    Card { title: "Layout", StackPanel { { layout } } }
+                    Card {
+                        title: "Size",
+                        Grid {
+                            column_definitions: "Auto,*,Auto",
+                            margin: (14.0, 12.0),
+                            { line("Small", Font::CAPTION, p.text_secondary) }
+                            Slider {
+                                Grid.column: 1,
+                                margin: (12.0, 0.0),
+                                minimum: 0.7,
+                                maximum: 1.4,
+                                tick_frequency: 0.05,
+                                is_snap_to_tick_enabled: true,
+                                value: size,
+                                on_value_changed: move |e| keyboard::set_size(e.new_value()),
+                            }
+                            { line("Large", Font::CAPTION, p.text_secondary).grid_column(2) }
+                        }
+                    }
+                    Card { title: "Typing", StackPanel { { typing } } }
+                    Card {
+                        title: "Languages",
+                        note: "With more than one, the key with the globe goes to the next.",
+                        StackPanel {
+                            { in_order(languages) }
+                            if !all.get() {
+                                LinkRow { icon: icons::PLUS, title: "Add a language", press: act(move || all.set(true)) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // ---- The second password --------------------------------------------------------------------
 
 #[component(rerender)]
@@ -534,10 +646,10 @@ fn PasswordPage() -> Element {
                 spacing: 14.0,
                 { words(about, Font::BODY, p.text_secondary) }
                 if set {
-                    Field { value: current, label: "Current password", secret: true }
+                    Field { value: current, label: "Current password", kind: Some(Asked::Password), secret: true }
                 }
-                Field { value: first, label: "New password", secret: true }
-                Field { value: second, label: "New password again", secret: true }
+                Field { value: first, label: "New password", kind: Some(Asked::NewPassword), secret: true }
+                Field { value: second, label: "New password again", kind: Some(Asked::NewPassword), secret: true }
                 Field { value: hint, label: "Hint (optional)", most: 255 }
                 StackPanel {
                     spacing: 5.0,
@@ -719,6 +831,16 @@ fn AppearancePage() -> Element {
             }
         })
         .collect();
+    let moves = now.motion;
+    let amounts: Vec<Element> = [
+        (Motion::System, "Like the system"),
+        (Motion::Full, "Full"),
+        (Motion::Calm, "Calm: things fade and nothing moves"),
+        (Motion::Off, "Off"),
+    ]
+    .into_iter()
+    .map(|(amount, title)| rsx! { ChoiceRow { key: title, title, chosen: moves == amount, press: act(move || client().set(|settings| settings.motion = amount)) } })
+    .collect();
     let size = now.text_size;
     let sample_look = TextLook::bubble(theme, size as f64, false);
     rsx! {
@@ -745,6 +867,13 @@ fn AppearancePage() -> Element {
                 Card {
                     title: "Chat background",
                     UniformGrid { columns: 3, column_spacing: 10.0, row_spacing: 10.0, margin: 12.0, { in_order(wallpapers) } }
+                }
+                Card { title: "Animations", StackPanel { { in_order(amounts) } } }
+                if cfg!(any(target_os = "macos", target_os = "ios", target_os = "android")) {
+                    Card {
+                        title: "Menus",
+                        { device_switch("Menus of the system", "The ones with pictures in them stay drawn by the app", |settings| settings.system_menus, |settings, on| settings.system_menus = on) }
+                    }
                 }
                 Card {
                     title: "Message text size",
@@ -793,9 +922,10 @@ fn AppearancePage() -> Element {
                     }
                 }
                 Card {
-                    title: "Stickers",
+                    title: "Stickers and GIFs",
                     StackPanel {
                         { device_switch("Play animated stickers", "Otherwise they show their still picture", |s| s.move_stickers, |s, on| s.move_stickers = on) }
+                        { device_switch("Play GIFs and video messages in the chat", "Without sound, and only while they can be seen", |s| s.play_gifs, |s, on| s.play_gifs = on) }
                     }
                 }
                 PanelsCard {}

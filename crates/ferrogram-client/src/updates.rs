@@ -664,6 +664,16 @@ impl Client {
                     }
                 });
             }
+            "updateBotMenuButton" => {
+                if let Some(bot) = update.long("bot_id") {
+                    self.take_menu_button(bot, update.obj("button"));
+                }
+            }
+            "updateWebViewResultSent" => {
+                if let Some(query) = update.long("query_id") {
+                    self.web_app_answered(query);
+                }
+            }
             "updateContactsReset" => self.load_contacts(),
             // The list of chats
             "updateChannelTooLong" => {

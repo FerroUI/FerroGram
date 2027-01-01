@@ -888,11 +888,13 @@ impl Client {
         let commands = full.obj("bot_info").map(convert::bot_commands).unwrap_or_default();
         let about = convert::text(full, "about");
         let description = full.obj("bot_info").map(|info| convert::text(info, "description")).unwrap_or_default();
+        let menu = full.obj("bot_info").and_then(|info| info.obj("menu_button")).and_then(convert::bot_menu);
         self.change(Part::ALL, |store| {
             crate::updates::set_blocked(store, peer, full.flag("blocked"));
             if let Some(user) = store.users.get_mut(&peer.bare()) {
                 user.bio.clone_from(&about);
                 user.commands.clone_from(&commands);
+                user.menu = menu;
             }
             if peer.is_user() {
                 store.ensure_private_chat(peer.bare());

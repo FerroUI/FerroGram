@@ -25,11 +25,11 @@ The demo workspace needs no account: its people and messages are invented, and n
 | **Media** | Photos and albums, video, voice messages with waveform and recording, music, files, GIFs, stickers that move, favorites, a search for stickers and sets |
 | **Stories** | Watching, reactions, posting and deleting, and who has seen them |
 | **More content** | Polls and quizzes with who voted, checklists to finish together, contacts, places, dice, previews of links, also while writing |
-| **Bots** | Commands, keyboards and buttons, results in the input with `@name`, mini apps in a tab of the browser |
+| **Bots** | Commands, keyboards and buttons, results in the input with `@name`, mini apps in a card over the chats |
 | **Groups and channels** | Topics, comments, members, administrators, permissions, slow mode, invite links with their own rules, requests to join, allowed reactions, signatures, discussion groups, writing in the name of a channel, recent actions, creation and editing |
 | **Accounts** | Up to six on one device. One is connected, the others wait with their sessions |
 | **People** | Contacts, profiles with their photos, blocking, groups in common, reports |
-| **Settings** | Profile, notifications, privacy, devices, connected websites, timers, the second password, storage, appearance, language of translations, folders, stickers |
+| **Settings** | Profile, notifications, privacy, devices, connected websites, timers, the second password, storage, appearance and animations, an on-screen keyboard, language of translations, folders, stickers |
 | **Previews** | Source code with colours, Markdown and PDF files open from the chat they are in |
 
 Two panels stand beside the chats: the list on the left, the details on the right. Each one is pinned, waits at

@@ -1,7 +1,9 @@
 //! What the interface shows: the open chat, the pages of the panels, the dialogs.
 
+use crate::mini_app::MiniApp;
 use ferrogram_client::host::{after, host, PickedFile, PlayState};
 use ferrogram_client::{client, Invite, LinkTarget, MediaKind, Mode, PanelPlace, Part, ThemeChoice};
+use ferrogram_controls::motion;
 use ferrogram_core::*;
 use ferrogram_dock::{Documents, MAIN};
 use ferrogram_theme::Theme;
@@ -43,6 +45,7 @@ pub enum Section {
     Sessions,
     Sites,
     Stickers,
+    Keyboard,
     About,
 }
 
@@ -143,9 +146,25 @@ pub struct Viewing {
     pub at: usize,
     /// The photos that belong to no message, such as the ones of a profile.
     pub photos: Vec<LoosePhoto>,
+    /// Where the first of these is to be seen outside the viewer.
+    pub home: String,
+}
+
+/// Where the picture of a message is, for what opens from it.
+pub fn home_of(message: &Message) -> String {
+    format!("photo:{}:{}", message.peer.0, message.id.0)
 }
 
 impl Viewing {
+    /// Where the picture that is shown belongs.
+    fn current_home(&self) -> String {
+        match self.items.get(self.at) {
+            Some(message) => home_of(message),
+            None if self.at == 0 => self.home.clone(),
+            None => String::new(),
+        }
+    }
+
     pub fn count(&self) -> usize {
         self.items.len().max(self.photos.len())
     }
@@ -201,6 +220,10 @@ pub struct Ui {
     pub zoomed: Cell<f64>,
     /// The stories that play: whose, and the place in them.
     pub story: Signal<Option<(PeerId, usize)>>,
+    /// The page of a bot that is open.
+    pub app: Signal<Option<Rc<MiniApp>>>,
+    /// The bots that a link leads to, with what it tells them when the user starts them.
+    pub starts: Signal<HashMap<PeerId, String>>,
     /// The file shown over everything on a phone.
     pub file: Signal<Option<String>>,
     /// A message to go to, with a number that makes two requests different.
@@ -212,6 +235,8 @@ pub struct Ui {
     /// A message that stands out for a moment.
     pub lit: Signal<Option<(ThreadKey, MessageId)>>,
     pub playing: Signal<Option<Playing>>,
+    /// The video message that plays in its chat with sound.
+    pub sounding: Signal<Option<(PeerId, MessageId)>>,
     /// The forums that are shown as one chat.
     pub flat: Signal<BTreeSet<PeerId>>,
     /// The newest pinned message of the chats whose bar the user closed.
@@ -222,6 +247,9 @@ pub struct Ui {
     pub covered: Signal<u32>,
     /// Grows when the user comes back to the window.
     pub seen: Signal<u32>,
+    /// The on-screen keyboard is open. The number changes with how it is set.
+    pub keys_open: Signal<bool>,
+    pub keys_look: Signal<u32>,
     writing: RefCell<HashMap<ThreadKey, Signal<Writing>>>,
     files: RefCell<HashMap<String, (Document, Option<(PeerId, MessageId)>)>>,
     pub documents: RefCell<Option<Rc<Documents>>>,
@@ -278,6 +306,8 @@ impl Ui {
                 viewing: signal(None),
                 zoomed: Cell::new(1.0),
                 story: signal(None),
+                app: signal(None),
+                starts: signal(HashMap::new()),
                 file: signal(None),
                 jump: signal(None),
                 selected: signal(None),
@@ -285,11 +315,14 @@ impl Ui {
                 found: signal(String::new()),
                 lit: signal(None),
                 playing: signal(None),
+                sounding: signal(None),
                 flat: signal(BTreeSet::new()),
                 unpinned: signal(HashMap::new()),
                 unasked: signal(HashMap::new()),
                 covered: signal(0),
                 seen: signal(0),
+                keys_open: signal(false),
+                keys_look: signal(0),
                 writing: RefCell::default(),
                 files: RefCell::default(),
                 documents: RefCell::new(None),
@@ -326,6 +359,8 @@ impl Ui {
             self.dialog.set(None);
             self.viewing.set(None);
             self.story.set(None);
+            self.app.set(None);
+            self.starts.set(HashMap::new());
             self.file.set(None);
             self.selected.set(None);
             self.searching.set(None);
@@ -412,6 +447,9 @@ impl Ui {
     }
 
     pub fn close_chat(&self) {
+        if let Some(key) = self.chat.get_untracked().filter(|_| self.size.with_untracked(|size| size.0 < PHONE)) {
+            motion::departs(&format!("chat:{}", key.peer.0), &format!("head:{}", key.peer.0));
+        }
         batch(|| {
             self.chat.set(None);
             self.selected.set(None);
@@ -478,6 +516,7 @@ impl Ui {
         if !selected.remove(&id) {
             selected.insert(id);
         }
+        crate::system::feel(ferroui_controls::HapticFeedbackType::SelectionChanged);
         self.selected.set((!selected.is_empty()).then_some((key, selected)));
     }
 
@@ -564,6 +603,8 @@ impl Ui {
 
     pub fn show_right(&self, pages: Vec<RightPage>) {
         if let Some(page) = pages.last() {
+            let peer = page.peer().0;
+            motion::departs(&format!("profile:{peer}"), &format!("head:{peer}"));
             client().load_profile(page.peer());
         }
         self.right.set(pages);
@@ -574,6 +615,9 @@ impl Ui {
 
     pub fn close_info(&self) {
         if self.size.with_untracked(|size| size.0 < PHONE) {
+            if let Some(peer) = self.right.with_untracked(|pages| pages.last().map(|page| page.peer().0)) {
+                motion::departs(&format!("profile:{peer}"), &format!("info:{peer}"));
+            }
             self.right.set(Vec::new());
         } else if untrack(|| self.info_place()) == PanelPlace::Pinned {
             client().set(|settings| settings.info_panel = PanelPlace::Hidden);
@@ -629,11 +673,13 @@ impl Ui {
     pub fn back(&self) -> bool {
         let phone = self.size.with_untracked(|size| size.0 < PHONE);
         if self.story.with_untracked(Option::is_some) {
-            self.story.set(None);
+            self.close_story();
         } else if self.viewing.with_untracked(Option::is_some) {
-            self.viewing.set(None);
+            self.close_viewer();
         } else if self.dialog.with_untracked(Option::is_some) {
             self.dialog.set(None);
+        } else if self.app.get_untracked().is_some_and(|app| app.go_back()) {
+            // The page took it.
         } else if self.file.with_untracked(Option::is_some) {
             self.file.set(None);
         } else if self.menu.get_untracked() {
@@ -687,6 +733,23 @@ impl Ui {
         }));
     }
 
+    /// Asks before something that takes nothing away.
+    pub fn ask_first(&self, title: &str, text: &str, yes: &str, option: Option<String>, run: impl Fn(bool) + 'static) {
+        self.show(Dialog::Ask(Question {
+            title: title.into(),
+            text: text.into(),
+            yes: yes.into(),
+            danger: false,
+            option,
+            run: Rc::new(run),
+        }));
+    }
+
+    /// Runs `make` so that the signals it makes live as long as this.
+    pub fn in_owner<R>(&self, make: impl FnOnce() -> R) -> R {
+        self.owner.with(make)
+    }
+
     /// Follows a link: inside the application when it leads to a chat, outside otherwise.
     pub fn follow(&self, link: &str) {
         client().follow(&text::with_scheme(link), |target| {
@@ -697,10 +760,14 @@ impl Ui {
                     if let Some(id) = message {
                         ui.open_message(ThreadKey::chat(peer), id);
                     }
+                    // Nothing is sent before the user starts the bot.
                     if !start.is_empty() && peer.is_user() {
-                        client().start_bot(peer.bare(), &start);
+                        ui.starts.update(|starts| {
+                            starts.insert(peer, start);
+                        });
                     }
                 }
+                LinkTarget::Page { bot, name, start } => crate::mini_app::open_link(bot, name, start),
                 LinkTarget::Invite(invite) => ui.show(Dialog::Invite(invite)),
                 LinkTarget::Outside(url) => host().open_url(&url),
             }
@@ -728,11 +795,35 @@ impl Ui {
         if message.is_voice() {
             client.heard(message.peer, &[message.id]);
         }
-        self.viewing.set(Some(Viewing { items, at, photos: Vec::new() }));
+        motion::departs("photo", &home_of(message));
+        self.viewing.set(Some(Viewing { items, at, photos: Vec::new(), home: String::new() }));
     }
 
-    pub fn view_photo(&self, file: FileRef, title: String) {
-        self.viewing.set(Some(Viewing { items: Vec::new(), at: 0, photos: vec![LoosePhoto { file, title, date: 0 }] }));
+    pub fn view_photo(&self, file: FileRef, title: String, home: String) {
+        motion::departs("photo", &home);
+        self.viewing.set(Some(Viewing { items: Vec::new(), at: 0, photos: vec![LoosePhoto { file, title, date: 0 }], home }));
+    }
+
+    /// The picture goes back to where it was opened, or to the message it belongs to.
+    pub fn close_viewer(&self) {
+        let home = self.viewing.with_untracked(|viewing| viewing.as_ref().map(Viewing::current_home));
+        if let Some(home) = home {
+            motion::returns("photo", "viewer", &home);
+            self.viewing.set(None);
+        }
+    }
+
+    /// Plays the stories of somebody, out of the ring that was pressed.
+    pub fn open_story(&self, peer: PeerId, home: &str) {
+        motion::departs("story", home);
+        self.story.set(Some((peer, 0)));
+    }
+
+    pub fn close_story(&self) {
+        if let Some((peer, _)) = self.story.get_untracked() {
+            motion::returns("story", "story", &format!("ring:{}", peer.0));
+            self.story.set(None);
+        }
     }
 
     /// Shows the photo of a profile, and the ones before it as soon as they are known.
@@ -741,7 +832,7 @@ impl Ui {
         let photo = client.store.borrow().peer_photo(peer);
         let Some(photo) = photo else { return };
         let title = client.chat_title(peer);
-        self.view_photo(photo.big.clone(), title.clone());
+        self.view_photo(photo.big.clone(), title.clone(), format!("info:{}", peer.0));
         if !peer.is_user() {
             return;
         }
@@ -762,7 +853,7 @@ impl Ui {
     pub fn open_document(&self, document: &Document, origin: Option<&MessageRef>) {
         let place = origin.map(|message| (message.peer, message.id));
         if document.preview_kind() == PreviewKind::Image {
-            return self.view_photo(document.file.clone(), document.name.clone());
+            return self.view_photo(document.file.clone(), document.name.clone(), origin.map(|message| home_of(message)).unwrap_or_default());
         }
         if document.preview_kind() == PreviewKind::None {
             return crate::media::save_document(document, place);
@@ -794,6 +885,7 @@ impl Ui {
     pub fn play(&self, message: &MessageRef) {
         let Some(document) = message.document() else { return };
         client().heard(message.peer, &[message.id]);
+        self.sounding.set_if_changed(None);
         if let Some(playing) = self.playing.get_untracked() {
             if playing.message.is_same(message) && !playing.state.ended {
                 host().audio_pause(playing.state.playing);
@@ -862,6 +954,17 @@ impl Ui {
         if let Some(next) = next {
             self.play(&next);
         }
+    }
+
+    /// Gives a video message in its chat a sound, or takes it away.
+    pub fn sound(&self, message: &MessageRef) {
+        let at = (message.peer, message.id);
+        if self.sounding.get_untracked() == Some(at) {
+            return self.sounding.set(None);
+        }
+        client().heard(message.peer, &[message.id]);
+        self.stop_playing();
+        self.sounding.set(Some(at));
     }
 
     pub fn stop_playing(&self) {

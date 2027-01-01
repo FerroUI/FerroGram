@@ -5,13 +5,12 @@
 //! slides over the middle too when something opens it. The panel is the same control in all three
 //! states, so what it shows keeps its place.
 
+use ferrogram_controls::motion::{self, Way};
 use ferrogram_theme::{Palette, Radius, Theme};
 use ferroui_base::input::{Cursor, InputElement, StandardCursorType};
-use ferroui_base::animation::easings::CubicEaseOut;
-use ferroui_base::layout::{HorizontalAlignment, Layoutable};
-use ferroui_base::{Ref, Visual};
+use ferroui_base::layout::HorizontalAlignment;
+use ferroui_base::Ref;
 use ferroui_view::prelude::*;
-use ferroui_view::transition_eased;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -102,6 +101,8 @@ pub fn Panels(theme: Memo<Theme>, left: Panel, right: Panel, middle: Rc<dyn Fn()
             on_size_changed: move |e| {
                 window.set_if_changed(e.new_size().width);
             },
+            // The space a pinned panel gets has the colour of the panel before this is in it.
+            Border { background: move || Palette::color(theme.get().palette().sidebar_bg) }
             Border {
                 margin: move || (left_space.get(), 0.0, right_space.get(), 0.0),
                 { middle() }
@@ -160,10 +161,10 @@ fn PanelFrame(
     let pinned = move || place.get() == Place::Pinned;
     let shown = memo(move |_| pinned() || open.get());
     let view = panel.view.clone();
-    let slide = transitions([
-        transition_eased(Layoutable::margin_property(), ms(170), CubicEaseOut::new()),
-        transition(Visual::opacity_property(), ms(120)),
-    ]);
+    let way = match side {
+        Side::Left => Way::FromLeft,
+        Side::Right => Way::FromRight,
+    };
     let edge_radius = move || {
         if pinned() {
             return (0.0, 0.0, 0.0, 0.0);
@@ -182,16 +183,14 @@ fn PanelFrame(
             },
             // Open at the edge, it lies beside its strip.
             margin: move || {
-                let strip = if place.get() == Place::Edge { STRIP } else { 0.0 };
-                let gap = if shown.get() { strip } else { strip - 24.0 };
+                let gap = if place.get() == Place::Edge { STRIP } else { 0.0 };
                 match side {
                     Side::Left => (gap, 0.0, 0.0, 0.0),
                     Side::Right => (0.0, 0.0, gap, 0.0),
                 }
             },
+            with(move |panel| motion::comes_and_goes(panel, way)),
             is_visible: move || shown.get(),
-            opacity: move || if shown.get() { 1.0 } else { 0.0 },
-            transitions: slide,
             background: move || Palette::color(theme.get().palette().sidebar_bg),
             border_brush: move || {
                 let p = theme.get().palette();

@@ -11,18 +11,25 @@ mod common;
 mod composer;
 mod dialogs;
 mod info;
+mod keyboard;
 mod invites;
 mod login;
 mod media;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod menu_bar;
 mod message_list;
+mod mini_app;
 mod offers;
 mod people;
+pub mod player;
 mod settings;
 mod shell;
 mod swipe;
+mod system;
 pub mod tour;
 mod ui;
 mod viewer;
+mod web;
 mod widgets;
 
 pub use ui::{ui, Ui};
@@ -137,6 +144,33 @@ fn follow_theme(app: &Ref<FerroGramApp>) {
     });
 }
 
+/// The animations follow the settings, and the system where these leave it to that.
+fn follow_motion(app: &Ref<FerroGramApp>) {
+    use ferrogram_client::Motion;
+    use ferrogram_controls::motion::{self, Amount};
+    let less = signal(false);
+    if let Some(platform) = app.platform_settings() {
+        less.set(!platform.animations_enabled());
+        let weak = app.downgrade();
+        let changes = platform.accessibility_settings_changed(Rc::new(move || {
+            if let Some(platform) = weak.upgrade().and_then(|app| app.platform_settings()) {
+                less.set_if_changed(!platform.animations_enabled());
+            }
+        }));
+        on_cleanup(move || changes.dispose());
+    }
+    motion::buttons_give_way();
+    motion::set_flights();
+    effect(move || {
+        motion::set_amount(match client().settings.with(|settings| settings.motion) {
+            Motion::System if less.get() => Amount::Calm,
+            Motion::System | Motion::Full => Amount::Full,
+            Motion::Calm => Amount::Calm,
+            Motion::Off => Amount::Off,
+        });
+    });
+}
+
 impl ApplicationImpl for FerroGramApp {
     fn initialize(this: &Self) {
         ferrogram_theme::install(this, ui().theme.get_untracked());
@@ -162,6 +196,7 @@ impl ApplicationImpl for FerroGramApp {
             client().start();
             ui().follow_client();
             follow_theme(&app);
+            follow_motion(&app);
         });
 
         let lifetime = this.application_lifetime();
@@ -179,6 +214,8 @@ impl ApplicationImpl for FerroGramApp {
                     .cast::<Window>()
                     .expect("the root is a window")
             });
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            owner.with(|| menu_bar::install(&app.clone().upcast(), &window));
             let owner = RefCell::new(Some(owner));
             window
                 .closed(move || {

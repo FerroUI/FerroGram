@@ -54,8 +54,10 @@ pub fn Dialogs() -> Element {
     let most = (width - 24.0).clamp(260.0, 440.0);
     rsx! {
         Grid {
+            with(|dialog| motion::leaves(dialog, Way::Fade)),
             Border {
                 node_ref(veil),
+                with(|veil| motion::arrives(veil, Way::Fade)),
                 background: color(p.scrim),
                 on_pointer_pressed: move |e| {
                     e.set_handled(true);
@@ -63,6 +65,7 @@ pub fn Dialogs() -> Element {
                 },
             }
             Border {
+                with(|card| motion::arrives(card, Way::Surface)),
                 width: most,
                 max_height: (height - 32.0).max(200.0),
                 horizontal_alignment: HorizontalAlignment::Center,

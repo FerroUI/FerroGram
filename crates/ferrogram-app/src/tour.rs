@@ -93,6 +93,7 @@ pub fn go(place: &str) -> bool {
                 Section::Sessions,
                 Section::Sites,
                 Section::Stickers,
+                Section::Keyboard,
                 Section::About,
             ];
             let wanted = if rest.is_empty() { "Main" } else { rest };
@@ -144,6 +145,14 @@ pub fn go(place: &str) -> bool {
         }
         "record" => return current.is_some_and(|key| crate::composer::record_in(key, rest == "start")),
         "menu" => ui.menu.set(true),
+        "keyboard" => match rest {
+            "floating" | "docked" => crate::keyboard::turn(crate::keyboard::Switch::Floats, rest == "floating"),
+            _ => client.set(|settings| settings.keyboard = rest == "on"),
+        },
+        "app" => {
+            let Some(key) = current else { return false };
+            crate::mini_app::open(key.peer, key.peer.bare(), ferrogram_client::WebAppDoor::Main { start: String::new() });
+        }
         "back" => {
             ui.back();
         }
@@ -170,7 +179,7 @@ pub fn go(place: &str) -> bool {
             let at: usize = rest.parse().unwrap_or(0);
             let whose = client.store.borrow().stories.get(at).map(|entry| entry.peer);
             let Some(whose) = whose else { return false };
-            ui.story.set(Some((whose, 0)));
+            ui.open_story(whose, &format!("ring:{}", whose.0));
         }
         "comments" => {
             let Some(key) = current else { return false };
@@ -356,7 +365,10 @@ pub fn state() -> String {
             ("dialog", ui.dialog.with(Option::is_some).to_string()),
             ("replying", key.is_some_and(|key| ui.writing(key).with(|writing| writing.reply.is_some())).to_string()),
             ("menuOpen", crate::widgets::menu_is_open().to_string()),
+            ("keyboard", ui.keys_open.get().to_string()),
             ("viewing", ui.viewing.with(Option::is_some).to_string()),
+            ("video", crate::player::watched_seconds().to_string()),
+            ("app", ui.app.with(Option::is_some).to_string()),
             ("zoom", ui.zoomed.get().to_string()),
             ("story", ui.story.with(Option::is_some).to_string()),
             ("file", quoted(&ui.file.get().unwrap_or_default())),

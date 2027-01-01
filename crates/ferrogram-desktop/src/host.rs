@@ -7,7 +7,7 @@ use ferroui_base::input::platform::ClipboardExtensions;
 use ferroui_base::platform::storage::{FilePickerFileTypes, FilePickerOpenOptions, FilePickerSaveOptions, IStorageProvider};
 use ferroui_base::threading::{Dispatcher, DispatcherPriority};
 use ferroui_controls::Application;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
@@ -93,7 +93,12 @@ fn run_connection(id: u64, address: String, outgoing: std::sync::mpsc::Receiver<
 pub struct Desktop {
     settings: PathBuf,
     cache: PathBuf,
+    /// Counts the files that were given an address.
+    shown: Cell<u32>,
 }
+
+/// The files that were shown are kept until the application ends, or a day when it could not end.
+const KEPT_AFTER_A_CRASH: Duration = Duration::from_secs(24 * 60 * 60);
 
 fn folder(variable: &str, below_home: &str) -> PathBuf {
     let base = std::env::var_os(variable).map(PathBuf::from).or_else(|| {
@@ -114,7 +119,19 @@ fn safe_name(name: &str) -> String {
 
 impl Desktop {
     pub fn new() -> Self {
-        Self { settings: folder("XDG_CONFIG_HOME", ".config"), cache: folder("XDG_CACHE_HOME", ".cache") }
+        let cache = folder("XDG_CACHE_HOME", ".cache");
+        for left in std::fs::read_dir(cache.join("shown")).into_iter().flatten().flatten() {
+            let age = left.metadata().and_then(|data| data.modified()).ok().and_then(|time| time.elapsed().ok());
+            if age.is_some_and(|age| age > KEPT_AFTER_A_CRASH) {
+                let _ = std::fs::remove_dir_all(left.path());
+            }
+        }
+        Self { settings: folder("XDG_CONFIG_HOME", ".config"), cache, shown: Cell::new(0) }
+    }
+
+    /// Where the files are that players and pages open, apart from those of another window of the application.
+    fn shown_files(&self) -> PathBuf {
+        self.cache.join("shown").join(std::process::id().to_string())
     }
 
     fn setting(&self, key: &str) -> PathBuf {
@@ -123,6 +140,12 @@ impl Desktop {
 
     fn cached(&self, key: &str) -> PathBuf {
         self.cache.join("files").join(safe_name(key))
+    }
+}
+
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.shown_files());
     }
 }
 
@@ -311,6 +334,24 @@ impl Host for Desktop {
         write_private(&path, &bytes).is_ok() && start(path.as_os_str())
     }
 
+    fn address_of(&self, name: &str, _mime: &str, bytes: Rc<[u8]>) -> Option<String> {
+        let number = self.shown.get();
+        self.shown.set(number + 1);
+        let path = self.shown_files().join(number.to_string()).join(safe_name(name));
+        write_private(&path, &bytes).ok()?;
+        Some(file_address(path.to_str()?))
+    }
+
+    fn release_address(&self, address: &str) {
+        let Some(number) = address.rsplit('/').nth(1).filter(|number| number.parse::<u32>().is_ok()) else { return };
+        let _ = std::fs::remove_dir_all(self.shown_files().join(number));
+    }
+
+    /// WebKitGTK has no viewer for documents.
+    fn has_documents(&self) -> bool {
+        cfg!(any(target_os = "macos", windows))
+    }
+
     fn utc_offset(&self) -> i64 {
         offset_of_the_system().unwrap_or(0)
     }
@@ -324,6 +365,18 @@ impl Host for Desktop {
         };
         (format!("{system} computer"), system.into())
     }
+}
+
+/// The `file` address of a full path.
+fn file_address(path: &str) -> String {
+    let mut address = String::from(if path.starts_with('/') { "file://" } else { "file:///" });
+    for byte in path.replace('\\', "/").bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' | b':' => address.push(byte as char),
+            _ => address.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    address
 }
 
 /// Seconds between local time and UTC.
@@ -353,6 +406,12 @@ fn zone(text: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn addresses_of_files_are_escaped() {
+        assert_eq!(super::file_address("/Users/me/a b/plan #1.pdf"), "file:///Users/me/a%20b/plan%20%231.pdf");
+        assert_eq!(super::file_address("C:\\cache\\7\\clip.mp4"), "file:///C:/cache/7/clip.mp4");
+    }
 
     #[test]
     fn names_are_safe_for_every_disk() {

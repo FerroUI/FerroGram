@@ -1,7 +1,7 @@
 //! The client against a server that is played by the test.
 
 use crate::host::{set_host, set_timer, Host};
-use crate::{Client, FileState, GroupSwitch, InviteRules, LoginStep, Mode, SendOptions, Unseen};
+use crate::{Client, FileState, GroupSwitch, InviteRules, LoginStep, Mode, SendOptions, Unseen, WebApp, WebAppDoor, WebAppPage};
 use ferrogram_core::*;
 use ferrogram_mtproto::{tl, MtProtoSession, RpcError, Tl, TlValue};
 use std::cell::RefCell;
@@ -681,11 +681,44 @@ fn a_bot_offers_what_is_sent_in_its_name() {
 fn a_mini_app_opens_only_at_a_safe_address() {
     let bench = Bench::live();
     let ada = PeerId::user(ADA);
-    bench.client.open_web_app(ada, ADA, "https://example.com", false);
-    bench.answer("messages.requestWebView", ok(tl("webViewResultUrl").arg("url", "https://example.com/#data")));
-    bench.client.open_web_app(ada, ADA, "https://example.com", true);
+    let open = |door: WebAppDoor| {
+        let found: Rc<RefCell<Option<WebApp>>> = Rc::default();
+        let slot = found.clone();
+        bench.client.open_web_app(ada, ADA, door, "{}", false, move |app| *slot.borrow_mut() = Some(app));
+        found
+    };
+    let url = "https://example.com".to_string();
+    let app = open(WebAppDoor::Message { url: url.clone() });
+    let result = tl("webViewResultUrl").arg("url", "https://example.com/#data").arg("query_id", 5i64).flag("fullsize", true);
+    bench.answer("messages.requestWebView", ok(result));
+    let app = app.borrow_mut().take().expect("the page opened");
+    assert_eq!((WebAppPage::Address("https://example.com/#data".into()), true, false), (app.page.clone(), app.tall, app.full));
+
+    let other = open(WebAppDoor::Keyboard { url, text: "Open".into() });
     bench.answer("messages.requestSimpleWebView", ok(tl("webViewResultUrl").arg("url", "javascript:alert(1)")));
-    assert_eq!(vec!["https://example.com/#data"], *bench.host.opened.borrow());
+    assert!(other.borrow().is_none() && bench.host.opened.borrow().is_empty());
+
+    // The server hears that the page is open, and the page closes when the server took its answer.
+    bench.client.keep_web_app(&app, || {});
+    assert!(bench.open_calls().contains(&"messages.prolongWebView"));
+    assert!(!bench.client.is_web_app_answered(&app));
+    bench.client.web_app_answered(5);
+    assert!(bench.client.is_web_app_answered(&app));
+    // Only a page from a button of the keyboard may send data.
+    assert!(!bench.client.send_web_app_data(&app, "{}"));
+}
+
+#[test]
+fn a_mini_app_keeps_its_values_apart_from_others() {
+    let bench = Bench::live();
+    let client = &bench.client;
+    assert!(client.keep_web_app_value(1, "name", Some("one")));
+    assert!(client.keep_web_app_value(2, "name", Some("two")));
+    assert_eq!(Some("one".to_string()), client.web_app_value(1, "name"));
+    assert!(!client.keep_web_app_value(1, "much", Some(&"x".repeat(300_000))));
+    assert_eq!(None, client.web_app_value(1, "much"));
+    client.forget_web_app_values(1);
+    assert_eq!((None, Some("two".to_string())), (client.web_app_value(1, "name"), client.web_app_value(2, "name")));
 }
 
 #[test]

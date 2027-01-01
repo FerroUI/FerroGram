@@ -18,7 +18,13 @@ pub fn InfoPanel() -> Element {
             Empty { icon: icons::INFO, title: "Nothing to show", text: "Open a chat to see its details." }
         };
     };
-    match page {
+    let holder: NodeRef<ferroui_controls::Decorator> = use_hook(NodeRef::new);
+    let last = use_hook(|| Rc::new(std::cell::Cell::new((page, depth))));
+    let before = last.replace((page, depth));
+    if let Some(holder) = holder.get().filter(|_| before.0 != page) {
+        motion::arrives_now(&holder, turn(before.1, depth));
+    }
+    let content = match page {
         RightPage::Info(peer) => rsx! { InfoPage { key: format!("i{}", peer.0), peer, depth } },
         RightPage::Shared(peer, kind) => rsx! { SharedPage { key: format!("s{}:{}", peer.0, kind.label()), peer, kind } },
         RightPage::Members(peer) => rsx! { MembersPage { key: format!("m{}", peer.0), peer } },
@@ -29,7 +35,8 @@ pub fn InfoPanel() -> Element {
         RightPage::Links(peer) => rsx! { LinksPage { key: format!("l{}", peer.0), peer } },
         RightPage::Requests(peer) => rsx! { RequestsPage { key: format!("r{}", peer.0), peer } },
         RightPage::Member(peer, user) => rsx! { MemberPage { key: format!("u{}:{user}", peer.0), peer, user } },
-    }
+    };
+    rsx! { Decorator { node_ref(holder), { content } } }
 }
 
 fn back() -> Option<Act> {
@@ -66,6 +73,8 @@ struct Profile {
     has_photo: bool,
     auto_delete: i32,
     scam: bool,
+    /// A bot with a page of its own.
+    page: bool,
 }
 
 fn profile(store: &Store, peer: PeerId, now: i64) -> Profile {
@@ -81,6 +90,7 @@ fn profile(store: &Store, peer: PeerId, now: i64) -> Profile {
             profile.phone = user.phone.clone();
             profile.username = user.username.clone();
             profile.bot = user.is_bot;
+            profile.page = user.has_page;
             profile.contact = user.is_contact || store.contacts.contains(&user.id);
             profile.blocked = user.is_blocked || store.blocked.contains(&peer.bare());
             profile.verified = user.is_verified;
@@ -203,6 +213,10 @@ fn InfoPage(peer: PeerId, depth: usize) -> Element {
     if !in_front {
         tiles.push(rsx! { Tile { icon: icons::CHAT, text: "Message", press: act(move || ui().open_peer(peer)) } });
     }
+    if shown.page {
+        let open = move || crate::mini_app::open_button(peer, peer.bare(), ferrogram_client::WebAppDoor::Main { start: String::new() });
+        tiles.push(rsx! { Tile { icon: icons::DEVICES, text: "Open app", press: act(open) } });
+    }
     if shown.left && !shown.user {
         tiles.push(rsx! { Tile { icon: icons::PLUS, text: "Join", press: act(move || client().join(peer)) } });
     }
@@ -283,7 +297,14 @@ fn InfoPage(peer: PeerId, depth: usize) -> Element {
                         is_hit_test_visible: shown.has_photo,
                         focusable: shown.has_photo,
                         on_click: move |_| photo(),
-                        PeerFace { peer, size: 100.0, own: shown.own }
+                        Decorator {
+                            with(move |face| {
+                                motion::lives(face, format!("info:{}", peer.0));
+                                motion::lands(face, format!("profile:{}", peer.0), None);
+                                motion::recedes(face);
+                            }),
+                            PeerFace { peer, size: 100.0, own: shown.own }
+                        }
                     }
                     StackPanel {
                         orientation: Orientation::Horizontal,
@@ -438,6 +459,12 @@ fn more_entries(peer: PeerId) -> Vec<Entry> {
         let link = format!("https://t.me/{}", shown.username);
         let shared = link.clone();
         entries.push(entry(icons::FORWARD, "Share link", move || ui().show(Dialog::Share(shared.clone()))));
+        if crate::system::can_share() {
+            let given = link.clone();
+            entries.push(entry(icons::OPEN, "Share with another app", move || {
+            crate::system::share(crate::system::Shared { title: "FerroGram".into(), link: Some(given.clone()), ..Default::default() });
+        }));
+        }
         let drawn = link.clone();
         entries.push(entry(icons::LINK, "Copy link", move || client().copy(&link, "The link")));
         entries.push(entry(icons::QR, "QR code", move || ui().show(Dialog::Code(drawn.clone()))));

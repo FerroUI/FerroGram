@@ -7,6 +7,7 @@ pub use crate::widgets::line;
 pub use crate::widgets::*;
 pub use ferrogram_client::host::{host, PickKind};
 pub use ferrogram_client::{client, FileState, GroupSwitch, Mode, Part, PanelPlace, SendOptions, Unseen};
+pub use ferrogram_controls::motion::{self, Way};
 pub use ferrogram_controls::{
     glyph, icons, Avatar, Face, Fit, FormattedText, Icon, Picture, PictureKey, Ring, RowMaker, Rows, Surface, TextLook,
 };

@@ -29,6 +29,7 @@ mod tasks;
 #[cfg(test)]
 mod tests;
 mod updates;
+mod web_apps;
 
 pub use accounts::{Account, Accounts, MOST_ACCOUNTS};
 pub use actions::{upload_key, MediaKind, SearchResult, SendOptions};
@@ -40,9 +41,10 @@ pub use net::LinkState;
 pub use password::PasswordState;
 pub use peer_actions::{Invite, LinkTarget};
 pub use reading::{Unseen, LANGUAGES};
-pub use settings::{PanelPlace, Settings, ThemeChoice};
+pub use settings::{Motion, PanelPlace, Settings, ThemeChoice};
 pub use stories::StoryViewer;
 pub use tasks::{MOST_TASKS, TASK_LENGTH};
+pub use web_apps::{WebApp, WebAppDoor, WebAppPage};
 
 use ferrogram_core::{time, MessageId, PeerId, Store, ThreadKey};
 use ferrogram_mtproto::{MtProtoSession, RpcError, Tl, TlValue};
@@ -124,6 +126,8 @@ pub struct Client {
     code_hash: RefCell<String>,
     asked: RefCell<std::collections::HashSet<String>>,
     typing_sent: Cell<i64>,
+    /// The page of a bot whose answer the server took last.
+    answered: Signal<Option<i64>>,
 }
 
 ferro_thread_local! {
@@ -171,6 +175,7 @@ impl Client {
                 code_hash: RefCell::default(),
                 asked: RefCell::default(),
                 typing_sent: Cell::new(0),
+                answered: signal(None),
             })
         });
         let weak = client.weak.clone();

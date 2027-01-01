@@ -1,7 +1,9 @@
 //! What a message carries besides text: pictures, videos, files, sound, polls and the rest.
 
 use crate::common::*;
+use crate::player::{can_play, VideoLook, VideoView};
 use crate::ui::is_sound;
+use crate::web::FileAddress;
 use ferrogram_client::host::{after, host};
 use ferrogram_controls::lottie::Animation;
 use ferrogram_controls::{Moving, Seek, Waveform};
@@ -99,7 +101,7 @@ pub fn VisualPart(message: MessageRef, width: f64, height: f64, corners: Corners
     let shown = use_signal(|| false);
     let client = client();
     let origin = Some((message.peer, message.id));
-    let (auto, auto_mb) = client.settings.with(|settings| (settings.load_photos, settings.load_files_mb));
+    let (auto, moving) = client.settings.with(|settings| (settings.load_photos, settings.play_gifs));
     let (picture, video, spoiler, label) = match &message.media {
         Some(Media::Photo(photo)) => {
             // A small place takes the small file.
@@ -130,12 +132,29 @@ pub fn VisualPart(message: MessageRef, width: f64, height: f64, corners: Corners
     let progress = sending(&message).or_else(|| file.progress());
     let failed = matches!(file, FileState::Failed(_));
     let waiting = missing && matches!(file, FileState::Away | FileState::Failed(_));
-    let _ = auto_mb;
+    let round = video.as_ref().is_some_and(|video| video.kind == DocumentKind::Video { round: true });
+    let moves = video.as_ref().is_some_and(|video| {
+        (round || video.kind == DocumentKind::Gif) && video.file.size <= MOST_MOVING && moving && can_play()
+    }) && !covered
+        && message.state == SendState::Sent;
+    let mine = (message.peer, message.id);
+    let sounds = use_memo(move || ui().sounding.get() == Some(mine));
 
     let pressed = message.clone();
     let wanted = picture.clone();
+    // A message that is sent gets another number.
+    let node: NodeRef<Border> = use_hook(NodeRef::new);
+    let named = use_hook(|| Rc::new(std::cell::Cell::new(message.id)));
+    if named.replace(message.id) != message.id {
+        if let Some(node) = node.get() {
+            motion::lives(&node, crate::ui::home_of(&message));
+        }
+    }
+    let home = crate::ui::home_of(&message);
     rsx! {
         Border {
+            node_ref(node),
+            with(move |picture| motion::lives(picture, home.clone())),
             width: width,
             height: height,
             corner_radius: corners,
@@ -153,6 +172,9 @@ pub fn VisualPart(message: MessageRef, width: f64, height: f64, corners: Corners
                 if let (true, Some(picture)) = (waiting, &wanted) {
                     return crate::common::client().load_file(&picture.file, origin);
                 }
+                if moves && round {
+                    return ui().sound(&pressed);
+                }
                 ui().view(&pressed);
             },
             Grid {
@@ -161,28 +183,81 @@ pub fn VisualPart(message: MessageRef, width: f64, height: f64, corners: Corners
                 } else {
                     Picture { source: tiny.clone(), fit: Fit::Cover, radius: corners }
                 }
+                if let Some(document) = video.clone().filter(|_| moves) {
+                    MovingPart { key: document.id, document, at: mine }
+                }
                 if covered {
                     TransferMark { progress: None, icon: icons::EYE }
                 } else if progress.is_some() && source_missing(missing, &message) {
                     TransferMark { progress, icon: icons::DOWN }
                 } else if waiting {
                     TransferMark { progress: None, icon: if failed { icons::REFRESH } else { icons::DOWN } }
-                } else if video.is_some() {
+                } else if video.is_some() && !moves {
                     TransferMark { progress: None, icon: icons::PLAY, size: if width < 130.0 { 36.0 } else { 52.0 } }
                 }
                 if !label.is_empty() {
                     Border {
-                        horizontal_alignment: HorizontalAlignment::Left,
-                        vertical_alignment: VerticalAlignment::Top,
-                        margin: 7.0,
+                        horizontal_alignment: if round { HorizontalAlignment::Center } else { HorizontalAlignment::Left },
+                        vertical_alignment: if round { VerticalAlignment::Bottom } else { VerticalAlignment::Top },
+                        margin: if round { 12.0 } else { 7.0 },
                         padding: (6.0, 2.0),
                         corner_radius: 9.0,
                         background: color(0x80000000),
                         is_hit_test_visible: false,
-                        { strong(label, Font::SMALL, 0xFFFFFFFF) }
+                        StackPanel {
+                            orientation: Orientation::Horizontal,
+                            spacing: 4.0,
+                            { strong(label, Font::SMALL, 0xFFFFFFFF) }
+                            if moves && round {
+                                Icon { path: if sounds.get() { icons::SPEAKER } else { icons::MUTED }, size: 11.0, color: 0xFFFFFFFF }
+                            }
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+/// The largest file that is loaded to play in the chat by itself.
+const MOST_MOVING: i64 = 12 * 1024 * 1024;
+
+/// A GIF or a video message that plays where it stands, without a sound, once its file is here.
+#[component]
+fn MovingPart(document: Document, at: (PeerId, MessageId)) -> Element {
+    let client = client();
+    client.load_file(&document.file, Some(at));
+    let file = client.file(&document.file);
+    let address = signal(None::<FileAddress>);
+    effect(move || {
+        if file.with(|state| state.blob().is_some()) && address.with_untracked(Option::is_none) {
+            let mime = if document.mime.starts_with("video/") { document.mime.as_str() } else { "video/mp4" };
+            address.set(FileAddress::of_document(&document, mime));
+        }
+    });
+    let (paused, loud) = (signal(false), signal(false));
+    effect(move || {
+        let ui = ui();
+        paused.set_if_changed(ui.viewing.with(Option::is_some) || ui.story.with(Option::is_some));
+        loud.set_if_changed(ui.sounding.get() == Some(at));
+    });
+    // It came to its end with sound.
+    effect(move || {
+        if !loud.get() && ui().sounding.get_untracked() == Some(at) {
+            ui().sounding.set(None);
+        }
+    });
+    on_cleanup(move || {
+        if ui().sounding.get_untracked() == Some(at) {
+            ui().sounding.set(None);
+        }
+    });
+    rsx! {
+        Decorator {
+            { dynamic(move || match address.get() {
+                Some(address) => rsx! { VideoView { address, look: VideoLook::Loop, paused, loud } },
+                None => border().is_visible(false).into_element(),
+            }) }
         }
     }
 }
@@ -1112,7 +1187,7 @@ pub fn MediaPart(message: MessageRef, most: f64, corners: Corners) -> Element {
         }
         Some(Media::Story { peer, .. }) => {
             let name = client().chat_title(peer);
-            let action = Some(("View stories".to_string(), act(move || ui().story.set(Some((peer, 0))))));
+            let action = Some(("View stories".to_string(), act(move || ui().open_story(peer, ""))));
             rsx! { InfoPart { icon: icons::EYE, title: "Story", text: name, outgoing, most, action } }
         }
         Some(Media::Unsupported(what)) => {

@@ -90,6 +90,7 @@ impl Store {
             } else {
                 user.bio = known.bio.clone();
                 user.commands = if user.commands.is_empty() { known.commands.clone() } else { user.commands };
+                user.menu = user.menu.or_else(|| known.menu.clone());
                 user.is_blocked = known.is_blocked;
                 if user.access_hash == 0 {
                     user.access_hash = known.access_hash;

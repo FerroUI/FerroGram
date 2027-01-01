@@ -12,6 +12,7 @@ publish = false
 ferrodock = { workspace = true, features = ["fluent", "reactiveui"] }
 ferrodock-model = { workspace = true }
 ferrodock-model-reactiveui = { workspace = true }
+ferrogram-controls = { workspace = true }
 ferrogram-theme = { workspace = true }
 ferroui-base = { workspace = true }
 ferroui-controls = { workspace = true }

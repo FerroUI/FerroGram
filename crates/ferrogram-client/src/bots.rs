@@ -1,10 +1,9 @@
 //! Bots that answer while their name is written, and the pages they open.
 
 use crate::convert;
-use crate::host::host;
 use crate::{explain, Client, SendOptions};
 use ferrogram_core::*;
-use ferrogram_mtproto::{call, random_i64, tl};
+use ferrogram_mtproto::{call, random_i64};
 
 impl Client {
     /// The bot a text starts with, when it offers something for the words after its name.
@@ -83,25 +82,6 @@ impl Client {
             .arg("id", &result.id)
             .arg("schedule_date", options.schedule.map(|date| date as i32));
         self.post(query, vec![message.random_id], options.schedule.is_some());
-    }
-
-    /// Opens the page of a bot, signed in with this account.
-    pub fn open_web_app(&self, peer: PeerId, bot: i64, url: &str, simple: bool) {
-        if !self.is_live() {
-            return self.say("The demo has no mini apps.");
-        }
-        let look = tl("dataJSON").arg("data", "{}");
-        let query = match simple {
-            true => call("messages.requestSimpleWebView").arg("bot", self.input_user(bot)),
-            false => call("messages.requestWebView").arg("peer", self.input_peer(peer)).arg("bot", self.input_user(bot)),
-        };
-        let query = query.arg("url", url).arg("theme_params", look).arg("platform", "web");
-        self.ask(query, |client, value| {
-            match value.as_obj().and_then(|object| object.str("url")).filter(|url| url.starts_with("https://")) {
-                Some(url) => host().open_url(url),
-                None => client.complain("The mini app did not open."),
-            }
-        });
     }
 
     /// Starts a bot in a group, as its links do.
