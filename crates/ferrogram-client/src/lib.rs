@@ -20,6 +20,7 @@ pub mod host;
 mod invites;
 mod login;
 pub mod net;
+mod notify;
 mod password;
 mod peer_actions;
 mod reading;
@@ -38,6 +39,7 @@ pub use group_settings::GroupSwitch;
 pub use invites::InviteRules;
 pub use login::{CodeKind, LoginState, LoginStep};
 pub use net::LinkState;
+pub use notify::{Banner, Permission, Target, MOST_TONES, TONE_BYTES, TONE_SECONDS};
 pub use password::PasswordState;
 pub use peer_actions::{Invite, LinkTarget};
 pub use reading::{Unseen, LANGUAGES};
@@ -115,6 +117,7 @@ pub struct Client {
     pub minute: Signal<i64>,
     pub files: Files,
     emoji: custom_emoji::CustomEmoji,
+    notifier: notify::Notifier,
     position: RefCell<updates::Position>,
     /// The chat the user is looking at, which needs no notifications.
     active: Cell<Option<ThreadKey>>,
@@ -166,6 +169,7 @@ impl Client {
                 minute: signal(time::now()),
                 files: Files::new(owner.clone()),
                 emoji: custom_emoji::CustomEmoji::new(owner.clone()),
+                notifier: notify::Notifier::new(),
                 position: RefCell::default(),
                 active: Cell::new(None),
                 watch_at: Cell::new(0),
@@ -194,6 +198,7 @@ impl Client {
     /// Starts the clock, and the account that was signed in before.
     pub fn start(&self) {
         self.tick_later();
+        self.start_notifications();
         if self.is_demo() {
             return;
         }
@@ -240,6 +245,9 @@ impl Client {
                 signal.update(|count| *count += 1);
             }
         }
+        if parts.has(Part::CHATS.and(Part::ACCOUNT)) {
+            self.drop_read();
+        }
     }
 
     /// Makes the caller depend on parts of the store.
@@ -279,15 +287,22 @@ impl Client {
     /// Changes the settings of the device and keeps them.
     pub fn set(&self, change: impl FnOnce(&mut Settings)) {
         let mut settings = self.settings.get_untracked();
+        let badge = |settings: &Settings| (settings.badge, settings.badge_muted, settings.badge_chats);
+        let before = badge(&settings);
         change(&mut settings);
         settings.save();
+        let counts = badge(&settings) != before;
         self.settings.set_if_changed(settings);
+        if counts {
+            self.publish_unread();
+        }
     }
 
     /// The chat the user is looking at.
     pub fn set_active(&self, key: Option<ThreadKey>) {
         if self.active.replace(key) != key {
             self.watch_at.set(self.seconds.get() + 3);
+            self.sees_chat();
         }
     }
 
@@ -393,6 +408,7 @@ impl Client {
     /// Drops everything about the account and shows the sign-in.
     pub(crate) fn forget_account(&self) {
         self.net.shut_down();
+        self.forget_notifications();
         {
             let mut session = self.net.session.borrow_mut();
             let (api_id, api_hash, dc) = (session.api_id, session.api_hash.clone(), session.active_dc);
@@ -406,8 +422,9 @@ impl Client {
 
     /// Clears what was loaded for an account, and lets the interface close what it shows of it.
     fn leave_account(&self) {
+        self.leave_notifications();
         self.reset_store();
-        host().set_unread(0);
+        self.publish_unread();
         self.mode.set_if_changed(Mode::Login);
     }
 
@@ -418,11 +435,6 @@ impl Client {
         self.files.clear();
         self.emoji.clear();
         self.active.set(None);
-    }
-
-    /// The unread messages of the account, for the title of the window.
-    pub(crate) fn publish_unread(&self) {
-        host().set_unread(self.store.borrow().total_unread(time::now()));
     }
 
     /// A message by its place, wherever it is loaded.

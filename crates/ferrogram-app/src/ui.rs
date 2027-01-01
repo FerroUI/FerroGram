@@ -47,6 +47,21 @@ pub enum Section {
     Stickers,
     Keyboard,
     About,
+    /// The notifications of all chats of a kind, of stories and of reactions.
+    NoticeScope(NotifyScope),
+    StoryNotices,
+    ReactionNotices,
+    AddException(NotifyScope),
+    /// Those of one chat or topic.
+    NoticesOf(NotifyPlace),
+}
+
+/// What a sound is chosen for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToneOf {
+    Place(NotifyPlace),
+    Stories(NotifyPlace),
+    Reactions,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +77,8 @@ pub enum RightPage {
     /// The links to join a chat, and those who ask to.
     Links(PeerId),
     Requests(PeerId),
+    /// The notifications of a chat or of one of its topics.
+    Notify(PeerId, Option<i32>),
 }
 
 impl RightPage {
@@ -76,6 +93,7 @@ impl RightPage {
             | Self::Reactions(peer)
             | Self::Links(peer)
             | Self::Requests(peer)
+            | Self::Notify(peer, _)
             | Self::Member(peer, _) => peer,
         }
     }
@@ -113,7 +131,9 @@ pub enum Dialog {
     Location(ThreadKey),
     NewContact,
     EditContact(i64),
-    Mute(PeerId),
+    /// Until a date.
+    Mute(NotifyPlace),
+    Tone(ToneOf),
     AutoDelete(PeerId),
     Report(PeerId),
     Schedule { key: ThreadKey, text: String },

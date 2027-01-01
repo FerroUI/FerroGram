@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 ferrogram-app = { workspace = true }
 ferrogram-client = { workspace = true }
+ferrogram-controls = { workspace = true }
 ferrogram-mtproto = { workspace = true }
 ferroui-base = { workspace = true }
 ferroui-controls = { workspace = true, features = ["text-menu", "autofill"] }
@@ -25,10 +26,8 @@ ferroui-progpu = { workspace = true }
 ferroui-progpu-integration = { workspace = true, features = ["progpu"] }
 ferroui-fonts-inter = { path = "../../FerroUI/src/FerroUI.Fonts.Inter", default-features = false }
 
-[dev-dependencies]
-ferrogram-controls = { workspace = true }
-
 [target.'cfg(target_os = "linux")'.dependencies]
+ferroui-freedesktop = { workspace = true }
 ferroui-media-linux = { workspace = true, features = ["controls"] }
 ferroui-media-video-linux = { workspace = true }
 ferroui-x11 = { workspace = true }

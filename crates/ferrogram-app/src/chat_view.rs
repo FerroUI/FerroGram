@@ -1,11 +1,12 @@
 //! A chat: its head, what is pinned, the search in it, its messages and the place to write.
 
 use crate::bubble::{ask_delete, ChatLook};
-use crate::chat_list::{mute_entries, removal_entries};
+use crate::chat_list::removal_entries;
 use crate::common::*;
 use crate::composer::Composer;
 use crate::invites::RequestsBar;
 use crate::message_list::MessageList;
+use crate::notifications::{mute_entry, open_beside, place_of};
 use crate::swipe::SwipeArea;
 use ferrogram_client::SearchResult;
 use ferrogram_controls::Wallpaper;
@@ -130,7 +131,8 @@ fn TitleHead(thread: ThreadKey) -> Element {
             };
             let verified = chat.verified || peer.is_user() && store.users.get(&peer.bare()).is_some_and(|user| user.is_verified);
             let beside = store.name_mark(peer).filter(|_| thread.topic.is_none());
-            Some((title, status, lively, dot, (verified, beside), chat.is_muted(now), chat.scam))
+            let muted = if topic.is_some() { store.is_muted_in(thread, now) } else { chat.is_muted(now) };
+            Some((title, status, lively, dot, (verified, beside), muted, chat.scam))
         })
     });
     let phone = ui().is_phone();
@@ -234,13 +236,11 @@ fn TitleHead(thread: ThreadKey) -> Element {
 
 fn head_menu(thread: ThreadKey) -> Vec<Entry> {
     let peer = thread.peer;
-    let now = time::now();
-    let (muted, forum, scheduled, pinned, group, own, can_info, topic_closed, manages) = {
+    let (forum, scheduled, pinned, group, own, can_info, topic_closed, manages) = {
         let client = client();
         let store = client.store.borrow();
         let Some(chat) = store.chats.get(&peer) else { return Vec::new() };
         (
-            chat.is_muted(now),
             chat.forum,
             store.scheduled.get(&peer).map_or(0, Vec::len),
             chat.pinned_messages.len(),
@@ -253,10 +253,8 @@ fn head_menu(thread: ThreadKey) -> Vec<Entry> {
     };
     let mut entries = vec![entry(icons::INFO, if group { "Information" } else { "Profile" }, move || ui().show_person(peer))];
     if !own {
-        entries.push(match muted {
-            true => entry(icons::BELL, "Unmute", move || client().mute(peer, 0)),
-            false => Entry::More { icon: icons::BELL_OFF, text: "Mute".into(), entries: mute_entries(peer) },
-        });
+        let place = place_of(thread);
+        entries.push(mute_entry(place, move || open_beside(place)));
     }
     entries.push(entry(icons::CLOCK, "Jump to date", move || ui().show(Dialog::JumpToDate(thread))));
     if pinned > 0 {

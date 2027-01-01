@@ -1,4 +1,4 @@
-// What the page does for FerroGram: connections, storage, files, sound, video and notifications.
+// What the page does for FerroGram: connections, storage, files, sound and video.
 //
 // The application calls the functions of `globalThis.ferrogramHost`. What takes time gets a number,
 // and its answers go to the exported function `hostEvent(number, name, bytes, text, numbers)`, never
@@ -203,6 +203,36 @@ const SHOWN = /^(application\/pdf|text\/plain|image\/(png|jpeg|gif|webp|avif|bmp
 
 const addressOf = (bytes, type) => URL.createObjectURL(new Blob([own(bytes)], { type }));
 
+// ---- Pictures of notifications --------------------------------------------------------------
+
+/** A file as an address that holds all of it: the address of a blob is unknown outside of the page. */
+function dataAddress(mime, bytes) {
+    let text = "";
+    for (let at = 0; at < bytes.length; at += 0x8000) {
+        text += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+    }
+    return `data:${mime};base64,${btoa(text)}`;
+}
+
+/** The picture of somebody without a photo, as the avatars of the application look. */
+function faceAddress(initials, top, bottom) {
+    const side = 192;
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = side;
+    const context = canvas.getContext("2d");
+    const color = context.createLinearGradient(0, 0, 0, side);
+    color.addColorStop(0, top);
+    color.addColorStop(1, bottom);
+    context.fillStyle = color;
+    context.fillRect(0, 0, side, side);
+    context.fillStyle = "#fff";
+    context.font = `600 ${side * 0.37}px Inter, system-ui, sans-serif`;
+    context.textAlign = "center";
+    const { actualBoundingBoxAscent: above, actualBoundingBoxDescent: below } = context.measureText(initials);
+    context.fillText(initials, side / 2, (side + above - below) / 2);
+    return canvas.toDataURL("image/png");
+}
+
 // ---- Addresses of files -----------------------------------------------------------------------
 
 /** Safari on iOS shows the first page of a document in a page, in its real size. */
@@ -239,11 +269,60 @@ function tellPlayer(ended = false) {
     answer(id, "playing", { numbers: [ended || sound.paused ? 0 : 1, sound.currentTime, length, ended ? 1 : 0] });
 }
 
+/** What plays the sounds of the application. It only exists once the user pressed something. */
 let speaker = null;
+let playing = null;
+let resting = 0;
+
+/** A browser lets a page sound only from a press on, so the first one opens the speaker. */
+async function openSpeaker() {
+    if (speaker || !globalThis.AudioContext) {
+        return;
+    }
+    const opened = new AudioContext();
+    try {
+        await opened.resume();
+        if (!speaker && opened.state === "running") {
+            speaker = opened;
+            await speaker.suspend();
+            return;
+        }
+    } catch {
+        // There is no device for sound.
+    }
+    opened.close().catch(() => {});
+}
+
+/** The speaker sleeps again after a sound. */
+function restAfter(seconds) {
+    clearTimeout(resting);
+    resting = setTimeout(() => void speaker.suspend().catch(() => {}), seconds * 1000 + 400);
+}
+
+/** Plays a sound of the account, or the one of the application when there is none or it cannot be read. */
+async function playTone(bytes) {
+    if (!speaker) {
+        return;
+    }
+    playing?.stop();
+    playing = null;
+    clearTimeout(resting);
+    await speaker.resume();
+    const sound = bytes.length > 0 ? await speaker.decodeAudioData(bytes.buffer).catch(() => null) : null;
+    if (!sound) {
+        chime();
+        restAfter(0.5);
+        return;
+    }
+    playing = speaker.createBufferSource();
+    playing.buffer = sound;
+    playing.connect(speaker.destination);
+    playing.start();
+    restAfter(sound.duration);
+}
 
 function chime() {
-    speaker ??= new AudioContext();
-    const start = speaker.currentTime;
+    const start = speaker.currentTime + 0.02;
     for (const [pitch, delay] of [[784, 0], [1175, 0.09]]) {
         const tone = speaker.createOscillator();
         const volume = speaker.createGain();
@@ -564,28 +643,13 @@ globalThis.ferrogramHost = {
     recordStart: (id) => void record(id),
     recordStop: (id, keep) => void endRecording(id, keep),
 
-    async notificationsAllowed(id, ask) {
-        let allowed = globalThis.Notification?.permission === "granted";
-        if (!allowed && ask && globalThis.Notification?.permission === "default") {
-            allowed = (await Notification.requestPermission()) === "granted";
-        }
-        answerLater(id, allowed ? "yes" : "no");
-    },
-    notify(title, body, tag) {
-        quietly(() => {
-            const note = new Notification(title, { body, tag, icon: "./favicon.svg", silent: true });
-            note.onclick = () => {
-                window.focus();
-                note.close();
-                answer(0, "notification", { text: tag });
-            };
-        });
-    },
     setUnread(count) {
         document.title = count > 0 ? `(${count > 999 ? "999+" : count}) ${TITLE}` : TITLE;
-        quietly(() => (count > 0 ? navigator.setAppBadge?.(count) : navigator.clearAppBadge?.())?.catch(() => {}));
     },
-    playMessageSound: () => quietly(chime),
+    playsTones: () => speaker !== null,
+    playTone: (bytes) => void playTone(own(bytes)).catch(() => {}),
+    dataAddress,
+    faceAddress: (...look) => quietly(() => faceAddress(...look)),
     hasScreenKeyboard: () => matchMedia("(hover: none) and (pointer: coarse)").matches,
     setDark(dark) {
         document.documentElement.dataset.theme = dark ? "dark" : "light";
@@ -655,4 +719,7 @@ export function attachHost(runtime) {
     const seen = () => globalThis.ferrogramHost.isVisible() && answer(0, "seen");
     window.addEventListener("focus", seen);
     document.addEventListener("visibilitychange", seen);
+    for (const press of ["pointerup", "keydown"]) {
+        window.addEventListener(press, () => void openSpeaker(), { capture: true, passive: true });
+    }
 }

@@ -73,6 +73,27 @@ fn with_platform(_builder: AppBuilder, _software: bool) -> AppBuilder {
     panic!("FerroGram runs on macOS, Linux and Windows");
 }
 
+/// The notifications and the badge of the system. Where it has none, the settings say so.
+fn with_notifications(builder: AppBuilder) -> AppBuilder {
+    builder.after_platform_services_setup(|_| {
+        #[cfg(target_os = "macos")]
+        {
+            ferroui_native::MacOSAppNotificationManager::register();
+            ferroui_native::MacOSBadgeNotificationManager::register();
+        }
+        #[cfg(windows)]
+        {
+            ferroui_win32::Win32AppNotificationManager::register();
+            ferroui_win32::Win32BadgeNotificationManager::register();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            ferroui_freedesktop::DBusAppNotificationManager::register();
+            ferroui_freedesktop::DBusBadgeNotificationManager::register();
+        }
+    })
+}
+
 /// Draws the window without a screen.
 fn shot(path: &str, size: (f64, f64), places: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
     use ferroui_base::media::imaging::{BitmapEncoderOptions, PngBitmapEncoderOptions};
@@ -145,7 +166,7 @@ fn main() -> ExitCode {
         ferrogram_client::client().open_demo();
     }
     let software = arguments.iter().any(|argument| argument == "--software");
-    let builder = with_platform(base_builder().use_progpu(), software);
+    let builder = with_notifications(with_platform(base_builder().use_progpu(), software));
     ExitCode::from(builder.start_with_classic_desktop_lifetime(&arguments) as u8)
 }
 

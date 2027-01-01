@@ -8,6 +8,7 @@ use crate::info::InfoPanel;
 use crate::keyboard::ScreenKeys;
 use crate::login::LoginPage;
 use crate::mini_app::MiniApps;
+use crate::notifications::NewsBanner;
 use crate::people::{ContactsPage, NewChannelPage, NewGroupPage};
 use crate::settings::{FolderPage, SettingsPage};
 use crate::swipe::SwipeArea;
@@ -67,6 +68,7 @@ pub fn Shell() -> Element {
                 }
                 None => rsx! { LoginPage { key: -1 } },
             }) }
+            NewsBanner {}
             Dialogs {}
             Notices {}
             ScreenKeys {}

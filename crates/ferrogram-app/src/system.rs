@@ -18,7 +18,8 @@ thread_local! {
     static ENTERED: Cell<bool> = const { Cell::new(false) };
 }
 
-fn window() -> Option<Ref<TopLevel>> {
+/// The window that holds the chats, and not a floating document.
+pub fn window() -> Option<Ref<TopLevel>> {
     WINDOW.with(|window| window.borrow().as_ref().and_then(WeakRef::upgrade))
 }
 

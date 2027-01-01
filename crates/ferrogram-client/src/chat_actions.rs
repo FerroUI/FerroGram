@@ -2,13 +2,13 @@
 
 use crate::convert::{self, objects, peer_of};
 use crate::host::PickedFile;
+use crate::notify::notify_settings;
 use crate::updates::pin_chat;
 use crate::{explain, Client, Part, Unseen};
 use ferrogram_core::*;
 use ferrogram_mtproto::{call, random_i64, tl, Tl, TlObject, TlValue};
 
 /// "Forever", as the server counts it.
-pub(crate) const FOREVER: i64 = i32::MAX as i64;
 
 impl Client {
     // ---- The list ---------------------------------------------------------------------------
@@ -70,23 +70,6 @@ impl Client {
                 order.iter().map(|&peer| tl("inputDialogPeer").arg("peer", self.input_peer(peer))).collect();
             let query =
                 call("messages.reorderPinnedDialogs").flag("force", true).arg("folder_id", 0).arg("order", order);
-            self.ask(query, |_, _| {});
-        }
-    }
-
-    /// Mutes a chat until a time; zero lets it sound again.
-    pub fn mute(&self, peer: PeerId, until: i64) {
-        let until = until.clamp(0, FOREVER);
-        self.change(Part::CHATS, |store| {
-            if let Some(chat) = store.chats.get_mut(&peer) {
-                chat.muted_until = until;
-            }
-        });
-        self.publish_unread();
-        if self.is_live() {
-            let query = call("account.updateNotifySettings")
-                .arg("peer", tl("inputNotifyPeer").arg("peer", self.input_peer(peer)))
-                .arg("settings", tl("inputPeerNotifySettings").arg("mute_until", until as i32));
             self.ask(query, |_, _| {});
         }
     }
@@ -397,13 +380,7 @@ impl Client {
                         id,
                         title,
                         color: 0x6FB9F0,
-                        unread: 0,
-                        pinned: false,
-                        closed: false,
-                        read_inbox_max: 0,
-                        read_outbox_max: 0,
-                        top_message: None,
-                        draft: None,
+                        ..Topic::default()
                     });
                 }
             });
@@ -903,10 +880,11 @@ impl Client {
                 chat.about = if description.is_empty() { about } else { description };
                 chat.commands = commands;
                 chat.common_chats = full.int("common_chats_count").unwrap_or(0);
-                chat.muted_until = convert::muted_until(full.obj("notify_settings"));
+                chat.notify = notify_settings(full.obj("notify_settings"));
                 chat.auto_delete = full.int("ttl_period").unwrap_or(0);
                 chat.full_loaded = true;
             }
+            store.settle_mutes();
         });
     }
 
@@ -929,7 +907,7 @@ impl Client {
             chat.writes_as = peer_of(full, "default_send_as");
             chat.online_count = full.int("online_count").unwrap_or(0);
             chat.auto_delete = full.int("ttl_period").unwrap_or(0);
-            chat.muted_until = convert::muted_until(full.obj("notify_settings"));
+            chat.notify = notify_settings(full.obj("notify_settings"));
             if let Some(count) = full.int("participants_count") {
                 chat.member_count = count;
             }
@@ -938,6 +916,7 @@ impl Client {
                 chat.members = members;
             }
             chat.full_loaded = true;
+            store.settle_mutes();
         });
         self.load_send_as(peer);
     }

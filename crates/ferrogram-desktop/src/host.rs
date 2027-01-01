@@ -1,12 +1,15 @@
 //! The desktop behind the client: TCP connections, files on the disk and the applications of the system.
 
 use ferrogram_client::host::{Host, PickKind, PickedFile, SocketEvents};
+use ferrogram_controls::avatar::{self, Face};
 use ferrogram_mtproto::dc_endpoint;
 use ferroui_base::ferro_thread_local;
 use ferroui_base::input::platform::ClipboardExtensions;
+use ferroui_base::platform::storage::file_io::StorageProviderHelpers;
 use ferroui_base::platform::storage::{FilePickerFileTypes, FilePickerOpenOptions, FilePickerSaveOptions, IStorageProvider};
 use ferroui_base::threading::{Dispatcher, DispatcherPriority};
-use ferroui_controls::Application;
+use ferroui_base::Ref;
+use ferroui_controls::{Application, Window};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -90,6 +93,11 @@ fn run_connection(id: u64, address: String, outgoing: std::sync::mpsc::Receiver<
     }
 }
 
+fn main_window() -> Option<Ref<Window>> {
+    let lifetime = Application::current()?.application_lifetime()?;
+    lifetime.as_classic_desktop_style_application_lifetime()?.main_window()
+}
+
 pub struct Desktop {
     settings: PathBuf,
     cache: PathBuf,
@@ -164,9 +172,12 @@ fn write_private(path: &PathBuf, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 fn storage() -> Option<Rc<dyn IStorageProvider>> {
-    let lifetime = Application::current()?.application_lifetime()?;
-    let window = lifetime.as_classic_desktop_style_application_lifetime()?.main_window()?;
-    Some(window.storage_provider())
+    Some(main_window()?.storage_provider())
+}
+
+/// Runs something once the application has its window.
+fn later(run: impl FnOnce() + 'static) {
+    drop(Dispatcher::ui_thread().start_local(async move { run() }));
 }
 
 /// The size of a picture, from the start of its bytes.
@@ -274,9 +285,7 @@ impl Host for Desktop {
     }
 
     fn copy_text(&self, text: &str) {
-        let lifetime = Application::current().and_then(|app| app.application_lifetime());
-        let window = lifetime.and_then(|lifetime| lifetime.as_classic_desktop_style_application_lifetime()?.main_window());
-        if let Some(clipboard) = window.and_then(|window| window.clipboard()) {
+        if let Some(clipboard) = main_window().and_then(|window| window.clipboard()) {
             let text = text.to_string();
             drop(Dispatcher::ui_thread().start_local(async move {
                 let _ = clipboard.set_text_async(Some(&text)).await;
@@ -350,6 +359,42 @@ impl Host for Desktop {
     /// WebKitGTK has no viewer for documents.
     fn has_documents(&self) -> bool {
         cfg!(any(target_os = "macos", windows))
+    }
+
+    fn set_unread(&self, count: i32) {
+        // The count is known before the window is.
+        later(move || {
+            if let Some(window) = main_window() {
+                window.set_title(Some(if count > 0 { format!("({count}) FerroGram") } else { "FerroGram".to_string() }));
+            }
+        });
+    }
+
+    fn notice_address(&self, name: &str, mime: &str, bytes: &[u8]) -> Option<String> {
+        let kind = mime.rsplit('/').next().unwrap_or_default();
+        let path = self.cache.join("notifications").join(format!("{}.{kind}", safe_name(name)));
+        if std::fs::read(&path).ok().as_deref() != Some(bytes) {
+            write_private(&path, bytes).ok()?;
+        }
+        Some(StorageProviderHelpers::uri_from_file_path(path.to_str()?, false).to_string())
+    }
+
+    fn face_address(&self, initials: &str, color: i32) -> Option<String> {
+        let name = format!("initials-{}-{color}", initials.chars().map(|c| format!("{:x}", c as u32)).collect::<Vec<_>>().join("-"));
+        let face = Face { initials: initials.to_string(), color, icon: None, photo: None };
+        self.notice_address(&name, "image/png", &avatar::png(face, 192)?)
+    }
+
+    fn is_visible(&self) -> bool {
+        main_window().is_some_and(|window| window.is_active())
+    }
+
+    fn on_seen(&self, seen: Rc<dyn Fn()>) {
+        later(move || {
+            if let Some(window) = main_window() {
+                window.activated(move || seen()).detach();
+            }
+        });
     }
 
     fn utc_offset(&self) -> i64 {

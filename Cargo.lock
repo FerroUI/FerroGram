@@ -613,6 +613,7 @@ dependencies = [
  "ferroui-base",
  "ferroui-controls",
  "ferroui-fonts-inter",
+ "ferroui-freedesktop",
  "ferroui-headless",
  "ferroui-media",
  "ferroui-media-apple",
