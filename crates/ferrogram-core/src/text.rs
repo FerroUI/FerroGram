@@ -21,7 +21,7 @@ pub fn utf16_len(text: &str) -> usize {
 
 /// Reads the markup of a message that is being sent:
 /// `**bold**`, `__italic__`, `~~strike~~`, `||spoiler||`, `` `code` ``, fenced code,
-/// `[text](link)`, `![emoji](tg://emoji?id=1)` and lines that start with `> `.
+/// `[text](link)`, `[name](tg://user?id=1)`, `![emoji](tg://emoji?id=1)` and lines that start with `> `.
 ///
 /// What is not closed stays as it was typed, and links, mentions and hashtags are found too.
 pub fn parse_markup(input: &str) -> RichText {
@@ -114,7 +114,10 @@ fn parse_into(input: &str, out: &mut RichText, depth: usize) {
             out.entities.push(TextEntity {
                 start,
                 len: label.len(),
-                kind: EntityKind::TextUrl(link.to_string()),
+                kind: match link.strip_prefix(PERSON).and_then(|id| id.parse().ok()) {
+                    Some(id) => EntityKind::MentionUser(id),
+                    None => EntityKind::TextUrl(link.to_string()),
+                },
             });
             rest = after;
             continue;
@@ -147,6 +150,8 @@ fn parse_into(input: &str, out: &mut RichText, depth: usize) {
     }
 }
 
+/// The address of a person who has no username.
+const PERSON: &str = "tg://user?id=";
 const PICTURE: &str = "](tg://emoji?id=";
 
 /// Reads `![emoji](tg://emoji?id=1)`, the way Telegram writes a picture in a text.
@@ -182,6 +187,7 @@ pub fn to_markup(body: &RichText) -> String {
             EntityKind::Code => ("`".into(), "`".into()),
             EntityKind::Pre(language) => (format!("```{language}\n"), "\n```".into()),
             EntityKind::TextUrl(link) => ("[".into(), format!("]({link})")),
+            EntityKind::MentionUser(id) => ("[".into(), format!("]({PERSON}{id})")),
             EntityKind::CustomEmoji(id) => ("![".into(), format!("{PICTURE}{id})")),
             _ => continue,
         };
@@ -444,6 +450,7 @@ mod tests {
             "**all __of__ it**",
             "`code` then [link](https://ferroui.com)",
             "```rust\nlet a = 1;\n```",
+            "ask [Ada](tg://user?id=1001) about it",
         ] {
             let body = parse_markup(source);
             assert_eq!(source, to_markup(&body));

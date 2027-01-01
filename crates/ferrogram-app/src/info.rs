@@ -7,7 +7,7 @@ use crate::media::{picture_size, FilePart, SoundPart};
 use crate::people::{PeerAction, PeerMenu, PeerRow, PeoplePicker, PhotoButton};
 use ferrogram_client::host::PickedFile;
 use ferrogram_client::{MediaKind, SearchResult};
-use ferrogram_core::{presence_text, AdminRights, Member, MemberRole, PreviewKind, Restrictions};
+use ferrogram_core::{emoji, presence_text, AdminRights, Member, MemberRole, PreviewKind, ReactionKind, Restrictions};
 
 /// The page of the right panel that is in front.
 #[component(rerender)]
@@ -25,6 +25,7 @@ pub fn InfoPanel() -> Element {
         RightPage::AddMembers(peer) => rsx! { AddMembersPage { key: format!("a{}", peer.0), peer } },
         RightPage::Edit(peer) => rsx! { EditPage { key: format!("e{}", peer.0), peer } },
         RightPage::Permissions(peer) => rsx! { PermissionsPage { key: format!("p{}", peer.0), peer } },
+        RightPage::Reactions(peer) => rsx! { ReactionsPage { key: format!("h{}", peer.0), peer } },
         RightPage::Links(peer) => rsx! { LinksPage { key: format!("l{}", peer.0), peer } },
         RightPage::Requests(peer) => rsx! { RequestsPage { key: format!("r{}", peer.0), peer } },
         RightPage::Member(peer, user) => rsx! { MemberPage { key: format!("u{}:{user}", peer.0), peer, user } },
@@ -56,6 +57,7 @@ struct Profile {
     blocked: bool,
     muted: bool,
     verified: bool,
+    beside: Option<NameMark>,
     can_edit: bool,
     can_invite: bool,
     members: i32,
@@ -85,6 +87,7 @@ fn profile(store: &Store, peer: PeerId, now: i64) -> Profile {
             profile.scam = user.is_scam;
         }
     }
+    profile.beside = store.name_mark(peer).filter(|_| !profile.own);
     if let Some(chat) = store.chats.get(&peer) {
         profile.muted = chat.is_muted(now);
         profile.auto_delete = chat.auto_delete;
@@ -239,12 +242,7 @@ fn InfoPage(peer: PeerId, depth: usize) -> Element {
     tiles.push(rsx! { Tile { icon: icons::MORE, text: "More", press: more } });
     let tile_count = tiles.len() as i32;
 
-    let photo = act(move || {
-        let photo = client().store.borrow().peer_photo(peer);
-        if let Some(photo) = photo {
-            ui().view_photo(photo.big.clone(), client().chat_title(peer));
-        }
-    });
+    let photo = act(move || ui().view_profile(peer));
     let public = match shown.username.is_empty() {
         true => String::new(),
         false => format!("https://t.me/{}", shown.username),
@@ -293,6 +291,9 @@ fn InfoPage(peer: PeerId, depth: usize) -> Element {
                         margin: (0.0, 10.0, 0.0, 0.0),
                         horizontal_alignment: HorizontalAlignment::Center,
                         { strong(shown.name.clone(), Font::HEADING - 1.0, p.text_primary).max_width(260.0) }
+                        if let Some(mark) = shown.beside {
+                            crate::media::MarkOfName { mark, size: 18.0, ink: p.accent }
+                        }
                         if shown.verified {
                             Icon { path: icons::SHIELD, size: 17.0, color: p.accent }
                         }
@@ -1086,6 +1087,109 @@ fn PermissionsPage(peer: PeerId) -> Element {
     }
 }
 
+/// What can be switched for a chat, with its name and what it does.
+fn group_switches(chat: &Chat) -> Vec<(GroupSwitch, &'static str, &'static str)> {
+    let mut switches = Vec::new();
+    if chat.is_broadcast() {
+        switches.push((GroupSwitch::Signatures, "Sign messages", "Posts show the name of the admin who wrote them"));
+        return switches;
+    }
+    let (public, linked) = (!chat.username.is_empty(), chat.linked_chat.is_some());
+    if chat.creator {
+        switches.push((GroupSwitch::Topics, "Topics", "The group is divided into topics"));
+    }
+    // Everybody can read a public group, and the one of a channel, from the start.
+    if !public && !linked {
+        switches.push((GroupSwitch::HiddenHistory, "Hide earlier messages", "New members don't see what was written before they joined"));
+    }
+    if linked {
+        switches.push((GroupSwitch::JoinToSend, "Only members can comment", "People have to join before they can write"));
+    }
+    if public && (!linked || chat.join_to_send) {
+        switches.push((GroupSwitch::JoinByRequest, "Approve new members", "An admin has to let in who wants to join"));
+    }
+    switches
+}
+
+/// The reactions people can use in a chat.
+#[component(rerender)]
+fn ReactionsPage(peer: PeerId) -> Element {
+    let p = theme().palette();
+    let start = client().read(Part::CHATS, |store| store.chats.get(&peer).map(|chat| chat.reactions.clone()).unwrap_or_default());
+    let mode = use_signal(|| match &start {
+        AllowedReactions::All => 0,
+        AllowedReactions::Some(_) => 1,
+        AllowedReactions::None => 2,
+    });
+    let chosen = use_signal(|| match &start {
+        AllowedReactions::Some(kinds) => kinds.clone(),
+        _ => emoji::QUICK_REACTIONS.iter().map(|text| ReactionKind::emoji(text)).collect::<Vec<_>>(),
+    });
+    let choices: Vec<Element> = ["All reactions", "Some reactions", "No reactions"]
+        .into_iter()
+        .enumerate()
+        .map(|(at, title)| rsx! { ChoiceRow { key: title, title, chosen: mode.get() == at, press: act(move || mode.set(at)) } })
+        .collect();
+    let marked = chosen.get();
+    let count = marked.len();
+    let faces: Vec<Element> = emoji::REACTIONS
+        .iter()
+        .map(|text| {
+            let kind = ReactionKind::emoji(text);
+            let on = marked.contains(&kind);
+            rsx! {
+                Button {
+                    key: *text,
+                    class: "plain",
+                    width: 44.0,
+                    height: 44.0,
+                    min_width: 0.0,
+                    min_height: 0.0,
+                    padding: 0.0,
+                    corner_radius: 12.0,
+                    background: color(if on { p.accent_subtle } else { 0 }),
+                    border_brush: color(if on { p.accent } else { 0 }),
+                    border_thickness: 1.5,
+                    on_click: move |_| chosen.update(|chosen| match chosen.iter().position(|known| *known == kind) {
+                        Some(at) => { chosen.remove(at); }
+                        None => chosen.push(kind.clone()),
+                    }),
+                    { line(*text, 23.0, p.text_primary).horizontal_alignment(HorizontalAlignment::Center) }
+                }
+            }
+        })
+        .collect();
+    rsx! {
+        Page {
+            title: "Reactions",
+            back: back(),
+            StackPanel {
+                Card { note: "What members can react with to messages.", StackPanel { { in_order(choices) } } }
+                if mode.get() == 1 {
+                    Card {
+                        title: "Allowed reactions",
+                        WrapPanel { margin: (10.0, 8.0), { in_order(faces) } }
+                    }
+                }
+                WordButton {
+                    text: "Save",
+                    wide: true,
+                    enabled: mode.get() != 1 || count > 0,
+                    press: act(move || {
+                        let allowed = match mode.get_untracked() {
+                            0 => AllowedReactions::All,
+                            1 => AllowedReactions::Some(chosen.get_untracked()),
+                            _ => AllowedReactions::None,
+                        };
+                        client().set_allowed_reactions(peer, allowed);
+                        ui().pop_right();
+                    }),
+                }
+            }
+        }
+    }
+}
+
 #[component(rerender)]
 fn EditPage(peer: PeerId) -> Element {
     let known = client().read(Part::CHATS, |store| store.chats.get(&peer).cloned());
@@ -1097,6 +1201,30 @@ fn EditPage(peer: PeerId) -> Element {
     let (group, creator, has_photo) = (chat.is_group(), chat.creator, chat.photo.is_some());
     let before = (chat.title.clone(), chat.about.clone(), chat.username.clone());
     let look = face(peer);
+    let manages = creator || chat.admin.is_some_and(|rights| rights.change_info);
+    let allowed = match &chat.reactions {
+        AllowedReactions::All => "All",
+        AllowedReactions::Some(_) => "Some",
+        AllowedReactions::None => "Off",
+    };
+    let discussion = match chat.linked_chat {
+        Some(linked) => client().chat_title(linked),
+        None => "Add a group".to_string(),
+    };
+    let switches: Vec<Element> = group_switches(&chat)
+        .into_iter()
+        .map(|(what, title, below)| {
+            rsx! {
+                SwitchRow {
+                    key: title,
+                    title,
+                    below,
+                    on: what.of(&chat),
+                    change: Rc::new(move |on| client().set_group_switch(peer, what, on)) as Rc<dyn Fn(bool)>,
+                }
+            }
+        })
+        .collect();
     rsx! {
         Page {
             title: if group { "Edit group" } else { "Edit channel" },
@@ -1139,6 +1267,12 @@ fn EditPage(peer: PeerId) -> Element {
                             LinkRow { icon: icons::SHIELD, title: "Permissions", leads: true, press: act(move || ui().push_right(RightPage::Permissions(peer))) }
                         }
                         LinkRow { icon: icons::PEOPLE, title: "Members", leads: true, press: act(move || ui().push_right(RightPage::Members(peer))) }
+                        if manages {
+                            LinkRow { icon: icons::HEART, title: "Reactions", value: allowed, leads: true, press: act(move || ui().push_right(RightPage::Reactions(peer))) }
+                        }
+                        if manages && !group {
+                            LinkRow { icon: icons::COMMENT, title: "Discussion", value: discussion, leads: true, press: act(move || ui().show(Dialog::Discussion(peer))) }
+                        }
                         if peer.is_channel() {
                             LinkRow { icon: icons::INFO, title: "Recent actions", leads: true, press: act(move || ui().show(Dialog::Actions(peer))) }
                         }
@@ -1161,6 +1295,9 @@ fn EditPage(peer: PeerId) -> Element {
                             }
                         }
                     }
+                }
+                if manages && !switches.is_empty() {
+                    Card { StackPanel { { in_order(switches) } } }
                 }
                 if creator {
                     Card {

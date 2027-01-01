@@ -1,7 +1,7 @@
 //! The client against a server that is played by the test.
 
 use crate::host::{set_host, set_timer, Host};
-use crate::{Client, FileState, InviteRules, LoginStep, Mode, SendOptions};
+use crate::{Client, FileState, GroupSwitch, InviteRules, LoginStep, Mode, SendOptions, Unseen};
 use ferrogram_core::*;
 use ferrogram_mtproto::{tl, MtProtoSession, RpcError, Tl, TlValue};
 use std::cell::RefCell;
@@ -471,6 +471,28 @@ fn every_action_builds_a_call_the_server_knows() {
     client.edit_chat_info(team, "Team 2", "About");
     client.set_chat_photo(team, None);
     client.set_chat_username(team, "team_two");
+    for what in [GroupSwitch::Signatures, GroupSwitch::HiddenHistory, GroupSwitch::JoinByRequest, GroupSwitch::JoinToSend, GroupSwitch::Topics] {
+        client.set_group_switch(team, what, true);
+    }
+    client.set_allowed_reactions(team, AllowedReactions::Some(vec![ReactionKind::emoji("👍")]));
+    client.set_allowed_reactions(team, AllowedReactions::None);
+    client.load_sites();
+    client.leave_site(Some(1));
+    client.leave_site(None);
+    client.load_timers();
+    client.set_account_days(365);
+    client.set_new_chats_delete(86_400);
+    client.profile_photos(ADA, |_| {});
+    client.discussion_groups(|_| {});
+    client.set_discussion(team, None);
+    client.set_discussion(team, Some(team));
+    client.write_as(team, team);
+    let list = Checklist { title: "List".into(), tasks: vec![Task { id: 1, text: "One".into(), ..Task::default() }], ..Checklist::default() };
+    client.send_checklist(key, list, SendOptions::default());
+    client.voters_of(team, MessageId::server(5), b"1", Some("next".into()), |_, _| {});
+    client.next_unseen(key, Unseen::Reactions, |_| {});
+    client.see_all(key, Unseen::Mentions);
+    client.see_all(key, Unseen::Reactions);
     client.add_members(team, &[ADA]);
     client.remove_member(team, ADA, false);
     client.restrict_member(team, ADA, Restrictions { send_media: true, ..Restrictions::default() });
@@ -523,7 +545,7 @@ fn every_action_builds_a_call_the_server_knows() {
     client.stickers_of("👍", |_| {});
     client.confirm_password_email("12345", |_| {});
     client.cancel_password_email(|_| {});
-    client.next_mention(key, |_| {});
+    client.next_unseen(key, Unseen::Mentions, |_| {});
     client.follow("https://t.me/+abc", |_| {});
     client.accept_invite("abc", |_| {});
     client.find_peer("somebody", |_| {});
@@ -729,7 +751,7 @@ fn a_mention_is_found_and_counted_as_seen() {
 
     let found: Rc<RefCell<Option<MessageId>>> = Rc::default();
     let slot = found.clone();
-    client.next_mention(key, move |id| *slot.borrow_mut() = Some(id));
+    client.next_unseen(key, Unseen::Mentions, move |id| *slot.borrow_mut() = Some(id));
     let page = tl("messages.channelMessages")
         .arg("pts", 50)
         .arg("count", 1)
@@ -739,6 +761,222 @@ fn a_mention_is_found_and_counted_as_seen() {
         .arg("users", none());
     bench.answer("messages.getUnreadMentions", ok(page));
     assert_eq!(Some(MessageId::server(7)), *found.borrow());
+}
+
+#[test]
+fn a_reaction_waits_until_it_is_seen() {
+    let bench = Bench::live();
+    let client = &bench.client;
+    let team = PeerId::channel(TEAM);
+    let key = bench.open(team, vec![message(6, in_team(), ME, "Done"), message(7, in_team(), ADA, "News")]);
+    let unread = || client.store.borrow().chats[&team].unread_reactions;
+    let react = |new: bool| {
+        let recent = tl("messagePeerReaction")
+            .flag("unread", new)
+            .arg("peer_id", with_ada())
+            .arg("date", 5)
+            .arg("reaction", tl("reactionEmoji").arg("emoticon", "👍"));
+        let reactions = tl("messageReactions")
+            .arg("results", vec![tl("reactionCount").arg("reaction", tl("reactionEmoji").arg("emoticon", "👍")).arg("count", 1)])
+            .arg("recent_reactions", vec![recent]);
+        let update = tl("updateMessageReactions").arg("peer", in_team()).arg("msg_id", 6).arg("reactions", reactions);
+        client.apply_updates(&TlValue::Object(tl("updateShort").arg("update", update).arg("date", 1).into_object()));
+    };
+    react(true);
+    react(true);
+    assert_eq!(1, unread());
+    // What is not on the screen is not seen, also when the chat is read to its end.
+    client.read_up_to(key, MessageId::server(7));
+    client.saw(key, MessageId::server(7), MessageId::server(7));
+    assert_eq!(1, unread());
+    client.saw(key, MessageId::server(6), MessageId::server(7));
+    assert_eq!(0, unread());
+    assert!(bench.open_calls().contains(&"channels.readMessageContents"));
+    react(true);
+    client.see_all(key, Unseen::Reactions);
+    assert_eq!(0, unread());
+    assert!(bench.open_calls().contains(&"messages.readReactions"));
+}
+
+#[test]
+fn tasks_are_ticked_off_together() {
+    let bench = Bench::live();
+    let client = &bench.client;
+    let team = PeerId::channel(TEAM);
+    let words = |text: &str| tl("textWithEntities").arg("text", text).arg("entities", none());
+    let item = |id: i32, text: &str| tl("todoItem").arg("id", id).arg("title", words(text));
+    let list = tl("todoList")
+        .flag("others_can_complete", true)
+        .arg("title", words("Trip"))
+        .arg("list", vec![item(1, "Map"), item(2, "Food")]);
+    let done = tl("todoCompletion").arg("id", 1).arg("completed_by", with_ada()).arg("date", 9);
+    let media = tl("messageMediaToDo").arg("todo", list).arg("completions", vec![done]);
+    bench.open(team, vec![message(6, in_team(), ADA, "").arg("media", media)]);
+    let id = MessageId::server(6);
+    let tasks = || match &client.message(team, id).unwrap().media {
+        Some(Media::Checklist(list)) => list.tasks.iter().map(|task| (task.text.clone(), task.done_by)).collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    let (ada, me) = (Some(PeerId::user(ADA)), Some(PeerId::user(ME)));
+    assert_eq!([("Map".to_string(), ada), ("Food".to_string(), None)], tasks()[..]);
+    let shown = client.message(team, id).unwrap();
+    assert!(client.can_change_tasks(&shown, false) && !client.can_change_tasks(&shown, true));
+
+    // A task is done at once, and open again when the server refuses.
+    client.mark_task(team, id, 2, true);
+    assert_eq!(me, tasks()[1].1);
+    bench.answer("messages.toggleTodoCompleted", refused(403, "PREMIUM_ACCOUNT_REQUIRED"));
+    assert_eq!(None, tasks()[1].1);
+
+    // Others tell what they did in a message about the list.
+    let told = |id: i32, action: Tl| {
+        let note = tl("messageService")
+            .arg("id", id)
+            .arg("from_id", with_ada())
+            .arg("peer_id", in_team())
+            .arg("reply_to", tl("messageReplyHeader").arg("reply_to_msg_id", 6))
+            .arg("date", 2000)
+            .arg("action", action);
+        let update = tl("updateNewChannelMessage").arg("message", note).arg("pts", 43 + id).arg("pts_count", 1);
+        client.apply_updates(&TlValue::Object(tl("updateShort").arg("update", update).arg("date", 1).into_object()));
+    };
+    told(8, tl("messageActionTodoCompletions").arg("completed", vec![2]).arg("incompleted", vec![1]));
+    assert_eq!([("Map".to_string(), None), ("Food".to_string(), ada)], tasks()[..]);
+    told(9, tl("messageActionTodoAppendTasks").arg("list", vec![item(3, "Tent")]));
+    assert_eq!(("Tent".to_string(), None), tasks()[2]);
+    let note = client.message(team, MessageId::server(9)).unwrap().service.clone();
+    assert_eq!(Some("Ada added a task"), note.as_deref());
+}
+
+#[test]
+fn settings_of_the_account_come_back_when_they_are_refused() {
+    let bench = Bench::live();
+    let client = &bench.client;
+    client.load_timers();
+    bench.answer("account.getAccountTTL", ok(tl("accountDaysTTL").arg("days", 365)));
+    bench.answer("messages.getDefaultHistoryTTL", ok(tl("defaultHistoryTTL").arg("period", 0)));
+    client.set_account_days(30);
+    client.set_new_chats_delete(86_400);
+    bench.answer("account.setAccountTTL", refused(400, "TTL_DAYS_INVALID"));
+    bench.answer("messages.setDefaultHistoryTTL", Ok(TlValue::Bool(true)));
+    assert_eq!((365, 86_400), { let store = client.store.borrow(); (store.account_days, store.new_chats_delete) });
+
+    client.load_sites();
+    let site = tl("webAuthorization")
+        .arg("hash", 5i64)
+        .arg("bot_id", ADA)
+        .arg("domain", "example.org")
+        .arg("browser", "Safari")
+        .arg("platform", "macOS")
+        .arg("date_created", 1)
+        .arg("date_active", 2)
+        .arg("ip", "")
+        .arg("region", "Poland");
+    bench.answer("account.getWebAuthorizations", ok(tl("account.webAuthorizations").arg("authorizations", vec![site]).arg("users", vec![user(ADA, "Ada")])));
+    let first = client.store.borrow().sites[0].clone();
+    assert_eq!(("example.org", "Ada", "Safari, macOS"), (first.domain.as_str(), first.bot.as_str(), first.browser.as_str()));
+    client.leave_site(Some(5));
+    assert!(client.store.borrow().sites.is_empty());
+}
+
+#[test]
+fn voters_come_page_by_page() {
+    let bench = Bench::live();
+    let team = PeerId::channel(TEAM);
+    let found: Rc<RefCell<(Vec<PeerId>, Option<String>)>> = Rc::default();
+    let slot = found.clone();
+    bench.client.voters_of(team, MessageId::server(6), b"1", None, move |people, next| *slot.borrow_mut() = (people, next));
+    let vote = tl("messagePeerVote").arg("peer", with_ada()).arg("option", vec![b'1']).arg("date", 5);
+    let page = tl("messages.votesList")
+        .arg("count", 40)
+        .arg("votes", vec![vote])
+        .arg("chats", none())
+        .arg("users", vec![user(ADA, "Ada")])
+        .arg("next_offset", "more");
+    bench.answer("messages.getPollVotes", ok(page));
+    assert_eq!((vec![PeerId::user(ADA)], Some("more".to_string())), *found.borrow());
+}
+
+#[test]
+fn a_small_group_grows_for_what_it_cannot_do() {
+    let bench = Bench::live();
+    let client = &bench.client;
+    let small = PeerId::group(12);
+    let old = |moved: bool| {
+        let chat = tl("chat")
+            .flag("creator", true)
+            .flag("deactivated", moved)
+            .arg("id", 12i64)
+            .arg("title", "Trip")
+            .arg("photo", tl("chatPhotoEmpty"))
+            .arg("participants_count", 2)
+            .arg("date", 1)
+            .arg("version", 1);
+        match moved {
+            true => chat.arg("migrated_to", tl("inputChannel").arg("channel_id", TEAM).arg("access_hash", 9i64)),
+            false => chat,
+        }
+    };
+    let people = tl("contacts.resolvedPeer").arg("chats", vec![old(false)]).arg("users", none()).into_object();
+    client.take_people(&people);
+    client.set_group_switch(small, GroupSwitch::HiddenHistory, true);
+    let updates = tl("updates")
+        .arg("updates", none())
+        .arg("users", none())
+        .arg("chats", vec![old(true), team()])
+        .arg("date", 1)
+        .arg("seq", 0);
+    bench.answer("messages.migrateChat", ok(updates));
+    let team = PeerId::channel(TEAM);
+    assert_eq!(Some(team), client.store.borrow().chats[&small].moved_to);
+    assert!(!client.store.borrow().chats[&small].listed && client.store.borrow().chats[&team].hidden_history);
+    bench.answer("channels.togglePreHistoryHidden", refused(400, "CHAT_ADMIN_REQUIRED"));
+    assert!(!client.store.borrow().chats[&team].hidden_history);
+}
+
+#[test]
+fn a_group_is_written_to_in_another_name() {
+    let bench = Bench::live();
+    let client = &bench.client;
+    let team = PeerId::channel(TEAM);
+    client.change(crate::Part::CHATS, |store| store.chats.get_mut(&team).unwrap().username = "team".into());
+    client.load_profile(team);
+    let full = tl("channelFull")
+        .arg("id", TEAM)
+        .arg("about", "")
+        .arg("read_inbox_max_id", 0)
+        .arg("read_outbox_max_id", 0)
+        .arg("unread_count", 0)
+        .arg("chat_photo", tl("photoEmpty").arg("id", 0i64))
+        .arg("notify_settings", tl("peerNotifySettings"))
+        .arg("bot_info", none())
+        .arg("pts", 50)
+        .arg("default_send_as", in_team())
+        .arg("available_reactions", tl("chatReactionsSome").arg("reactions", vec![tl("reactionEmoji").arg("emoticon", "👍")]));
+    let answer = tl("messages.chatFull").arg("full_chat", full).arg("chats", none()).arg("users", none());
+    bench.answer("channels.getFullChannel", ok(answer));
+    let one = |peer: Tl| tl("sendAsPeer").arg("peer", peer);
+    let list = tl("channels.sendAsPeers")
+        .arg("peers", vec![one(tl("peerUser").arg("user_id", ME)), one(in_team())])
+        .arg("chats", none())
+        .arg("users", none());
+    bench.answer("channels.getSendAs", ok(list));
+    {
+        let store = client.store.borrow();
+        let chat = &store.chats[&team];
+        assert_eq!((2, Some(team)), (chat.send_as.len(), chat.writes_as));
+        assert!(chat.reactions.allows(&ReactionKind::emoji("👍")) && !chat.reactions.allows(&ReactionKind::emoji("👎")));
+    }
+    let sender = |text: &str| {
+        client.send_text(ThreadKey::chat(team), text, SendOptions::default());
+        let store = client.store.borrow();
+        let sender = store.thread(ThreadKey::chat(team)).unwrap().newest().unwrap().sender;
+        sender
+    };
+    bench.open(team, vec![message(7, in_team(), ADA, "News")]);
+    assert_eq!(Some(team), sender("as the group"));
+    client.write_as(team, PeerId::user(ME));
+    assert_eq!(Some(PeerId::user(ME)), sender("as me"));
 }
 
 #[test]

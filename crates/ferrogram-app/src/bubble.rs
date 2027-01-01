@@ -955,8 +955,23 @@ fn reaction_row(peer: PeerId, id: MessageId, p: Palette) -> Element {
             }
         }
     };
-    let quick: Vec<Element> = emoji::QUICK_REACTIONS.iter().take(7).map(|text| button(text)).collect();
+    let quick: Vec<Element> = quick_reactions(peer).into_iter().take(7).map(button).collect();
     stack_panel().orientation(Orientation::Horizontal).spacing(1.0).children(in_order(quick)).into_element()
+}
+
+/// The reactions to offer first in a chat, of those it allows.
+fn quick_reactions(peer: PeerId) -> Vec<&'static str> {
+    let client = client();
+    let store = client.store.borrow();
+    let allowed = store.chats.get(&peer).map(|chat| &chat.reactions);
+    let may = |text: &&&'static str| allowed.is_none_or(|allowed| allowed.allows(&ReactionKind::emoji(text)));
+    let mut found: Vec<&'static str> = emoji::QUICK_REACTIONS.iter().filter(may).copied().collect();
+    for text in emoji::REACTIONS.iter().filter(may) {
+        if !found.iter().any(|known| ReactionKind::emoji(known) == ReactionKind::emoji(text)) {
+            found.push(text);
+        }
+    }
+    found
 }
 
 /// All that can be done with a message.
@@ -996,8 +1011,10 @@ pub fn message_menu(messages: &[MessageRef], look: ChatLook) -> Vec<Entry> {
         return entries;
     }
 
-    entries.push(Entry::Own(Rc::new(move || reaction_row(peer, id, p))));
-    entries.push(Entry::Line);
+    if !quick_reactions(peer).is_empty() {
+        entries.push(Entry::Own(Rc::new(move || reaction_row(peer, id, p))));
+        entries.push(Entry::Line);
+    }
     let marked = selected_text().filter(|text| !text.trim().is_empty());
     if let Some(marked) = marked.clone() {
         entries.push(entry(icons::COPY, "Copy selected text", move || {
@@ -1094,6 +1111,14 @@ fn copy_text(body: &RichText) {
     client().copy(&body.text, "The text");
 }
 
+/// Keeps a sticker at hand, or no longer.
+pub fn favorite_entry(document: &Document) -> Entry {
+    let favorite = client().is_favorite_sticker(document.id);
+    let text = if favorite { "Remove from favorites" } else { "Add to favorites" };
+    let document = document.clone();
+    entry(icons::STAR, text, move || client().favor_sticker(&document, !favorite))
+}
+
 /// What can be done with the file of a message.
 fn media_entries(messages: &[MessageRef], entries: &mut Vec<Entry>) {
     for message in messages.iter().take(1) {
@@ -1107,6 +1132,7 @@ fn media_entries(messages: &[MessageRef], entries: &mut Vec<Entry>) {
                 DocumentKind::Sticker { set_id, set_hash, .. } if *set_id != 0 => {
                     let (id, access_hash) = (*set_id, *set_hash);
                     entries.push(entry(icons::STICKER, "View sticker set", move || ui().show(Dialog::Stickers { id, access_hash })));
+                    entries.push(favorite_entry(document));
                 }
                 DocumentKind::Sticker { .. } => {}
                 kind => {

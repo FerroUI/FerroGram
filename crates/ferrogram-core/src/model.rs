@@ -356,12 +356,66 @@ impl Poll {
     }
 }
 
+/// One of the tasks of a checklist.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Task {
+    pub id: i32,
+    pub text: String,
+    /// Who has done it, when somebody has.
+    pub done_by: Option<PeerId>,
+    pub done: i64,
+}
+
+/// A list of tasks that people tick off together.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Checklist {
+    pub title: String,
+    pub tasks: Vec<Task>,
+    /// Others than the author may add tasks, and tick them off.
+    pub others_add: bool,
+    pub others_finish: bool,
+}
+
+impl Checklist {
+    pub fn finished(&self) -> usize {
+        self.tasks.iter().filter(|task| task.done_by.is_some()).count()
+    }
+
+    /// Ticks a task off for somebody, or opens it again.
+    pub fn mark(&mut self, id: i32, who: Option<PeerId>, now: i64) {
+        if let Some(task) = self.tasks.iter_mut().find(|task| task.id == id) {
+            task.done_by = who;
+            task.done = if who.is_some() { now } else { 0 };
+        }
+    }
+}
+
+/// Which reactions a chat allows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum AllowedReactions {
+    #[default]
+    All,
+    Some(Vec<ReactionKind>),
+    None,
+}
+
+impl AllowedReactions {
+    pub fn allows(&self, kind: &ReactionKind) -> bool {
+        match self {
+            Self::All => true,
+            Self::Some(kinds) => kinds.contains(kind),
+            Self::None => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Media {
     Photo(Photo),
     Document(Document),
     WebPage(WebPage),
     Poll(Poll),
+    Checklist(Checklist),
     Contact { first_name: String, last_name: String, phone: String, user: Option<PeerId> },
     Location { latitude: f64, longitude: f64, title: String, address: String, live_until: i64 },
     Dice { emoji: String, value: i32 },
@@ -567,6 +621,8 @@ pub struct Message {
     /// The album the message belongs to.
     pub album: Option<i64>,
     pub reactions: Vec<Reaction>,
+    /// Somebody reacted, and the user has not seen it yet.
+    pub new_reaction: bool,
     pub views: i32,
     pub forwards: i32,
     /// The number of comments of a post, when it has a discussion.
@@ -606,6 +662,7 @@ impl Message {
             via_bot: String::new(),
             album: None,
             reactions: Vec::new(),
+            new_reaction: false,
             views: 0,
             forwards: 0,
             comments: None,
@@ -663,6 +720,7 @@ impl Message {
                 },
             },
             Some(Media::Poll(poll)) => format!("Poll: {}", poll.question),
+            Some(Media::Checklist(list)) => format!("Checklist: {}", list.title),
             Some(Media::Contact { first_name, last_name, .. }) => {
                 format!("Contact: {}", format!("{first_name} {last_name}").trim())
             }
@@ -785,6 +843,8 @@ pub struct User {
     pub is_bot: bool,
     pub is_verified: bool,
     pub is_premium: bool,
+    /// The picture beside the name.
+    pub status: Option<i64>,
     pub is_scam: bool,
     pub is_deleted: bool,
     pub is_blocked: bool,
@@ -948,14 +1008,22 @@ pub struct Chat {
     pub photo: Option<PeerPhoto>,
     pub color: i32,
     pub verified: bool,
+    /// The picture beside the name.
+    pub status: Option<i64>,
     pub scam: bool,
     pub forum: bool,
     pub protected: bool,
     pub creator: bool,
     /// The user is no member (a channel that was opened from a link or the search).
     pub left: bool,
+    /// The group became a larger one, which has another address.
+    pub moved_to: Option<PeerId>,
     /// Only members may write, also below the posts this group discusses.
     pub join_to_send: bool,
+    /// An administrator lets in who wants to join.
+    pub join_by_request: bool,
+    /// The posts of a channel carry the name of who wrote them.
+    pub signatures: bool,
     pub admin: Option<AdminRights>,
     pub restrictions: Restrictions,
     pub default_restrictions: Restrictions,
@@ -970,6 +1038,12 @@ pub struct Chat {
     pub join_requests: i32,
     pub linked_chat: Option<PeerId>,
     pub slow_mode: i32,
+    pub reactions: AllowedReactions,
+    /// New members do not see what was written before.
+    pub hidden_history: bool,
+    /// Who the user can write as, and who it is now.
+    pub send_as: Vec<PeerId>,
+    pub writes_as: Option<PeerId>,
     pub members: Vec<Member>,
     pub commands: Vec<BotCommand>,
     pub common_chats: i32,
@@ -1023,6 +1097,13 @@ impl InviteLink {
     }
 }
 
+/// What stands beside a name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameMark {
+    Premium,
+    Picture(i64),
+}
+
 /// Somebody who asks to join a chat.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JoinRequest {
@@ -1042,12 +1123,16 @@ impl Chat {
             photo: None,
             color: (id.bare().rem_euclid(7)) as i32,
             verified: false,
+            status: None,
             scam: false,
             forum: false,
             protected: false,
             creator: false,
             left: false,
+            moved_to: None,
             join_to_send: false,
+            join_by_request: false,
+            signatures: false,
             admin: None,
             restrictions: Restrictions::default(),
             default_restrictions: Restrictions::default(),
@@ -1059,6 +1144,10 @@ impl Chat {
             join_requests: 0,
             linked_chat: None,
             slow_mode: 0,
+            reactions: AllowedReactions::All,
+            hidden_history: false,
+            send_as: Vec::new(),
+            writes_as: None,
             members: Vec::new(),
             commands: Vec::new(),
             common_chats: 0,
@@ -1201,6 +1290,17 @@ pub struct Session {
     pub platform: String,
     pub location: String,
     pub ip: String,
+    pub active: i64,
+}
+
+/// A website where the account was used to sign in.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Site {
+    pub hash: i64,
+    pub domain: String,
+    pub bot: String,
+    pub browser: String,
+    pub location: String,
     pub active: i64,
 }
 

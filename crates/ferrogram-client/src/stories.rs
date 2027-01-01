@@ -138,7 +138,7 @@ impl Client {
                 .arg("peer", tl("inputPeerSelf"))
                 .arg("media", uploaded_media(&message, &file, uploaded))
                 .arg("caption", text)
-                .arg("entities", convert::entities_tl(&caption))
+                .arg("entities", client.entities(&caption))
                 .arg("privacy_rules", vec![tl(rule)])
                 .arg("random_id", random)
                 .arg("period", hours * 3600);

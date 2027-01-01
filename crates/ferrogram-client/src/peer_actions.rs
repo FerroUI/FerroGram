@@ -416,6 +416,7 @@ impl Client {
         }
         if self.first_time("stickers") {
             self.load_recent_stickers();
+            self.load_favorite_stickers();
             self.try_ask(call("messages.getAllStickers").arg("hash", 0i64), |client, answer| {
                 let Ok(value) = answer else { return client.forget_asked("stickers") };
                 let Some(object) = value.as_obj() else { return };

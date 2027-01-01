@@ -347,12 +347,16 @@ fn attach_menu(thread: ThreadKey) -> Vec<Entry> {
         host().pick_files(kind, true, Box::new(move |files| take_files(thread, files)));
     };
     let polls = client().store.borrow().chats.get(&thread.peer).is_some_and(|chat| chat.is_group() || chat.is_broadcast() || chat.kind == ChatKind::Bot);
+    let broadcast = client().store.borrow().chats.get(&thread.peer).is_some_and(|chat| chat.is_broadcast());
     let mut entries = vec![
         entry(icons::PICTURE, "Photo or video", move || pick(PickKind::Media)),
         entry(icons::FILE, "File", move || pick(PickKind::Any)),
     ];
     if polls {
         entries.push(entry(icons::POLL, "Poll", move || ui().show(Dialog::Poll(thread))));
+    }
+    if !broadcast {
+        entries.push(entry(icons::CHECKLIST, "Checklist", move || ui().show(Dialog::Checklist(thread))));
     }
     entries.push(entry(icons::PERSON, "Contact", move || ui().show(Dialog::Contact(thread))));
     entries.push(entry(icons::PLACE, "Location", move || ui().show(Dialog::Location(thread))));
@@ -608,15 +612,25 @@ fn InputRow(pen: Pen, hint: String) -> Element {
             }
         });
     let send_button: NodeRef<Border> = use_hook(NodeRef::new);
+    let speaker = use_memo(move || {
+        client().read(Part::CHATS, |store| {
+            let chat = store.chats.get(&pen.thread.peer).filter(|chat| chat.send_as.len() > 1)?;
+            Some(chat.writes_as.unwrap_or_else(|| store.self_peer()))
+        })
+    });
     let can_record = host().can_record();
     let picker = pen.picker.get();
     rsx! {
         Grid {
             column_definitions: "Auto,Auto,*,Auto,Auto",
             margin: (8.0, 5.0),
-            Decorator {
+            StackPanel {
+                orientation: Orientation::Horizontal,
                 vertical_alignment: VerticalAlignment::Bottom,
                 margin: (0.0, 1.0),
+                if let Some(speaker) = speaker.get() {
+                    SpeakerButton { key: speaker.0, peer: pen.thread.peer, speaker }
+                }
                 MenuButton {
                     icon: icons::ATTACH,
                     tip: "Attach",
@@ -677,6 +691,49 @@ fn InputRow(pen: Pen, hint: String) -> Element {
                         press: act(move || pen.send(false, None)),
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Who the user writes as in a group, and a way to change it.
+#[component(rerender)]
+fn SpeakerButton(peer: PeerId, speaker: PeerId) -> Element {
+    let place: NodeRef<Border> = use_hook(NodeRef::new);
+    let choose = move || {
+        let (me, list) = {
+            let client = client();
+            let store = client.store.borrow();
+            let names = |who: &PeerId| (*who, store.peer_name(*who));
+            (store.self_peer(), store.chats.get(&peer).map(|chat| chat.send_as.iter().map(names).collect::<Vec<_>>()).unwrap_or_default())
+        };
+        let entries = list
+            .into_iter()
+            .map(|(who, name)| {
+                let name = if who == me { format!("{name} (you)") } else { name };
+                check(name, who == speaker, move || client().write_as(peer, who))
+            })
+            .collect();
+        if let Some(place) = place.get() {
+            show_menu(&place.upcast(), true, entries);
+        }
+    };
+    rsx! {
+        Border {
+            node_ref(place),
+            vertical_alignment: VerticalAlignment::Center,
+            margin: (4.0, 0.0, 2.0, 0.0),
+            Button {
+                class: "plain",
+                width: 32.0,
+                height: 32.0,
+                min_width: 0.0,
+                min_height: 0.0,
+                padding: 0.0,
+                corner_radius: 16.0,
+                ToolTip.tip: "Choose who you write as",
+                on_click: move |_| choose(),
+                PeerFace { peer: speaker, size: 30.0, own: true }
             }
         }
     }
@@ -1103,8 +1160,10 @@ fn send_document(pen: Pen, document: &Document) {
 fn StickerPage(pen: Pen) -> Element {
     const CELL: f64 = 84.0;
     let p = theme().palette();
+    let scroll: NodeRef<ferroui_controls::ScrollViewer> = use_hook(NodeRef::new);
     let width = use_signal(|| 360.0_f64);
-    let (recent, sets) = client().read(Part::ACCOUNT, |store| (store.recent_stickers.clone(), store.sticker_sets.clone()));
+    let (favorites, recent, sets) =
+        client().read(Part::ACCOUNT, |store| (store.favorite_stickers.clone(), store.recent_stickers.clone(), store.sticker_sets.clone()));
     let columns = ((width.get() - 20.0) / CELL).floor().max(3.0) as usize;
     let wide = ((width.get() - 20.0) / columns as f64).floor().clamp(CELL, CELL * 1.3);
     for set in sets.iter().filter(|set| !set.loaded).take(6) {
@@ -1121,6 +1180,7 @@ fn StickerPage(pen: Pen) -> Element {
             rows.extend(list.chunks(columns).map(|part| Line::Stickers(part.to_vec())));
         }
     };
+    add("Favorites", &favorites);
     add("Recently used", &recent);
     for set in &sets {
         add(&set.title, &set.stickers);
@@ -1142,11 +1202,17 @@ fn StickerPage(pen: Pen) -> Element {
                 let cells: Vec<Element> = list
                     .into_iter()
                     .map(|document| {
-                        let sticker = document.clone();
+                        let (sticker, kept) = (document.clone(), document.clone());
                         rsx! {
                             Button {
                                 key: document.id,
                                 class: "plain",
+                                on_context_requested: move |e| {
+                                    e.set_handled(true);
+                                    if let Some(scroll) = scroll.get() {
+                                        show_menu(&scroll.upcast(), true, vec![crate::bubble::favorite_entry(&kept)]);
+                                    }
+                                },
                                 width: wide,
                                 height: wide,
                                 padding: 0.0,
@@ -1163,6 +1229,7 @@ fn StickerPage(pen: Pen) -> Element {
         .collect();
     rsx! {
         ScrollViewer {
+            node_ref(scroll),
             horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
             on_size_changed: move |e| width.set_if_changed(e.new_size().width),
             StackPanel {

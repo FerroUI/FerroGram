@@ -340,6 +340,7 @@ impl Client {
     }
 
     fn take_message(&self, object: &TlObject) {
+        self.tasks_changed(object);
         let message = convert::message(object, &self.store.borrow());
         if let Some(message) = message {
             self.arrived(message);
@@ -494,8 +495,19 @@ impl Client {
                     let reactions = value.map(convert::reactions).unwrap_or_default();
                     // A short answer leaves out which reactions are of this account.
                     let partial = value.is_some_and(|value| value.flag("min"));
-                    self.change(Part::MESSAGES, |store| {
+                    let new = value.is_some_and(convert::has_new_reaction);
+                    self.change(Part::MESSAGES.and(Part::CHATS), |store| {
+                        let known = store.message(peer, MessageId::server(id)).map(|message| message.new_reaction);
+                        if let Some(chat) = store.chats.get_mut(&peer) {
+                            chat.unread_reactions = match (known, new) {
+                                (Some(false), true) => chat.unread_reactions + 1,
+                                (Some(true), false) => (chat.unread_reactions - 1).max(0),
+                                (None, true) => chat.unread_reactions.max(1),
+                                _ => chat.unread_reactions,
+                            };
+                        }
                         store.update_message(peer, MessageId::server(id), |message| {
+                            message.new_reaction = new;
                             let mut reactions = reactions.clone();
                             if partial {
                                 for reaction in &mut reactions {
@@ -595,6 +607,14 @@ impl Client {
                     user.username = active.map(|name| convert::text(name, "username")).unwrap_or_default();
                     self.change(Part::ALL, |store| store.upsert_user(user));
                 }
+            }
+            "updateUserEmojiStatus" => {
+                let status = convert::emoji_status(update.obj("emoji_status"));
+                self.change(chats, |store| {
+                    if let Some(user) = update.long("user_id").and_then(|id| store.users.get_mut(&id)) {
+                        user.status = status;
+                    }
+                });
             }
             "updateUserPhone" => {
                 let phone = convert::text(update, "phone");
@@ -773,6 +793,7 @@ impl Client {
                 self.change(Part::ACCOUNT, |_| ());
             }
             "updateRecentStickers" => self.load_recent_stickers(),
+            "updateFavedStickers" => self.load_favorite_stickers(),
             "updateSavedGifs" => self.forget_asked("gifs"),
             "updateStory" => self.load_stories(),
             "updateReadStories" => {
@@ -845,7 +866,8 @@ impl Client {
             if peer.is_user() {
                 store.ensure_private_chat(peer.bare());
             }
-            let Some(chat) = store.chats.get_mut(&peer) else { continue };
+            // A group that became a larger one is in the list under its new address.
+            let Some(chat) = store.chats.get_mut(&peer).filter(|chat| chat.moved_to.is_none()) else { continue };
             let top = MessageId::server(dialog.int("top_message").unwrap_or(0));
             if let Some(message) = messages.iter().find(|message| message.peer == peer && message.id == top) {
                 chat.top_message = Some(MessageRef::new(message.clone()));

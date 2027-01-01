@@ -160,11 +160,13 @@ impl Talk {
         let pinned: Vec<MessageRef> =
             self.messages.iter().filter(|message| message.pinned).rev().cloned().map(MessageRef::new).collect();
         let newest = self.next - 1;
+        let reactions = self.messages.iter().filter(|message| message.new_reaction).count() as i32;
         store.load(key, self.messages, LoadedPart::Latest { complete: true });
         if let Some(chat) = store.chats.get_mut(&self.peer) {
             chat.listed = true;
             chat.top_message = last.map(MessageRef::new);
             chat.unread = unread;
+            chat.unread_reactions = reactions;
             chat.read_inbox_max = newest - unread;
             chat.read_outbox_max = newest;
             chat.pinned_messages = pinned;
@@ -273,7 +275,8 @@ pub fn fill(store: &mut Store, now: i64) {
         let mut person = user(id, name, username, presence);
         person.bio = bio.into();
         person.phone = format!("155501{:02}", 1 + index);
-        person.is_premium = id == MAYA;
+        person.is_premium = matches!(id, MAYA | ADA);
+        person.status = (id == ADA).then(|| sticker_id(Mood::Love));
         store.upsert_user(person);
         store.contacts.push(id);
     }
@@ -379,6 +382,8 @@ fn add_groups(store: &mut Store, now: i64) {
     news.member_count = 12_480;
     news.full_loaded = true;
     news.linked_chat = Some(TALK);
+    news.admin = Some(AdminRights::ALL);
+    news.signatures = true;
     store.upsert_chat(news, false);
 
     let mut talk = Chat::new(TALK, ChatKind::Supergroup, "FerroUI Talk");
@@ -389,6 +394,7 @@ fn add_groups(store: &mut Store, now: i64) {
     talk.online_count = 96;
     talk.full_loaded = true;
     talk.linked_chat = Some(NEWS);
+    talk.send_as = vec![PeerId::user(DEMO_ME), NEWS];
     talk.members = vec![
         member(ADA, MemberRole::Owner, ""),
         member(SARA, MemberRole::Member, ""),
@@ -445,7 +451,10 @@ fn add_team_talk(store: &mut Store, now: i64) {
     notes.pinned = true;
     notes.reactions = vec![reaction("👍", 4, true), reaction("🔥", 1, false)];
     let agree = talk.reply_to(plan);
-    talk.say(DEMO_ME, 2 * DAY + 4 * HOUR, "Read it. I take the browser build.").reply = agree;
+    let mine = talk.say(DEMO_ME, 2 * DAY + 4 * HOUR, "Read it. I take the browser build.");
+    mine.reply = agree;
+    mine.reactions = vec![reaction("👍", 1, false)];
+    mine.new_reaction = true;
     talk.say(NOAH, DAY + 6 * HOUR, "First frame is now at `41 ms` on the laptop, down from `58 ms`. Details:\n- pipelines are compiled at build time\n- glyphs are uploaded once\n- the layout pass runs only for what changed");
     let numbers = talk.next - 1;
     let wow = talk.reply_to(numbers);
@@ -478,7 +487,7 @@ fn add_team_talk(store: &mut Store, now: i64) {
         closed: false,
         quiz: false,
         multiple: false,
-        public_voters: false,
+        public_voters: true,
         solution: String::new(),
         close_date: 0,
     }));
@@ -777,6 +786,24 @@ fn add_private_talks(store: &mut Store, now: i64) {
         phone: "+1 555 0199".into(),
         user: None,
     });
+    let task = |id: i32, text: &str, done_by: Option<i64>| Task {
+        id,
+        text: text.into(),
+        done_by: done_by.map(PeerId::user),
+        done: if done_by.is_some() { now - 9 * HOUR } else { 0 },
+    };
+    talk.say(SARA, 9 * HOUR + 40 * MINUTE, "").media = Some(Media::Checklist(Checklist {
+        title: "What we take with us".into(),
+        tasks: vec![
+            task(1, "Stove and gas", Some(LEO)),
+            task(2, "Map of the trails", Some(LEO)),
+            task(3, "Food for two days", None),
+            task(4, "Headlamps", Some(INES)),
+            task(5, "First aid kit", None),
+        ],
+        others_add: true,
+        others_finish: true,
+    }));
     talk.say(LEO, 9 * HOUR, "Train at 07:12, platform 3.").pinned = true;
     talk.finish(store, 1);
 
@@ -904,6 +931,15 @@ fn add_account_data(store: &mut Store, now: i64) {
             ..Folder::default()
         },
     ];
+    store.account_days = 365;
+    store.sites = vec![Site {
+        hash: 1,
+        domain: "ferroui.com".into(),
+        bot: "FerroUI".into(),
+        browser: "Safari, macOS".into(),
+        location: "Kraków, Poland".into(),
+        active: now - 2 * DAY,
+    }];
     store.sessions = vec![
         Session {
             hash: 0,

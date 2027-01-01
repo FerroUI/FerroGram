@@ -296,13 +296,19 @@ impl ListState {
         let Some(panel) = self.panel.get().filter(|_| host().is_visible()) else { return };
         let (top, children) = (self.top(), panel.children());
         let shown = self.shown.borrow();
-        let seen = (0..children.count().min(shown.len())).rev().find_map(|at| {
+        let count = children.count().min(shown.len());
+        let seen = (0..count).rev().find_map(|at| {
             let bounds = children.get(at).bounds();
             let visible = bounds.y + top + 12.0 < offset + viewport && bounds.height > 0.0;
             visible.then(|| known_in(&shown[at])).flatten()
         });
-        if let Some(id) = seen {
-            client().read_up_to(self.thread, id);
+        let first = (0..count).find_map(|at| {
+            let bounds = children.get(at).bounds();
+            (bounds.bottom() + top - 12.0 > offset && bounds.height > 0.0).then(|| known_in(&shown[at])).flatten()
+        });
+        if let Some(last) = seen {
+            client().read_up_to(self.thread, last);
+            client().saw(self.thread, first.unwrap_or(last), last);
         }
     }
 
@@ -590,7 +596,7 @@ pub fn MessageList(look: ChatLook) -> Element {
                 }
             }
             DayMark { title: state.day }
-            MentionButton { thread, at_end: state.at_end }
+            UnseenButtons { thread, at_end: state.at_end }
             EndButton { thread, at_end: state.at_end, go: act({ let state = state.clone(); move || state.go_to_end() }) }
         }
     }
@@ -733,30 +739,59 @@ fn EndButton(thread: ThreadKey, at_end: Signal<bool>, go: Act) -> Element {
     }
 }
 
-/// Goes to the next message that mentions the user.
+/// Goes to the next message that mentions the user, and to the next one somebody reacted to.
 #[component(rerender)]
-fn MentionButton(thread: ThreadKey, at_end: Signal<bool>) -> Element {
-    let p = theme().palette();
-    let count = use_memo(move || client().read(Part::CHATS, |store| store.chats.get(&thread.peer).map_or(0, |chat| chat.unread_mentions)));
-    let count = count.get();
-    if count == 0 {
+fn UnseenButtons(thread: ThreadKey, at_end: Signal<bool>) -> Element {
+    let counts = use_memo(move || {
+        client().read(Part::CHATS, |store| store.chats.get(&thread.peer).map_or((0, 0), |chat| (chat.unread_mentions, chat.unread_reactions)))
+    });
+    let (mentions, reactions) = counts.get();
+    if mentions == 0 && reactions == 0 {
         return border().is_visible(false).into_element();
     }
     rsx! {
-        Grid {
+        StackPanel {
             horizontal_alignment: HorizontalAlignment::Right,
             vertical_alignment: VerticalAlignment::Bottom,
             margin: (0.0, 0.0, 18.0, if at_end.get() { 14.0 } else { 74.0 }),
+            spacing: 4.0,
+            if reactions > 0 {
+                UnseenButton { key: "reactions", thread, what: Unseen::Reactions, count: reactions }
+            }
+            if mentions > 0 {
+                UnseenButton { key: "mentions", thread, what: Unseen::Mentions, count: mentions }
+            }
+        }
+    }
+}
+
+#[component(rerender)]
+fn UnseenButton(thread: ThreadKey, what: Unseen, count: i32) -> Element {
+    let p = theme().palette();
+    let (tip, all) = match what {
+        Unseen::Mentions => ("Go to the next mention", "Mark all mentions as read"),
+        Unseen::Reactions => ("Go to the next reaction", "Mark all reactions as read"),
+    };
+    let place: NodeRef<Grid> = use_hook(NodeRef::new);
+    rsx! {
+        Grid {
+            node_ref(place),
+            on_context_requested: move |e| {
+                e.set_handled(true);
+                if let Some(place) = place.get() {
+                    show_menu(&place.upcast(), true, vec![entry(icons::CHECK, all, move || client().see_all(thread, what))]);
+                }
+            },
             Button {
                 class: "plain",
                 width: 44.0,
                 height: 44.0,
                 corner_radius: 22.0,
                 margin: (0.0, 8.0, 0.0, 0.0),
-                ToolTip.tip: "Go to the next mention",
-                on_click: move |_| client().next_mention(thread, move |id| {
+                ToolTip.tip: tip,
+                on_click: move |_| client().next_unseen(thread, what, move |id| {
                     ui().open_message(thread, id);
-                    client().heard(thread.peer, &[id]);
+                    client().saw(thread, id, id);
                 }),
                 Border {
                     width: 44.0,
@@ -765,7 +800,15 @@ fn MentionButton(thread: ThreadKey, at_end: Signal<bool>) -> Element {
                     background: color(p.surface_elevated),
                     border_brush: color(p.border_subtle),
                     border_thickness: 1.0,
-                    { strong("@", Font::TITLE, p.text_secondary).horizontal_alignment(HorizontalAlignment::Center).vertical_alignment(VerticalAlignment::Center) }
+                    if what == Unseen::Mentions {
+                        { strong("@", Font::TITLE, p.text_secondary).horizontal_alignment(HorizontalAlignment::Center).vertical_alignment(VerticalAlignment::Center) }
+                    } else {
+                        Decorator {
+                            horizontal_alignment: HorizontalAlignment::Center,
+                            vertical_alignment: VerticalAlignment::Center,
+                            Icon { path: icons::HEART, size: 21.0, color: p.text_secondary }
+                        }
+                    }
                 }
             }
             Decorator {

@@ -25,6 +25,10 @@ pub fn Dialogs() -> Element {
         Dialog::Share(text) => rsx! { ForwardDialog { from: None, messages: Vec::new(), text } },
         Dialog::Files { key, files } => rsx! { FilesDialog { key: files.len() as i64, thread: key, files } },
         Dialog::Poll(thread) => rsx! { PollDialog { thread } },
+        Dialog::Checklist(thread) => rsx! { ChecklistDialog { thread: Some(thread), list: None } },
+        Dialog::Tasks { peer, id } => rsx! { ChecklistDialog { thread: None, list: Some((peer, id)) } },
+        Dialog::Voters { peer, id } => rsx! { VotersDialog { peer, id } },
+        Dialog::Discussion(peer) => rsx! { DiscussionDialog { peer } },
         Dialog::Contact(thread) => rsx! { ContactDialog { thread } },
         Dialog::Location(thread) => rsx! { LocationDialog { thread } },
         Dialog::NewContact => rsx! { NewContactDialog {} },
@@ -519,6 +523,251 @@ fn PollDialog(thread: ThreadKey) -> Element {
                     }
                 }
                 StackPanel { margin: (-14.0, 0.0), { in_order(switches) } }
+            }
+        }
+    }
+}
+
+/// A new checklist, or more tasks for one that is there.
+#[component(rerender)]
+fn ChecklistDialog(thread: Option<ThreadKey>, list: Option<(PeerId, MessageId)>) -> Element {
+    let p = theme().palette();
+    let title = use_signal(String::new);
+    let tasks = use_signal(Vec::<Signal<String>>::new);
+    let (others_add, others_finish) = (use_signal(|| true), use_signal(|| true));
+    let owner = use_hook(|| ferroui_view::reactive::Owner::current().expect("a component has an owner"));
+    let add = {
+        let owner = owner.clone();
+        move || tasks.update(|tasks| tasks.push(owner.with(|| signal(String::new()))))
+    };
+    use_hook({
+        let add = add.clone();
+        move || (0..if thread.is_some() { 3 } else { 1 }).for_each(|_| add())
+    });
+    let known = list.and_then(|(peer, id)| client().message(peer, id)).and_then(|message| match &message.media {
+        Some(Media::Checklist(list)) => Some(list.tasks.len()),
+        _ => None,
+    });
+    let room = ferrogram_client::MOST_TASKS.saturating_sub(known.unwrap_or(0));
+    let inputs = tasks.get();
+    let count = inputs.len();
+    let filled = inputs.iter().any(|text| text.with(|text| !text.trim().is_empty()));
+    let ready_to_send = filled && (thread.is_none() || title.with(|title| !title.trim().is_empty()));
+    let done = act(move || {
+        let texts: Vec<String> = tasks.get_untracked().iter().map(|text| text.get_untracked().trim().to_string()).filter(|text| !text.is_empty()).collect();
+        close();
+        if let Some((peer, id)) = list {
+            return client().add_tasks(peer, id, &texts);
+        }
+        let Some(thread) = thread else { return };
+        let list = Checklist {
+            title: title.get_untracked().trim().to_string(),
+            tasks: texts.into_iter().zip(1..).map(|(text, id)| Task { id, text, ..Task::default() }).collect(),
+            others_add: others_add.get_untracked(),
+            others_finish: others_finish.get_untracked(),
+        };
+        client().send_checklist(thread, list, SendOptions::default());
+        crate::message_list::show_end(thread);
+    });
+    let rows: Vec<Element> = inputs
+        .into_iter()
+        .enumerate()
+        .map(|(at, text)| {
+            rsx! {
+                Grid {
+                    key: at as i64,
+                    column_definitions: "*,Auto",
+                    Field { value: text, hint: "Task", most: ferrogram_client::TASK_LENGTH as i32, focus: thread.is_none() && at == 0 }
+                    Decorator {
+                        Grid.column: 1,
+                        margin: (4.0, 0.0, 0.0, 0.0),
+                        IconButton {
+                            icon: icons::CLOSE,
+                            tip: "Remove",
+                            size: 32.0,
+                            glyph_size: 15.0,
+                            enabled: count > 1,
+                            press: act(move || tasks.update(|tasks| {
+                                if at < tasks.len() {
+                                    tasks.remove(at);
+                                }
+                            })),
+                        }
+                    }
+                }
+            }
+        })
+        .collect();
+    let alone = thread.is_none_or(|thread| thread.peer.is_user() && thread.peer.bare() == client().me());
+    rsx! {
+        Sheet {
+            title: if thread.is_some() { "New checklist" } else { "Add tasks" },
+            yes: Some((if thread.is_some() { "Send" } else { "Add" }.to_string(), done)),
+            enabled: ready_to_send,
+            StackPanel {
+                spacing: 12.0,
+                if thread.is_some() {
+                    Field { value: title, label: "Title", hint: "What is it about?", focus: true, most: 32 }
+                }
+                StackPanel {
+                    spacing: 8.0,
+                    { line("Tasks", Font::CAPTION, p.text_secondary) }
+                    { in_order(rows) }
+                    if count < room {
+                        WordButton { text: "Add a task", look: "link", icon: icons::PLUS, press: act(add) }
+                    }
+                }
+                if !alone {
+                    StackPanel {
+                        margin: (-14.0, 0.0),
+                        SwitchRow { title: "Others can add tasks", on: others_add.get(), change: Rc::new(move |on| others_add.set(on)) as Rc<dyn Fn(bool)> }
+                        SwitchRow { title: "Others can mark tasks as done", on: others_finish.get(), change: Rc::new(move |on| others_finish.set(on)) as Rc<dyn Fn(bool)> }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The people behind the votes of a poll.
+#[component(rerender)]
+fn VotersDialog(peer: PeerId, id: MessageId) -> Element {
+    let p = theme().palette();
+    let poll = use_hook(move || match client().message(peer, id).and_then(|message| message.media.clone()) {
+        Some(Media::Poll(poll)) => Some(poll),
+        _ => None,
+    });
+    let Some(poll) = poll else { return border().into_element() };
+    let groups: Vec<Element> = poll
+        .options
+        .iter()
+        .filter(|option| option.voters > 0)
+        .enumerate()
+        .map(|(at, option)| {
+            let title = option.text.clone();
+            let share = format!("{}% \u{00b7} {}", poll.percent(option), if option.voters == 1 { "1 vote".to_string() } else { format!("{} votes", option.voters) });
+            rsx! { VoterGroup { key: at as i64, peer, id, title, share, option: option.data.clone() } }
+        })
+        .collect();
+    rsx! {
+        Sheet {
+            title: "Votes",
+            no: "Close",
+            StackPanel {
+                spacing: 10.0,
+                { words(poll.question.clone(), Font::BODY + 1.0, p.text_primary).font_weight(FontWeight::SemiBold) }
+                StackPanel { margin: (-10.0, 0.0), spacing: 10.0, { in_order(groups) } }
+            }
+        }
+    }
+}
+
+#[component(rerender)]
+fn VoterGroup(peer: PeerId, id: MessageId, title: String, share: String, option: Vec<u8>) -> Element {
+    let p = theme().palette();
+    let people = use_signal(Vec::<PeerId>::new);
+    let next = use_signal(|| None::<String>);
+    let waits = use_signal(|| true);
+    let load: Rc<dyn Fn(Option<String>)> = use_hook(move || {
+        Rc::new(move |after: Option<String>| {
+            waits.set(true);
+            client().voters_of(peer, id, &option, after, move |found, more| {
+                if people.is_alive() {
+                    people.update(|people| people.extend(found));
+                    next.set(more);
+                    waits.set(false);
+                }
+            });
+        }) as Rc<dyn Fn(Option<String>)>
+    });
+    use_hook({
+        let load = load.clone();
+        move || load(None)
+    });
+    let rows: Vec<Element> = people
+        .get()
+        .into_iter()
+        .map(|who| rsx! { PeerRow { key: who.0, peer: who, own: true, press: PeerAction(Rc::new(|who| { close(); ui().show_person(who); })) } })
+        .collect();
+    let more = next.get().filter(|_| !waits.get());
+    rsx! {
+        StackPanel {
+            Grid {
+                column_definitions: "*,Auto",
+                margin: (10.0, 4.0),
+                { strong(title, Font::BODY, p.accent_light) }
+                { line(share, Font::CAPTION, p.text_secondary).grid_column(1) }
+            }
+            { in_order(rows) }
+            if waits.get() {
+                Decorator { height: 48.0, Spinner {} }
+            }
+            if let Some(more) = more {
+                WordButton { text: "Show more", look: "link", press: act(move || load(Some(more.clone()))) }
+            }
+        }
+    }
+}
+
+/// Chooses the group that discusses the posts of a channel.
+#[component(rerender)]
+fn DiscussionDialog(peer: PeerId) -> Element {
+    let p = theme().palette();
+    let groups = use_signal(|| None::<Vec<PeerId>>);
+    use_hook(move || {
+        client().discussion_groups(move |found| {
+            if groups.is_alive() {
+                groups.set(Some(found));
+            }
+        });
+    });
+    let linked = client().read(Part::CHATS, |store| store.chats.get(&peer).and_then(|chat| chat.linked_chat));
+    let Some(found) = groups.get() else {
+        return rsx! { Sheet { title: "Discussion", no: "Close", Decorator { height: 160.0, Spinner {} } } };
+    };
+    let empty = found.is_empty();
+    let rows: Vec<Element> = found
+        .into_iter()
+        .filter(|group| Some(*group) != linked)
+        .map(|group| {
+            rsx! {
+                PeerRow {
+                    key: group.0,
+                    peer: group,
+                    press: PeerAction(Rc::new(move |group| {
+                        client().set_discussion(peer, Some(group));
+                        close();
+                    })),
+                }
+            }
+        })
+        .collect();
+    rsx! {
+        Sheet {
+            title: "Discussion",
+            no: "Close",
+            StackPanel {
+                spacing: 10.0,
+                { words("Posts of the channel appear in the group, and people comment on them there.", Font::BODY, p.text_secondary) }
+                if let Some(linked) = linked {
+                    StackPanel {
+                        margin: (-10.0, 0.0),
+                        PeerRow { peer: linked, end: "Linked", press: PeerAction(Rc::new(|group| { close(); ui().open_peer(group); })) }
+                    }
+                    WordButton {
+                        text: "Unlink the group",
+                        look: "danger",
+                        press: act(move || {
+                            client().set_discussion(peer, None);
+                            close();
+                        }),
+                    }
+                }
+                if empty {
+                    { words("You manage no group that can be linked. Create one first.", Font::BODY, p.text_secondary) }
+                } else {
+                    StackPanel { margin: (-10.0, 0.0), { in_order(rows) } }
+                }
             }
         }
     }

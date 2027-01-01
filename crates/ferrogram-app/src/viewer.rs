@@ -3,6 +3,7 @@
 use crate::activity::new_story;
 use crate::common::*;
 use crate::media::{save_document, TransferMark};
+use crate::ui::LoosePhoto;
 use ferrogram_client::host::VideoSource;
 use ferrogram_client::FileState;
 use ferrogram_code::CodeView;
@@ -167,33 +168,34 @@ pub fn Viewer() -> Element {
     let Some(viewing) = ui().viewing.get() else { return border().is_visible(false).into_element() };
     let (width, height) = ui().size.get();
     let message = viewing.items.get(viewing.at).cloned();
-    let (title, second) = match (&message, &viewing.photo) {
+    let loose = viewing.photos.get(viewing.at).cloned();
+    let (title, second) = match (&message, &loose) {
         (Some(message), _) => {
             let name = client().read(Part::CHATS, |store| store.sender_name(message));
             (name, time::full(message.date))
         }
-        (None, Some((_, title))) => (title.clone(), String::new()),
+        (None, Some(photo)) => (photo.title.clone(), if photo.date > 0 { time::full(photo.date) } else { String::new() }),
         _ => (String::new(), String::new()),
     };
-    let count = viewing.items.len();
+    let count = viewing.count();
     let at = viewing.at;
     let step = move |by: isize| {
         ui().viewing.update(|viewing| {
             if let Some(viewing) = viewing {
                 let to = viewing.at as isize + by;
-                if (0..viewing.items.len() as isize).contains(&to) {
+                if (0..viewing.count() as isize).contains(&to) {
                     viewing.at = to as usize;
                 }
             }
         });
     };
-    let document = match (&message, &viewing.photo) {
+    let document = match (&message, &loose) {
         (Some(message), _) => match &message.media {
             Some(Media::Photo(photo)) => Some(Document::of_photo(photo, format!("photo_{}.jpg", message.id.0))),
             Some(Media::Document(document)) => Some(document.clone()),
             _ => None,
         },
-        (None, Some((file, title))) => {
+        (None, Some(LoosePhoto { file, title, .. })) => {
             let name = if title.contains('.') { title.clone() } else { format!("{title}.jpg") };
             let full = ferrogram_core::Picture { file: file.clone(), width: 0, height: 0, tiny: None };
             Some(Document::of_photo(&ferrogram_core::Photo { id: 0, preview: full.clone(), full, spoiler: false }, name))
@@ -205,7 +207,7 @@ pub fn Viewer() -> Element {
     let video = message.as_ref().and_then(|message| message.document()).cloned();
     let origin = message.as_ref().map(|message| (message.peer, message.id));
     let room = (width, (height - 64.0 - if caption.is_some() { 84.0 } else { 20.0 }).max(80.0));
-    let key = message.as_ref().map_or("photo".to_string(), |message| message.id.0.to_string());
+    let key = message.as_ref().map_or_else(|| format!("photo {at}"), |message| message.id.0.to_string());
     let content = match video {
         Some(document) => rsx! { VideoPage { key, document, origin } },
         None => {

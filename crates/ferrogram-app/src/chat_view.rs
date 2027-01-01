@@ -121,7 +121,8 @@ fn TitleHead(thread: ThreadKey) -> Element {
                 (None, None) => (name, store.status_line(chat, now), None),
             };
             let verified = chat.verified || peer.is_user() && store.users.get(&peer.bare()).is_some_and(|user| user.is_verified);
-            Some((title, status, lively, dot, verified, chat.is_muted(now), chat.scam))
+            let beside = store.name_mark(peer).filter(|_| thread.topic.is_none());
+            Some((title, status, lively, dot, (verified, beside), chat.is_muted(now), chat.scam))
         })
     });
     let phone = ui().is_phone();
@@ -132,7 +133,7 @@ fn TitleHead(thread: ThreadKey) -> Element {
         let open = ui.info_place() == PanelPlace::Pinned || ui.right_open.get();
         open && ui.right.with(|pages| pages.first().is_some_and(|page| page.peer() == peer))
     });
-    let Some((title, status, lively, dot, verified, muted, scam)) = shown.get() else { return border().into_element() };
+    let Some((title, status, lively, dot, (verified, beside), muted, scam)) = shown.get() else { return border().into_element() };
     let back = act(|| ui().leave_chat());
     rsx! {
         Grid {
@@ -164,6 +165,9 @@ fn TitleHead(thread: ThreadKey) -> Element {
                             orientation: Orientation::Horizontal,
                             spacing: 5.0,
                             { strong(title, Font::TITLE, p.text_primary).max_width(if phone { 170.0 } else { 360.0 }) }
+                            if let Some(mark) = beside {
+                                crate::media::MarkOfName { mark, size: 15.0, ink: p.accent }
+                            }
                             if verified {
                                 Icon { path: icons::SHIELD, size: 15.0, color: p.accent }
                             }

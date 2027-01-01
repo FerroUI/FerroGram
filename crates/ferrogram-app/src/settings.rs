@@ -22,6 +22,7 @@ pub fn SettingsPage(section: Section) -> Element {
         Section::Appearance => rsx! { AppearancePage {} },
         Section::Folders => rsx! { FoldersPage {} },
         Section::Sessions => rsx! { SessionsPage {} },
+        Section::Sites => rsx! { SitesPage {} },
         Section::Stickers => rsx! { StickersPage {} },
         Section::About => rsx! { AboutPage {} },
     }
@@ -268,13 +269,33 @@ fn NotificationsPage() -> Element {
 
 // ---- Privacy --------------------------------------------------------------------------------
 
+/// The times after which an unused account ends, in days.
+const AWAY: [i32; 6] = [30, 90, 180, 365, 548, 730];
+
+fn away(days: i32) -> String {
+    match days {
+        ..=0 => String::new(),
+        1..=45 => "1 month".into(),
+        days => format!("{} months", ((days as f64) / 30.42).round() as i32),
+    }
+}
+
 #[component(rerender)]
 fn PrivacyPage() -> Element {
     use_hook(|| {
         client().load_privacy();
         client().load_blocked();
+        client().load_sites();
+        client().load_timers();
     });
-    let (rules, blocked) = client().read(Part::ACCOUNT, |store| (store.privacy.clone(), store.blocked.len()));
+    let (rules, blocked, sites) = client().read(Part::ACCOUNT, |store| (store.privacy.clone(), store.blocked.len(), store.sites.len()));
+    let (days, period) = client().read(Part::ACCOUNT, |store| (store.account_days, store.new_chats_delete));
+    let timers: NodeRef<ferroui_controls::StackPanel> = use_hook(NodeRef::new);
+    let choose = move |entries: Vec<Entry>| {
+        if let Some(timers) = timers.get() {
+            show_menu(&timers.upcast(), true, entries);
+        }
+    };
     let target: NodeRef<ferroui_controls::StackPanel> = use_hook(NodeRef::new);
     let rows: Vec<Element> = PrivacyKey::ALL
         .into_iter()
@@ -313,6 +334,34 @@ fn PrivacyPage() -> Element {
                         LinkRow { icon: icons::BLOCK, title: "Blocked users", value: blocked.to_string(), leads: true, press: open(Section::Blocked) }
                         LinkRow { icon: icons::LOCK, title: "Two-step verification", leads: true, press: open(Section::Password) }
                         LinkRow { icon: icons::DEVICES, title: "Devices", leads: true, press: open(Section::Sessions) }
+                        if sites > 0 {
+                            LinkRow { icon: icons::GLOBE, title: "Connected websites", value: sites.to_string(), leads: true, press: open(Section::Sites) }
+                        }
+                    }
+                }
+                Card {
+                    note: "An account that is not used for this time is deleted with its messages and contacts.",
+                    StackPanel {
+                        node_ref(timers),
+                        LinkRow {
+                            icon: icons::CLOCK,
+                            title: "Auto-delete in new chats",
+                            value: crate::info::period(period),
+                            press: act(move || choose(
+                                [0, 86_400, 604_800, 2_678_400]
+                                    .into_iter()
+                                    .map(|known| check(crate::info::period(known), known == period, move || client().set_new_chats_delete(known)))
+                                    .collect(),
+                            )),
+                        }
+                        LinkRow {
+                            icon: icons::TRASH,
+                            title: "Delete unused account",
+                            value: away(days),
+                            press: act(move || choose(
+                                AWAY.into_iter().map(|known| check(away(known), away(known) == away(days), move || client().set_account_days(known))).collect(),
+                            )),
+                        }
                     }
                 }
             }
@@ -997,6 +1046,66 @@ fn SessionsPage() -> Element {
                         look: "danger",
                         wide: true,
                         press: act(|| ui().ask("Terminate all other sessions?", "Only this device will stay logged in.", "Log out", true, || client().end_other_sessions())),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The websites where the account was used to sign in.
+#[component(rerender)]
+fn SitesPage() -> Element {
+    use_hook(|| client().load_sites());
+    let p = theme().palette();
+    let now = client().minute.get();
+    let sites = client().read(Part::ACCOUNT, |store| store.sites.clone());
+    let empty = sites.is_empty();
+    let rows: Vec<Element> = sites
+        .into_iter()
+        .map(|site| {
+            let (hash, domain) = (site.hash, site.domain.clone());
+            let second = [site.bot.clone(), site.browser.clone()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" \u{00b7} ");
+            rsx! {
+                Button {
+                    key: hash,
+                    class: "row",
+                    corner_radius: 0.0,
+                    on_click: move |_| {
+                        let text = format!("You will be logged out of {domain}.");
+                        ui().ask("Disconnect website", &text, "Disconnect", true, move || client().leave_site(Some(hash)));
+                    },
+                    Grid {
+                        column_definitions: "Auto,*",
+                        margin: (14.0, 9.0),
+                        Icon { path: icons::GLOBE, size: 22.0, color: p.accent }
+                        StackPanel {
+                            Grid.column: 1,
+                            margin: (14.0, 0.0, 0.0, 0.0),
+                            spacing: 2.0,
+                            { strong(site.domain.clone(), Font::BODY, p.text_primary) }
+                            { line(second, Font::CAPTION, p.text_primary) }
+                            { line(format!("{} \u{00b7} {}", site.location, time::list_time(site.active, now)), Font::CAPTION, p.text_secondary) }
+                        }
+                    }
+                }
+            }
+        })
+        .collect();
+    rsx! {
+        Page {
+            title: "Connected websites",
+            back: back(),
+            StackPanel {
+                if empty {
+                    Empty { icon: icons::GLOBE, title: "No connected websites", text: "Websites where you log in with Telegram appear here." }
+                } else {
+                    Card { note: "Press a website to log out of it.", StackPanel { { in_order(rows) } } }
+                    WordButton {
+                        text: "Disconnect all websites",
+                        look: "danger",
+                        wide: true,
+                        press: act(|| ui().ask("Disconnect all websites?", "You will be logged out of every website you used with Telegram.", "Disconnect", true, || client().leave_site(None))),
                     }
                 }
             }

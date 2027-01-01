@@ -91,6 +91,7 @@ pub fn go(place: &str) -> bool {
                 Section::Appearance,
                 Section::Folders,
                 Section::Sessions,
+                Section::Sites,
                 Section::Stickers,
                 Section::About,
             ];
@@ -98,7 +99,7 @@ pub fn go(place: &str) -> bool {
             let Some(section) = all.into_iter().find(|section| format!("{section:?}").eq_ignore_ascii_case(wanted)) else { return false };
             ui.push_left(LeftPage::Settings(section));
         }
-        "info" | "shared" | "members" | "edit" | "permissions" | "add-members" | "member" | "links" | "requests" => {
+        "info" | "shared" | "members" | "edit" | "permissions" | "add-members" | "member" | "links" | "requests" | "reactions" => {
             let Some(key) = current else { return false };
             let peer = key.peer;
             let page = match name {
@@ -112,6 +113,7 @@ pub fn go(place: &str) -> bool {
                 "add-members" => RightPage::AddMembers(peer),
                 "links" => RightPage::Links(peer),
                 "requests" => RightPage::Requests(peer),
+                "reactions" => RightPage::Reactions(peer),
                 "member" => {
                     let member = client.store.borrow().chats.get(&peer).and_then(|chat| chat.members.get(rest.parse().unwrap_or(1)).map(|member| member.user));
                     let Some(member) = member else { return false };
@@ -189,7 +191,7 @@ pub fn go(place: &str) -> bool {
         }
         "mention" => {
             let Some(key) = current else { return false };
-            client.next_mention(key, move |id| crate::ui::ui().open_message(key, id));
+            client.next_unseen(key, ferrogram_client::Unseen::Mentions, move |id| crate::ui::ui().open_message(key, id));
         }
         "picker" => return current.is_some_and(|key| crate::composer::open_picker(key, rest)),
         "dialog" => {
@@ -211,6 +213,24 @@ pub fn go(place: &str) -> bool {
                     Dialog::Files { key, files: vec![file("notes.txt", "text/plain", 1800), file("report.pdf", "application/pdf", 240_000)] }
                 }
                 ("poll", _) => Dialog::Poll(key),
+                ("checklist", _) => Dialog::Checklist(key),
+                ("discussion", _) => Dialog::Discussion(key.peer),
+                ("tasks" | "voters", _) => {
+                    let store = client.store.borrow();
+                    let found = store.thread(key).and_then(|thread| {
+                        let mut messages = thread.messages.values().rev();
+                        messages.find(|message| match &message.media {
+                            Some(Media::Checklist(_)) => rest == "tasks",
+                            Some(Media::Poll(_)) => rest == "voters",
+                            _ => false,
+                        })
+                    });
+                    let Some(id) = found.map(|message| message.id) else { return false };
+                    match rest {
+                        "tasks" => Dialog::Tasks { peer: key.peer, id },
+                        _ => Dialog::Voters { peer: key.peer, id },
+                    }
+                }
                 ("contact", _) => Dialog::Contact(key),
                 ("location", _) => Dialog::Location(key),
                 ("new-contact", _) => Dialog::NewContact,
@@ -324,6 +344,7 @@ pub fn state() -> String {
             ("chat", quoted(&key.map(|key| store.title(key.peer)).unwrap_or_default())),
             ("messages", thread.map_or(0, |thread| thread.messages.len()).to_string()),
             ("newest", quoted(newest.map(|message| message.body.text.as_str()).unwrap_or_default())),
+            ("unseen", key.and_then(|key| store.chats.get(&key.peer)).map_or(0, |chat| chat.unread_mentions + chat.unread_reactions).to_string()),
             ("aim", quoted(&aim)),
             ("scroll", format!("[{offset},{extent},{viewport}]")),
             ("left", quoted(&format!("{:?}", ui.left.with(|pages| pages.last().copied()).unwrap_or(LeftPage::Chats)))),

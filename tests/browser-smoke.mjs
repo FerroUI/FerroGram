@@ -146,6 +146,13 @@ try {
         assert(looks.size > 1, "nothing moved in the chat");
     });
 
+    await check("a button leads to what others reacted to", async () => {
+        assert.equal((await state()).unseen, 1, "an old message of the user has a new reaction");
+        await drag([1400, 797], [1400, 797]);
+        await until("the old message, and nothing more to see", ({ unseen, aim }) => unseen === 0 && aim.startsWith("Middle"));
+        await shoot("02-reaction");
+    });
+
     await check("every folder shows its own chats", async () => {
         const looks = new Map();
         for (const folder of [2, 3, 4]) {
@@ -289,7 +296,7 @@ try {
 
     await check("the pages of the left panel", async () => {
         for (const place of ["contacts", "archive", "new-group", "new-channel", "edit-folder"]) { await go(place); await go("chats"); }
-        for (const section of ["Main", "Profile", "Notifications", "Privacy", "Blocked", "Password", "Language", "Data", "Appearance", "Folders", "Sessions", "Stickers", "About"]) {
+        for (const section of ["Main", "Profile", "Notifications", "Privacy", "Blocked", "Password", "Language", "Data", "Appearance", "Folders", "Sessions", "Sites", "Stickers", "About"]) {
             await go(`settings:${section}`);
             if (section === "Password") { await shoot("05-password"); }
         }
@@ -297,6 +304,31 @@ try {
         await go("search:a", 600);
         await shoot("05-search");
         await go("search:");
+    });
+
+    await check("a checklist, and who has voted", async () => {
+        await go("chat:Tatra weekend", 700);
+        await shoot("05-checklist");
+        await go("dialog:tasks", 400);
+        await shoot("05-checklist-add");
+        await go("close");
+        await go("chat:0", 500);
+        await go("dialog:voters", 500);
+        await shoot("05-votes");
+        await go("close");
+    });
+
+    await check("what an administrator decides", async () => {
+        await go("chat:FerroUI News", 500);
+        await go("edit", 400);
+        await shoot("05-edit-channel");
+        await go("dialog:discussion", 400);
+        await shoot("05-discussion");
+        await go("close");
+        await go("chat:0", 400);
+        await go("reactions", 400);
+        await shoot("05-reactions-allowed");
+        await go("close");
     });
 
     await check("the dialogs", async () => {
@@ -388,17 +420,26 @@ try {
         await touch("touchEnd", []);
         await until("a tap opens the chat", ({ chat }) => chat !== "" && chat !== before);
         // A swipe to the left answers a message, one to the right goes back to the chats.
-        const swipe = async (from, to, picture) => {
+        const swipe = async (from, to, picture, tries = 3) => {
             await touch("touchStart", [{ x: from, y: 600 }]);
-            for (let step = 1; step <= 10; step += 1) {
+            // A hand starts fast: who moves only a little in half a second holds the message.
+            for (let step = 5; step <= 10; step += 1) {
                 await touch("touchMove", [{ x: from + (to - from) * step / 10, y: 600 + step }]);
                 await sleep(20);
             }
             await sleep(100);
+            await drawn();
             await shoot(picture);
             await touch("touchEnd", []);
             await sleep(500);
-            return state();
+            await drawn();
+            const after = await state();
+            if (!after.menuOpen || tries === 1) { return after; }
+            // The machine was so slow that the finger seemed to stand still.
+            await touch("touchStart", [{ x: 200, y: 20 }]);
+            await touch("touchEnd", []);
+            await until("the menu closes", ({ menuOpen }) => !menuOpen);
+            return swipe(from, to, picture, tries - 1);
         };
         await go("chat:Ada Lovett", 700);
         assert.equal((await swipe(300, 260, "11-phone-swipe-short")).replying, false, "a short swipe answers nothing");

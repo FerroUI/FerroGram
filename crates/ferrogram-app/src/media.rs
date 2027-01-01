@@ -402,6 +402,26 @@ pub fn ReactionFace(kind: ReactionKind, size: f64, ink: u32) -> Element {
     }
 }
 
+/// The mark beside a name: the picture its owner has chosen, or a star for Telegram Premium.
+#[component(rerender)]
+pub fn MarkOfName(mark: NameMark, size: f64, ink: u32) -> Element {
+    let picture = match mark {
+        NameMark::Picture(id) => small_sticker(id),
+        NameMark::Premium => None,
+    };
+    rsx! {
+        Decorator {
+            is_hit_test_visible: false,
+            vertical_alignment: VerticalAlignment::Center,
+            if picture.is_some() {
+                Decorator { width: size * 1.2, height: size * 1.2, Picture { source: picture, fit: Fit::Contain } }
+            } else {
+                Icon { path: icons::STAR, size, color: ink }
+            }
+        }
+    }
+}
+
 /// A file with its name and size. A press opens it, downloads it or stops the download.
 #[component(rerender)]
 pub fn FilePart(message: MessageRef, document: Document, outgoing: bool) -> Element {
@@ -704,6 +724,7 @@ pub fn PollPart(message: MessageRef, poll: Poll, outgoing: bool) -> Element {
         .collect();
     let can_retract = voted && !poll.closed && !poll.quiz;
     let show_vote = poll.multiple && !done;
+    let show_voters = poll.public_voters && done && poll.total_voters > 0 && message.id.server_id().is_some();
     let solution = if done && !poll.solution.is_empty() { poll.solution.clone() } else { String::new() };
     rsx! {
         StackPanel {
@@ -729,8 +750,85 @@ pub fn PollPart(message: MessageRef, poll: Poll, outgoing: bool) -> Element {
                         press: act(move || client().vote(peer, id, chosen.get_untracked())),
                     }
                 }
+                if show_voters {
+                    WordButton { text: "View votes", look: "link", press: act(move || ui().show(Dialog::Voters { peer, id })) }
+                }
                 if can_retract {
                     WordButton { text: "Retract vote", look: "link", press: act(move || client().vote(peer, id, Vec::new())) }
+                }
+            }
+        }
+    }
+}
+
+/// A list of tasks to tick off.
+#[component(rerender)]
+pub fn ChecklistPart(message: MessageRef, list: Checklist, outgoing: bool) -> Element {
+    let theme = theme();
+    let i = inks(theme, outgoing);
+    let (peer, id) = (message.peer, message.id);
+    let (may_mark, may_add) = (client().can_change_tasks(&message, false), client().can_change_tasks(&message, true));
+    let may_add = may_add && list.tasks.len() < ferrogram_client::MOST_TASKS;
+    let (finished, count) = (list.finished(), list.tasks.len());
+    let shared = list.others_finish && !(peer.is_user() && peer.bare() == client().me());
+    let rows: Vec<Element> = list
+        .tasks
+        .iter()
+        .map(|task| {
+            let (task_id, done) = (task.id, task.done_by.is_some());
+            let who = task.done_by.filter(|_| shared).map(|who| client().read(Part::CHATS, |store| store.peer_name(who)));
+            let text = words(task.text.clone(), Font::BODY, if done { i.second } else { i.text });
+            let text = if done { text.text_decorations(TextDecorations::strikethrough()) } else { text };
+            rsx! {
+                Button {
+                    key: task_id,
+                    class: "veil",
+                    corner_radius: Radius::CONTROL,
+                    is_hit_test_visible: may_mark,
+                    focusable: may_mark,
+                    horizontal_alignment: HorizontalAlignment::Stretch,
+                    horizontal_content_alignment: HorizontalAlignment::Stretch,
+                    on_click: move |_| client().mark_task(peer, id, task_id, !done),
+                    Grid {
+                        min_height: 34.0,
+                        column_definitions: "Auto,*",
+                        Decorator { margin: (0.0, 0.0, 10.0, 0.0), CheckMark { on: done, size: 19.0 } }
+                        StackPanel {
+                            Grid.column: 1,
+                            vertical_alignment: VerticalAlignment::Center,
+                            margin: (0.0, 5.0),
+                            { text }
+                            if let Some(who) = who {
+                                { line(who, Font::CAPTION, i.second) }
+                            }
+                        }
+                    }
+                }
+            }
+        })
+        .collect();
+    rsx! {
+        StackPanel {
+            min_width: 250.0,
+            spacing: 2.0,
+            margin: (0.0, 2.0, 0.0, 4.0),
+            { words(list.title.clone(), Font::TITLE, i.text).font_weight(FontWeight::SemiBold) }
+            { line(if list.others_finish { "Group checklist" } else { "Checklist" }, Font::CAPTION, i.second).margin((0.0, 0.0, 0.0, 4.0)) }
+            { in_order(rows) }
+            Border {
+                height: 4.0,
+                corner_radius: 2.0,
+                margin: (0.0, 6.0, 0.0, 0.0),
+                background: color(i.part),
+                ShareBar { part: finished as f64 / count.max(1) as f64, ink: i.accent }
+            }
+            StackPanel {
+                orientation: Orientation::Horizontal,
+                spacing: 10.0,
+                margin: (0.0, 4.0, 0.0, 0.0),
+                { line(format!("{finished} of {count} done"), Font::CAPTION, i.second) }
+                if may_add {
+                    WordButton { text: "Add a task", look: "link", press: act(move || ui().show(Dialog::Tasks { peer, id })) }
                 }
             }
         }
@@ -964,6 +1062,7 @@ pub fn MediaPart(message: MessageRef, most: f64, corners: Corners) -> Element {
         },
         Some(Media::WebPage(page)) => rsx! { WebPagePart { message: message.clone(), page, outgoing, most } },
         Some(Media::Poll(poll)) => rsx! { PollPart { message: message.clone(), poll, outgoing } },
+        Some(Media::Checklist(list)) => rsx! { ChecklistPart { message: message.clone(), list, outgoing } },
         Some(Media::Contact { first_name, last_name, phone, user }) => {
             let name = format!("{first_name} {last_name}").trim().to_string();
             let action = user.map(|peer| ("Send message".to_string(), act(move || ui().open_peer(peer))));

@@ -104,6 +104,13 @@ fn color(object: &TlObject, id: i64) -> i32 {
     object.obj("color").and_then(|color| color.int("color")).unwrap_or((id.rem_euclid(7)) as i32)
 }
 
+/// The picture somebody has chosen to stand beside their name, while it lasts.
+pub fn emoji_status(object: Option<&TlObject>) -> Option<i64> {
+    let object = object?;
+    let over = object.int("until").is_some_and(|until| i64::from(until) <= time::now());
+    object.long("document_id").filter(|_| !over)
+}
+
 pub fn user(object: &TlObject) -> Option<User> {
     if object.name != "user" {
         return None;
@@ -125,6 +132,7 @@ pub fn user(object: &TlObject) -> Option<User> {
         is_bot: object.flag("bot"),
         is_verified: object.flag("verified"),
         is_premium: object.flag("premium"),
+        status: emoji_status(object.obj("emoji_status")),
         is_scam: object.flag("scam") || object.flag("fake"),
         is_deleted: object.flag("deleted"),
         is_blocked: false,
@@ -211,6 +219,7 @@ pub fn chat(object: &TlObject) -> Option<(Chat, bool)> {
             chat.photo = peer_photo(peer, object.obj("photo"));
             chat.admin = object.obj("admin_rights").map(admin_rights);
             chat.default_restrictions = object.obj("default_banned_rights").map(restrictions).unwrap_or_default();
+            chat.moved_to = object.obj("migrated_to").and_then(|to| to.long("channel_id")).map(PeerId::channel);
             Some((chat, false))
         }
         "channel" | "channelForbidden" => {
@@ -222,7 +231,10 @@ pub fn chat(object: &TlObject) -> Option<(Chat, bool)> {
             chat.creator = object.flag("creator");
             chat.left = object.flag("left") || object.name == "channelForbidden";
             chat.join_to_send = object.flag("join_to_send");
+            chat.join_by_request = object.flag("join_request");
+            chat.signatures = object.flag("signatures");
             chat.verified = object.flag("verified");
+            chat.status = emoji_status(object.obj("emoji_status"));
             chat.scam = object.flag("scam") || object.flag("fake");
             chat.forum = object.flag("forum");
             chat.protected = object.flag("noforwards");
@@ -332,7 +344,8 @@ pub fn rich_text(body: &str, entities: &[TlValue]) -> RichText {
 }
 
 /// The entities of a text for the server, or nothing when it finds them itself.
-pub fn entities_tl(body: &RichText) -> Option<Vec<Tl>> {
+/// The form of a text on the wire. A person who is named needs what `person` makes of their id.
+pub fn entities_tl(body: &RichText, person: impl Fn(i64) -> Tl) -> Option<Vec<Tl>> {
     let entities: Vec<Tl> = body
         .entities
         .iter()
@@ -348,6 +361,7 @@ pub fn entities_tl(body: &RichText) -> Option<Vec<Tl>> {
                 EntityKind::Quote => "messageEntityBlockquote",
                 EntityKind::TextUrl(_) => "messageEntityTextUrl",
                 EntityKind::CustomEmoji(_) => "messageEntityCustomEmoji",
+                EntityKind::MentionUser(_) => "inputMessageEntityMentionName",
                 _ => return None,
             };
             let offset = utf16_len(&body.text[..entity.start]) as i32;
@@ -357,6 +371,7 @@ pub fn entities_tl(body: &RichText) -> Option<Vec<Tl>> {
                 EntityKind::Pre(language) => value.arg("language", language),
                 EntityKind::TextUrl(link) => value.arg("url", text::with_scheme(link)),
                 EntityKind::CustomEmoji(id) => value.arg("document_id", *id),
+                EntityKind::MentionUser(id) => value.arg("user_id", person(*id)),
                 _ => value,
             })
         })
@@ -570,6 +585,14 @@ pub fn pack_waveform(values: &[u8]) -> Vec<u8> {
     packed
 }
 
+pub fn task(object: &TlObject) -> Task {
+    Task {
+        id: object.int("id").unwrap_or(0),
+        text: text_with_entities(object.obj("title")).text,
+        ..Task::default()
+    }
+}
+
 pub fn poll(object: &TlObject, results: Option<&TlObject>) -> Option<Poll> {
     let mut poll = Poll {
         id: object.long("id")?,
@@ -698,9 +721,17 @@ pub fn media(object: &TlObject, date: i64) -> Option<Media> {
         "messageMediaGiveaway" | "messageMediaGiveawayResults" => unsupported("Giveaway"),
         "messageMediaPaidMedia" => unsupported("Paid media"),
         "messageMediaToDo" => {
-            let list = object.obj("todo");
-            let title = text_with_entities(list.and_then(|list| list.obj("title"))).text;
-            Some(Media::Unsupported(format!("Checklist: {title}")))
+            let list = object.obj("todo")?;
+            let mut out = Checklist {
+                title: text_with_entities(list.obj("title")).text,
+                tasks: objects(list, "list").map(task).collect(),
+                others_add: list.flag("others_can_append"),
+                others_finish: list.flag("others_can_complete"),
+            };
+            for done in objects(object, "completions") {
+                out.mark(done.int("id").unwrap_or(0), peer_of(done, "completed_by"), done.int("date").unwrap_or(0).into());
+            }
+            Some(Media::Checklist(out))
         }
         "messageMediaVideoStream" => unsupported("Live stream"),
         _ => unsupported("Unsupported message"),
@@ -751,6 +782,37 @@ pub fn reaction_kind(object: &TlObject) -> Option<ReactionKind> {
         "reactionPaid" => ReactionKind::Paid,
         _ => return None,
     })
+}
+
+pub fn reaction_tl(kind: &ReactionKind) -> Tl {
+    match kind {
+        ReactionKind::Emoji(emoji) => tl("reactionEmoji").arg("emoticon", emoji),
+        ReactionKind::Custom(id) => tl("reactionCustomEmoji").arg("document_id", *id),
+        ReactionKind::Paid => tl("reactionPaid"),
+    }
+}
+
+/// Somebody reacted since the user last looked.
+pub fn has_new_reaction(object: &TlObject) -> bool {
+    objects(object, "recent_reactions").any(|reaction| reaction.flag("unread"))
+}
+
+pub fn allowed_reactions(object: &TlObject) -> AllowedReactions {
+    match object.name {
+        "chatReactionsAll" => AllowedReactions::All,
+        "chatReactionsSome" => AllowedReactions::Some(objects(object, "reactions").filter_map(reaction_kind).collect()),
+        _ => AllowedReactions::None,
+    }
+}
+
+pub fn allowed_reactions_tl(allowed: &AllowedReactions) -> Tl {
+    match allowed {
+        AllowedReactions::All => tl("chatReactionsAll").flag("allow_custom", true),
+        AllowedReactions::Some(kinds) => {
+            tl("chatReactionsSome").arg("reactions", kinds.iter().map(reaction_tl).collect::<Vec<Tl>>())
+        }
+        AllowedReactions::None => tl("chatReactionsNone"),
+    }
 }
 
 pub fn reactions(object: &TlObject) -> Vec<Reaction> {
@@ -859,6 +921,7 @@ pub fn message(object: &TlObject, store: &Store) -> Option<Message> {
         .unwrap_or_default();
     out.album = object.long("grouped_id");
     out.reactions = object.obj("reactions").map(reactions).unwrap_or_default();
+    out.new_reaction = out.outgoing && object.obj("reactions").is_some_and(has_new_reaction);
     out.views = object.int("views").unwrap_or(0);
     out.forwards = object.int("forwards").unwrap_or(0);
     out.comments = object
@@ -1007,7 +1070,19 @@ fn service_text(action: &TlObject, actor: &str, sender: Option<PeerId>, store: &
         "messageActionSuggestProfilePhoto" => format!("{actor} suggested a profile photo"),
         "messageActionGeoProximityReached" => "A user is nearby".into(),
         "messageActionRequestedPeer" | "messageActionRequestedPeerSentMe" => "A chat was shared with the bot".into(),
-        "messageActionTodoCompletions" | "messageActionTodoAppendTasks" => format!("{actor} changed the checklist"),
+        "messageActionTodoCompletions" => {
+            let count = |field| action.vec(field).len();
+            match (count("completed"), count("incompleted")) {
+                (1, 0) => format!("{actor} finished a task"),
+                (0, 1) => format!("{actor} opened a task again"),
+                (done, 0) => format!("{actor} finished {done} tasks"),
+                _ => format!("{actor} changed the checklist"),
+            }
+        }
+        "messageActionTodoAppendTasks" => match action.vec("list").len() {
+            1 => format!("{actor} added a task"),
+            count => format!("{actor} added {count} tasks"),
+        },
         "messageActionEmpty" => String::new(),
         _ => format!("{actor} changed the chat"),
     }
@@ -1428,15 +1503,20 @@ mod tests {
     #[test]
     fn entities_go_to_the_server_in_its_units() {
         let body = text::parse_markup("😀 **bold** [site](ferroui.com)");
-        let entities = entities_tl(&body).unwrap();
+        let nobody = |_: i64| tl("inputUserEmpty");
+        let entities = entities_tl(&body, nobody).unwrap();
         let first = entities[0].clone().into_object();
         assert_eq!(("messageEntityBold", Some(3), Some(4)), (first.name, first.int("offset"), first.int("length")));
         let second = entities[1].clone().into_object();
         assert_eq!(Some("https://ferroui.com"), second.str("url"));
-        assert!(entities_tl(&text::parse_markup("see https://ferroui.com")).is_none());
+        assert!(entities_tl(&text::parse_markup("see https://ferroui.com"), nobody).is_none());
         // A picture in the text goes there and back.
+        let named = text::parse_markup("ask [Ada](tg://user?id=7)");
+        let sent = entities_tl(&named, |id| tl("inputUser").arg("user_id", id).arg("access_hash", 3i64)).unwrap();
+        let sent = sent.into_iter().next().unwrap().into_object();
+        assert_eq!(("inputMessageEntityMentionName", Some(7)), (sent.name, sent.obj("user_id").and_then(|user| user.long("user_id"))));
         let body = text::parse_markup("so ![😎](tg://emoji?id=77)");
-        let sent: Vec<TlValue> = entities_tl(&body).unwrap().into_iter().map(|one| TlValue::Object(one.into_object())).collect();
+        let sent: Vec<TlValue> = entities_tl(&body, nobody).unwrap().into_iter().map(|one| TlValue::Object(one.into_object())).collect();
         assert_eq!(body, rich_text(&body.text, &sent));
     }
 

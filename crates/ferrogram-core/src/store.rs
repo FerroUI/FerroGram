@@ -34,9 +34,15 @@ pub struct Store {
     pub contacts: Vec<i64>,
     pub blocked: Vec<i64>,
     pub sessions: Vec<Session>,
+    pub sites: Vec<Site>,
+    /// The days after which the account ends when it is not used, or 0 when that is not known.
+    pub account_days: i32,
+    /// The timer of the messages in new chats, in seconds.
+    pub new_chats_delete: i32,
     pub privacy: BTreeMap<PrivacyKey, PrivacyRule>,
     pub sticker_sets: Vec<StickerSet>,
     pub recent_stickers: Vec<Document>,
+    pub favorite_stickers: Vec<Document>,
     pub saved_gifs: Vec<Document>,
     pub stories: Vec<PeerStories>,
     /// The texts that are shown in the language of the user.
@@ -60,6 +66,15 @@ impl Store {
     }
 
     // ---- Peers ------------------------------------------------------------------------------
+
+    /// The mark beside the name of somebody. The saved messages have none.
+    pub fn name_mark(&self, peer: PeerId) -> Option<NameMark> {
+        if !peer.is_user() {
+            return self.chats.get(&peer)?.status.map(NameMark::Picture);
+        }
+        let user = self.users.get(&peer.bare()).filter(|user| !user.is_self && !user.is_deleted)?;
+        user.status.map(NameMark::Picture).or(user.is_premium.then_some(NameMark::Premium))
+    }
 
     /// Takes a user from the server. What a partial user lacks stays as it was known.
     pub fn upsert_user(&mut self, mut user: User) {
@@ -103,11 +118,16 @@ impl Store {
                 known.username = chat.username;
                 known.photo = chat.photo;
                 known.verified = chat.verified;
+                known.status = chat.status;
                 known.scam = chat.scam;
                 known.forum = chat.forum;
                 known.protected = chat.protected;
                 known.kind = chat.kind;
                 known.color = chat.color;
+                if chat.moved_to.is_some() {
+                    known.moved_to = chat.moved_to;
+                    known.listed = false;
+                }
                 if !partial {
                     if chat.access_hash != 0 {
                         known.access_hash = chat.access_hash;
@@ -115,6 +135,8 @@ impl Store {
                     known.creator = chat.creator;
                     known.left = chat.left;
                     known.join_to_send = chat.join_to_send;
+                    known.join_by_request = chat.join_by_request;
+                    known.signatures = chat.signatures;
                     known.admin = chat.admin;
                     known.restrictions = chat.restrictions;
                     known.default_restrictions = chat.default_restrictions;
@@ -596,6 +618,7 @@ impl Store {
             chat.unread = 0;
             chat.unread_mark = false;
             chat.unread_mentions = 0;
+            chat.unread_reactions = 0;
             chat.pinned_messages.clear();
         }
     }
@@ -618,9 +641,6 @@ impl Store {
             chat.read_inbox_max = chat.read_inbox_max.max(max_id);
             let at_end = chat.top_message.as_ref().is_none_or(|top| top.id <= MessageId::server(max_id));
             chat.unread = still_unread.or(rest).filter(|_| !at_end || still_unread.is_some()).unwrap_or(0);
-            if chat.unread == 0 {
-                chat.unread_reactions = 0;
-            }
             chat.unread_mark = false;
         }
     }

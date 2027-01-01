@@ -124,6 +124,11 @@ impl Client {
             .arg("access_hash", store.users.get(&id).map_or(0, |user| user.access_hash))
     }
 
+    /// What the server needs to know about the format of a text.
+    pub(crate) fn entities(&self, body: &RichText) -> Option<Vec<Tl>> {
+        convert::entities_tl(body, |user| self.input_user(user))
+    }
+
     pub(crate) fn input_channel(&self, peer: PeerId) -> Tl {
         tl("inputChannel")
             .arg("channel_id", peer.bare())
@@ -363,18 +368,16 @@ impl Client {
     pub fn read_up_to(&self, key: ThreadKey, id: MessageId) {
         let Some(max) = id.server_id() else { return };
         self.saw_posts(key, id);
-        self.saw_mentions(key, id);
-        let (needed, reactions) = {
+        let needed = {
             let store = self.store.borrow();
             let Some(chat) = store.chats.get(&key.peer) else { return };
-            let needed = match key.topic {
+            match key.topic {
                 Some(_) => {
                     let (unread, read) = store.reading(key);
                     read < max || unread > 0
                 }
                 None => chat.read_inbox_max < max || chat.unread_mark || chat.unread > 0 && chat.read_inbox_max <= max,
-            };
-            (needed, chat.unread_reactions > 0)
+            }
         };
         if !needed {
             return;
@@ -414,14 +417,6 @@ impl Client {
                 client.used_numbers(key.peer, &value);
             }
         });
-        if reactions {
-            let query = call("messages.readReactions").arg("peer", self.input_peer(key.peer));
-            self.try_ask(query, move |client, answer| {
-                if let Ok(value) = answer {
-                    client.used_numbers(key.peer, &value);
-                }
-            });
-        }
     }
 
     /// Tells the others that the user is writing, at most every five seconds.
@@ -466,7 +461,7 @@ impl Client {
                 .arg("reply_to", self.input_reply(key, &SendOptions { reply_to, ..SendOptions::default() }))
                 .arg("peer", self.input_peer(key.peer))
                 .arg("message", &body.text)
-                .arg("entities", convert::entities_tl(&body));
+                .arg("entities", self.entities(&body));
             self.try_ask(query, |_, _| {});
         }
     }
@@ -502,6 +497,9 @@ impl Client {
             message.post = true;
             message.sender = Some(chat.id);
             message.sender_name = chat.title.clone();
+        } else if let Some(who) = store.chats.get(&key.peer).and_then(|chat| chat.writes_as) {
+            message.sender = Some(who);
+            message.sender_name = store.peer_name(who);
         }
         message.reply = options.reply_to.map(|id| {
             let answered = store.message(key.peer, id);
@@ -576,7 +574,7 @@ impl Client {
             .arg("reply_to", self.input_reply(message.key(), &options))
             .arg("message", &message.body.text)
             .arg("random_id", message.random_id)
-            .arg("entities", convert::entities_tl(&message.body))
+            .arg("entities", self.entities(&message.body))
             .arg("schedule_date", options.schedule.map(|date| date as i32));
         self.post(query, vec![message.random_id], options.schedule.is_some());
     }
@@ -708,7 +706,7 @@ impl Client {
             .arg("media", media)
             .arg("message", &message.body.text)
             .arg("random_id", message.random_id)
-            .arg("entities", convert::entities_tl(&message.body))
+            .arg("entities", self.entities(&message.body))
             .arg("schedule_date", options.schedule.map(|date| date as i32));
         self.post(query, vec![message.random_id], options.schedule.is_some());
     }
@@ -735,7 +733,7 @@ impl Client {
                         .arg("media", media)
                         .arg("random_id", message.random_id)
                         .arg("message", &message.body.text)
-                        .arg("entities", convert::entities_tl(&message.body))
+                        .arg("entities", self.entities(&message.body))
                 })
                 .collect();
             let query = call("messages.sendMultiMedia")
@@ -890,7 +888,7 @@ impl Client {
         self.send_media(key, Media::Poll(shown), input, options);
     }
 
-    fn send_media(&self, key: ThreadKey, media: Media, input: Tl, options: SendOptions) {
+    pub(crate) fn send_media(&self, key: ThreadKey, media: Media, input: Tl, options: SendOptions) {
         let mut message = self.outgoing(key, &options);
         message.media = Some(media);
         self.show_outgoing(message.clone(), &options);
@@ -972,7 +970,7 @@ impl Client {
             .arg("peer", self.input_peer(peer))
             .arg("id", id.server_id().unwrap_or(0))
             .arg("message", &body.text)
-            .arg("entities", convert::entities_tl(&body))
+            .arg("entities", self.entities(&body))
             .arg("schedule_date", message.scheduled.then_some(message.date as i32));
         self.try_ask(query, move |client, answer| match answer {
             Ok(value) => client.apply_updates(&value),
@@ -1109,11 +1107,7 @@ impl Client {
         }
         let list: Vec<Tl> = chosen
             .iter()
-            .map(|kind| match kind {
-                ReactionKind::Emoji(emoji) => tl("reactionEmoji").arg("emoticon", emoji),
-                ReactionKind::Custom(id) => tl("reactionCustomEmoji").arg("document_id", *id),
-                ReactionKind::Paid => tl("reactionPaid"),
-            })
+            .map(convert::reaction_tl)
             .collect();
         let query = call("messages.sendReaction")
             .flag("add_to_recent", !list.is_empty())

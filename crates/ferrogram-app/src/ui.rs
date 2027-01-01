@@ -41,6 +41,7 @@ pub enum Section {
     Appearance,
     Folders,
     Sessions,
+    Sites,
     Stickers,
     About,
 }
@@ -53,6 +54,7 @@ pub enum RightPage {
     AddMembers(PeerId),
     Edit(PeerId),
     Permissions(PeerId),
+    Reactions(PeerId),
     Member(PeerId, i64),
     /// The links to join a chat, and those who ask to.
     Links(PeerId),
@@ -68,6 +70,7 @@ impl RightPage {
             | Self::AddMembers(peer)
             | Self::Edit(peer)
             | Self::Permissions(peer)
+            | Self::Reactions(peer)
             | Self::Links(peer)
             | Self::Requests(peer)
             | Self::Member(peer, _) => peer,
@@ -96,6 +99,13 @@ pub enum Dialog {
     Share(String),
     Files { key: ThreadKey, files: Vec<PickedFile> },
     Poll(ThreadKey),
+    Checklist(ThreadKey),
+    /// More tasks for a checklist.
+    Tasks { peer: PeerId, id: MessageId },
+    /// Who has voted for what.
+    Voters { peer: PeerId, id: MessageId },
+    /// The group that discusses a channel.
+    Discussion(PeerId),
     Contact(ThreadKey),
     Location(ThreadKey),
     NewContact,
@@ -131,8 +141,22 @@ pub struct Viewing {
     /// The pictures and videos to step through, oldest first.
     pub items: Vec<MessageRef>,
     pub at: usize,
-    /// A photo that belongs to no message.
-    pub photo: Option<(FileRef, String)>,
+    /// The photos that belong to no message, such as the ones of a profile.
+    pub photos: Vec<LoosePhoto>,
+}
+
+impl Viewing {
+    pub fn count(&self) -> usize {
+        self.items.len().max(self.photos.len())
+    }
+}
+
+/// A photo with its name, and the time when it is known.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoosePhoto {
+    pub file: FileRef,
+    pub title: String,
+    pub date: i64,
 }
 
 /// What is being written to a chat.
@@ -701,11 +725,34 @@ impl Ui {
         if message.is_voice() {
             client.heard(message.peer, &[message.id]);
         }
-        self.viewing.set(Some(Viewing { items, at, photo: None }));
+        self.viewing.set(Some(Viewing { items, at, photos: Vec::new() }));
     }
 
     pub fn view_photo(&self, file: FileRef, title: String) {
-        self.viewing.set(Some(Viewing { items: Vec::new(), at: 0, photo: Some((file, title)) }));
+        self.viewing.set(Some(Viewing { items: Vec::new(), at: 0, photos: vec![LoosePhoto { file, title, date: 0 }] }));
+    }
+
+    /// Shows the photo of a profile, and the ones before it as soon as they are known.
+    pub fn view_profile(&self, peer: PeerId) {
+        let client = client();
+        let photo = client.store.borrow().peer_photo(peer);
+        let Some(photo) = photo else { return };
+        let title = client.chat_title(peer);
+        self.view_photo(photo.big.clone(), title.clone());
+        if !peer.is_user() {
+            return;
+        }
+        let viewing = self.viewing;
+        client.profile_photos(peer.bare(), move |found| {
+            viewing.update(|viewing| {
+                let Some(viewing) = viewing.as_mut().filter(|viewing| viewing.photos.first().is_some_and(|first| first.file == photo.big)) else { return };
+                if let Some((_, date)) = found.first() {
+                    viewing.photos[0].date = *date;
+                }
+                let older = found.into_iter().skip(1);
+                viewing.photos.extend(older.map(|(photo, date)| LoosePhoto { file: photo.full.file, title: title.clone(), date }));
+            });
+        });
     }
 
     /// Opens a document: a preview in a tab, or in the viewer when it is a picture.
@@ -833,6 +880,14 @@ impl Ui {
                 let (login, account) = before.replace(now);
                 if now.0 && !login || now.1 != account {
                     untrack(|| ui().reset());
+                }
+            });
+            // A group that became a larger one goes on under its new address.
+            effect(move || {
+                let Some(key) = ui().current() else { return };
+                let moved = client().read(Part::CHATS, |store| store.chats.get(&key.peer).and_then(|chat| chat.moved_to));
+                if let Some(moved) = moved {
+                    untrack(|| ui().open_peer(moved));
                 }
             });
             effect(move || {

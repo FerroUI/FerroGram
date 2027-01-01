@@ -16,6 +16,7 @@ struct RowLook {
     title: String,
     kind: &'static str,
     verified: bool,
+    beside: Option<NameMark>,
     muted: bool,
     pinned: bool,
     time: String,
@@ -71,6 +72,7 @@ fn row_look(store: &Store, peer: PeerId, folder: i32, now: i64) -> Option<RowLoo
             _ => "",
         },
         verified: chat.verified || store.users.get(&peer.bare()).is_some_and(|user| peer.is_user() && user.is_verified),
+        beside: store.name_mark(peer),
         muted: chat.is_muted(now),
         pinned: store.is_pinned_in(chat, folder),
         time: match draft.map(|draft| draft.date).max(message.map(|message| message.date)) {
@@ -150,7 +152,14 @@ pub fn ChatRow(peer: PeerId, folder: i32) -> Element {
                         Grid {
                             Grid.column: 1,
                             column_definitions: "Auto,Auto,Auto,*",
-                            { strong(look.title.clone(), Font::BODY, ink).max_width(190.0) }
+                            StackPanel {
+                                orientation: Orientation::Horizontal,
+                                spacing: 4.0,
+                                { strong(look.title.clone(), Font::BODY, ink).max_width(if look.beside.is_some() { 172.0 } else { 190.0 }) }
+                                if let Some(mark) = look.beside {
+                                    crate::media::MarkOfName { mark, size: 14.0, ink: lively }
+                                }
+                            }
                             if look.verified {
                                 Decorator { Grid.column: 1, margin: (4.0, 0.0, 0.0, 0.0), Icon { path: icons::SHIELD, size: 14.0, color: lively } }
                             }
@@ -231,7 +240,7 @@ pub fn chat_menu(peer: PeerId, folder: i32) -> Vec<Entry> {
     let store = client.store.borrow();
     let Some(chat) = store.chats.get(&peer) else { return Vec::new() };
     let pinned = store.is_pinned_in(chat, folder);
-    let (muted, archived, unread) = (chat.is_muted(now), chat.archived, chat.has_unread());
+    let (muted, archived, unread) = (chat.is_muted(now), chat.archived, chat.has_unread() || chat.unread_mentions + chat.unread_reactions > 0);
     let mut entries = Vec::new();
     if !ui().is_phone() {
         entries.push(entry(icons::OPEN, "Open in new tab", move || ui().open_in_tab(ThreadKey::chat(peer))));

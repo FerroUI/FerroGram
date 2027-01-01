@@ -6,6 +6,7 @@
 //! the actions. The demo workspace uses the same store and the same actions; only the calls to the
 //! server are left out.
 
+mod account_settings;
 mod accounts;
 mod actions;
 mod bots;
@@ -14,6 +15,7 @@ pub mod convert;
 mod custom_emoji;
 mod demo;
 mod files;
+mod group_settings;
 pub mod host;
 mod invites;
 mod login;
@@ -23,6 +25,7 @@ mod peer_actions;
 mod reading;
 mod settings;
 mod stories;
+mod tasks;
 #[cfg(test)]
 mod tests;
 mod updates;
@@ -30,14 +33,16 @@ mod updates;
 pub use accounts::{Account, Accounts, MOST_ACCOUNTS};
 pub use actions::{upload_key, MediaKind, SearchResult, SendOptions};
 pub use files::{FileState, Files};
+pub use group_settings::GroupSwitch;
 pub use invites::InviteRules;
 pub use login::{CodeKind, LoginState, LoginStep};
 pub use net::LinkState;
 pub use password::PasswordState;
 pub use peer_actions::{Invite, LinkTarget};
-pub use reading::LANGUAGES;
+pub use reading::{Unseen, LANGUAGES};
 pub use settings::{PanelPlace, Settings, ThemeChoice};
 pub use stories::StoryViewer;
+pub use tasks::{MOST_TASKS, TASK_LENGTH};
 
 use ferrogram_core::{time, MessageId, PeerId, Store, ThreadKey};
 use ferrogram_mtproto::{MtProtoSession, RpcError, Tl, TlValue};
@@ -484,6 +489,12 @@ pub fn explain(error: &RpcError) -> String {
         "STORIES_TOO_MUCH" => "You have posted as many stories as Telegram allows at once.",
         "STORY_PERIOD_INVALID" => "This time is only for Telegram Premium.",
         name if name.starts_with("STORY_SEND_FLOOD") => "You have posted as many stories as Telegram allows for now.",
+        "TODO_ITEMS_EMPTY" | "TODO_ITEM_INVALID" => "A checklist needs at least one task.",
+        "TODO_NOT_MODIFIED" => "Nothing was changed.",
+        "CHAT_DISCUSSION_UNALLOWED" | "CHAT_TODO_FORBIDDEN" => "This is not allowed here.",
+        "MEGAGROUP_PREHISTORY_HIDDEN" => "New members have to see the earlier messages of the group first.",
+        "LINK_NOT_MODIFIED" => "Nothing was changed.",
+        "SEND_AS_PEER_INVALID" => "You cannot write as this here.",
         "PREMIUM_ACCOUNT_REQUIRED" => "This is only for Telegram Premium.",
         "TRANSLATE_REQ_QUOTA_EXCEEDED" => "Too many translations. Try again later.",
         "TRANSLATIONS_DISABLED" | "TO_LANG_INVALID" => "Telegram cannot translate to this language.",

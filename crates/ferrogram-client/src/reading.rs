@@ -13,6 +13,13 @@ const SMALL_GROUP: i32 = 100;
 /// How long Telegram remembers who has read a message.
 const REMEMBERED: i64 = 7 * 86_400;
 
+/// What can wait for the user in a chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unseen {
+    Mentions,
+    Reactions,
+}
+
 /// The languages of the translations, by their codes.
 pub const LANGUAGES: [(&str, &str); 24] = [
     ("en", "English"),
@@ -108,40 +115,72 @@ impl Client {
         if news.is_empty() || !self.is_live() {
             return;
         }
+        self.tell_seen(peer, news);
+    }
+
+    /// The messages between two are on the screen: what they say about the user was seen.
+    pub fn saw(&self, key: ThreadKey, first: MessageId, last: MessageId) {
+        let (mentions, reactions) = {
+            let store = self.store.borrow();
+            let Some(thread) = store.thread(key).filter(|_| first <= last) else { return };
+            let (mut mentions, mut reactions) = (Vec::new(), Vec::new());
+            for (id, message) in thread.messages.range(first..=last) {
+                if message.mentioned && message.unheard && !message.is_voice() {
+                    mentions.push(*id);
+                }
+                if message.new_reaction {
+                    reactions.push(*id);
+                }
+            }
+            (mentions, reactions)
+        };
+        if !mentions.is_empty() {
+            self.heard(key.peer, &mentions);
+        }
+        if !reactions.is_empty() {
+            self.see_reactions(key.peer, &reactions);
+        }
+    }
+
+    /// Tells that the reactions to some messages were seen.
+    pub fn see_reactions(&self, peer: PeerId, ids: &[MessageId]) {
+        let news: Vec<i32> = self.change(Part::MESSAGES.and(Part::CHATS), |store| {
+            let new = |id: &&MessageId| store.message(peer, **id).is_some_and(|message| message.new_reaction);
+            let seen: Vec<MessageId> = ids.iter().filter(new).copied().collect();
+            for &id in &seen {
+                store.update_message(peer, id, |message| message.new_reaction = false);
+            }
+            if let Some(chat) = store.chats.get_mut(&peer) {
+                chat.unread_reactions = (chat.unread_reactions - seen.len() as i32).max(0);
+            }
+            seen.into_iter().filter_map(MessageId::server_id).collect()
+        });
+        if !news.is_empty() && self.is_live() {
+            self.tell_seen(peer, news);
+        }
+    }
+
+    fn tell_seen(&self, peer: PeerId, ids: Vec<i32>) {
         let query = match peer.is_channel() {
             true => call("channels.readMessageContents").arg("channel", self.input_channel(peer)),
             false => call("messages.readMessageContents"),
         };
-        self.try_ask(query.arg("id", news), move |client, answer| {
+        self.try_ask(query.arg("id", ids), move |client, answer| {
             if let Ok(value) = answer {
                 client.used_numbers(peer, &value);
             }
         });
     }
 
-    /// The mentions among the messages up to one were seen.
-    pub(crate) fn saw_mentions(&self, key: ThreadKey, up_to: MessageId) {
-        let ids: Vec<MessageId> = {
-            let store = self.store.borrow();
-            let Some(thread) = store.thread(key) else { return };
-            thread
-                .messages
-                .range(..=up_to)
-                .rev()
-                .take(POSTS)
-                .filter(|(_, message)| message.mentioned && message.unheard && !message.is_voice())
-                .map(|(id, _)| *id)
-                .collect()
+    /// Finds the oldest message that mentions the user, or has a reaction to one of theirs, that
+    /// was not seen.
+    pub fn next_unseen(&self, key: ThreadKey, what: Unseen, done: impl FnOnce(MessageId) + 'static) {
+        let waits = move |message: &MessageRef| match what {
+            Unseen::Mentions => message.mentioned && message.unheard,
+            Unseen::Reactions => message.new_reaction,
         };
-        if !ids.is_empty() {
-            self.heard(key.peer, &ids);
-        }
-    }
-
-    /// Finds the oldest message that mentions the user and was not seen.
-    pub fn next_mention(&self, key: ThreadKey, done: impl FnOnce(MessageId) + 'static) {
         let known = self.store.borrow().thread(key).and_then(|thread| {
-            thread.messages.values().find(|message| message.mentioned && message.unheard).map(|message| message.id)
+            thread.messages.values().find(|message| waits(message)).map(|message| message.id)
         });
         if !self.is_live() {
             if let Some(id) = known {
@@ -149,7 +188,11 @@ impl Client {
             }
             return;
         }
-        let query = call("messages.getUnreadMentions")
+        let name = match what {
+            Unseen::Mentions => "messages.getUnreadMentions",
+            Unseen::Reactions => "messages.getUnreadReactions",
+        };
+        let query = call(name)
             .arg("peer", self.input_peer(key.peer))
             .arg("top_msg_id", key.topic.filter(|&topic| topic > 1))
             .arg("offset_id", 1)
@@ -163,11 +206,54 @@ impl Client {
             match found {
                 Some(id) => done(id),
                 // The number was out of date.
-                None => client.change(Part::CHATS, |store| {
-                    if let Some(chat) = store.chats.get_mut(&key.peer) {
-                        chat.unread_mentions = 0;
-                    }
-                }),
+                None => client.forget_unseen(key.peer, what),
+            }
+        });
+    }
+
+    fn forget_unseen(&self, peer: PeerId, what: Unseen) {
+        self.change(Part::CHATS, |store| {
+            let Some(chat) = store.chats.get_mut(&peer) else { return };
+            match what {
+                Unseen::Mentions => chat.unread_mentions = 0,
+                Unseen::Reactions => chat.unread_reactions = 0,
+            }
+        });
+    }
+
+    /// Marks every mention of the user, or every reaction to their messages, as seen.
+    pub fn see_all(&self, key: ThreadKey, what: Unseen) {
+        self.forget_unseen(key.peer, what);
+        self.change(Part::MESSAGES, |store| {
+            let ids: Vec<MessageId> = store
+                .thread(key)
+                .map(|thread| {
+                    let waits = thread.messages.values().filter(|message| match what {
+                        Unseen::Mentions => message.mentioned && message.unheard,
+                        Unseen::Reactions => message.new_reaction,
+                    });
+                    waits.map(|message| message.id).collect()
+                })
+                .unwrap_or_default();
+            for id in ids {
+                store.update_message(key.peer, id, |message| match what {
+                    Unseen::Mentions => message.unheard = false,
+                    Unseen::Reactions => message.new_reaction = false,
+                });
+            }
+        });
+        if !self.is_live() {
+            return;
+        }
+        let name = match what {
+            Unseen::Mentions => "messages.readMentions",
+            Unseen::Reactions => "messages.readReactions",
+        };
+        let query =
+            call(name).arg("peer", self.input_peer(key.peer)).arg("top_msg_id", key.topic.filter(|&topic| topic > 1));
+        self.try_ask(query, move |client, answer| {
+            if let Ok(value) = answer {
+                client.used_numbers(key.peer, &value);
             }
         });
     }

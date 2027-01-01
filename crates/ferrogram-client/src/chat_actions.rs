@@ -1,9 +1,9 @@
 //! What the user does with chats: the list, folders, topics, groups and channels.
 
-use crate::convert::{self, objects};
+use crate::convert::{self, objects, peer_of};
 use crate::host::PickedFile;
 use crate::updates::pin_chat;
-use crate::{explain, Client, Part};
+use crate::{explain, Client, Part, Unseen};
 use ferrogram_core::*;
 use ferrogram_mtproto::{call, random_i64, tl, Tl, TlObject, TlValue};
 
@@ -112,6 +112,12 @@ impl Client {
         if !unread {
             if let Some(top) = top {
                 self.read_up_to(ThreadKey::chat(peer), top);
+            }
+            let waits = self.store.borrow().chats.get(&peer).map(|chat| (chat.unread_mentions > 0, chat.unread_reactions > 0));
+            if let Some((mentions, reactions)) = waits {
+                for what in [mentions.then_some(Unseen::Mentions), reactions.then_some(Unseen::Reactions)].into_iter().flatten() {
+                    self.see_all(ThreadKey::chat(peer), what);
+                }
             }
         }
         self.change(Part::CHATS, |store| {
@@ -612,16 +618,15 @@ impl Client {
             });
             return;
         }
-        if !peer.is_channel() {
-            return self.complain("A basic group has no public link. Add people and it becomes a supergroup first.");
-        }
-        let query =
-            call("channels.updateUsername").arg("channel", self.input_channel(peer)).arg("username", &username);
-        self.ask(query, move |client, _| {
-            client.change(Part::CHATS, |store| {
-                if let Some(chat) = store.chats.get_mut(&peer) {
-                    chat.username = username;
-                }
+        self.with_supergroup(peer, move |client, peer| {
+            let channel = client.input_channel(peer);
+            let query = call("channels.updateUsername").arg("channel", channel).arg("username", &username);
+            client.ask(query, move |client, _| {
+                client.change(Part::CHATS, |store| {
+                    if let Some(chat) = store.chats.get_mut(&peer) {
+                        chat.username = username;
+                    }
+                });
             });
         });
     }
@@ -775,16 +780,17 @@ impl Client {
     }
 
     pub fn set_slow_mode(&self, peer: PeerId, seconds: i32) {
-        self.change(Part::CHATS, |store| {
-            if let Some(chat) = store.chats.get_mut(&peer) {
-                chat.slow_mode = seconds;
+        self.with_supergroup(peer, move |client, peer| {
+            client.change(Part::CHATS, |store| {
+                if let Some(chat) = store.chats.get_mut(&peer) {
+                    chat.slow_mode = seconds;
+                }
+            });
+            if client.is_live() {
+                let channel = client.input_channel(peer);
+                client.act(call("channels.toggleSlowMode").arg("channel", channel).arg("seconds", seconds));
             }
         });
-        if self.is_live() {
-            let query =
-                call("channels.toggleSlowMode").arg("channel", self.input_channel(peer)).arg("seconds", seconds);
-            self.act(query);
-        }
     }
 
     /// Makes a new invite link, which ends the one before.
@@ -916,6 +922,9 @@ impl Client {
             chat.join_requests = full.int("requests_pending").unwrap_or(0);
             chat.linked_chat = full.long("linked_chat_id").map(PeerId::channel);
             chat.slow_mode = full.int("slowmode_seconds").unwrap_or(0);
+            chat.reactions = full.obj("available_reactions").map_or(AllowedReactions::None, convert::allowed_reactions);
+            chat.hidden_history = full.flag("hidden_prehistory");
+            chat.writes_as = peer_of(full, "default_send_as");
             chat.online_count = full.int("online_count").unwrap_or(0);
             chat.auto_delete = full.int("ttl_period").unwrap_or(0);
             chat.muted_until = convert::muted_until(full.obj("notify_settings"));
@@ -928,6 +937,7 @@ impl Client {
             }
             chat.full_loaded = true;
         });
+        self.load_send_as(peer);
     }
 
     /// The groups this account shares with somebody.
