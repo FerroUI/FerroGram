@@ -499,7 +499,14 @@ pub fn SoundPart(message: MessageRef, document: Document, outgoing: bool) -> Ele
                     width: 196.0,
                     Waveform { bars: waveform.clone(), part, played: i.accent, rest: with_alpha(i.accent, 0x59), seek: Some(seek.clone()) }
                 }
-                { line(clock, Font::SMALL, i.second) }
+                StackPanel {
+                    orientation: Orientation::Horizontal,
+                    spacing: 6.0,
+                    { line(clock, Font::SMALL, i.second) }
+                    if message.unheard {
+                        Border { width: 6.0, height: 6.0, corner_radius: 3.0, background: color(i.accent), vertical_alignment: VerticalAlignment::Center, ToolTip.tip: "Not played yet" }
+                    }
+                }
             }
         },
         _ => border().into_element(),

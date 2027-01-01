@@ -530,6 +530,8 @@ pub struct Message {
     pub silent: bool,
     pub pinned: bool,
     pub mentioned: bool,
+    /// The voice message was not played yet, or the mention not seen.
+    pub unheard: bool,
     /// A message of a channel, which has no sender of its own.
     pub post: bool,
     pub signature: String,
@@ -570,6 +572,7 @@ impl Message {
             silent: false,
             pinned: false,
             mentioned: false,
+            unheard: false,
             post: false,
             signature: String::new(),
             body: RichText::default(),
@@ -594,6 +597,13 @@ impl Message {
     /// The thread the message is in.
     pub fn key(&self) -> ThreadKey {
         ThreadKey { peer: self.peer, topic: self.topic }
+    }
+
+    /// A voice message or a round video, which is heard rather than read.
+    pub fn is_voice(&self) -> bool {
+        self.document().is_some_and(|document| {
+            matches!(document.kind, DocumentKind::Voice { .. } | DocumentKind::Video { round: true })
+        })
     }
 
     pub fn document(&self) -> Option<&Document> {
@@ -751,6 +761,8 @@ pub struct User {
     pub is_blocked: bool,
     pub is_support: bool,
     pub commands: Vec<BotCommand>,
+    /// What an inline bot expects after its name. Bots without inline answers have none.
+    pub inline_hint: Option<String>,
     /// The index of the colour of the name.
     pub color: i32,
     /// What the server sent holds only the parts others may see.
@@ -1176,6 +1188,64 @@ pub struct StickerSet {
     pub loaded: bool,
 }
 
+/// Something a bot offers for what is written after its name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineResult {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub photo: Option<Photo>,
+    pub document: Option<Document>,
+    /// What is sent when it is chosen.
+    pub body: RichText,
+    pub media: Option<Media>,
+}
+
+/// The offers of a bot.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InlineAnswer {
+    pub bot: i64,
+    pub query_id: i64,
+    /// Where the next page starts. Empty at the end.
+    pub next: String,
+    /// Shown as pictures side by side.
+    pub gallery: bool,
+    /// A button that opens the chat with the bot: its text and the parameter of the start.
+    pub switch: Option<(String, String)>,
+    pub results: Vec<InlineResult>,
+}
+
+/// Something an administrator did in a group or a channel.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LogEntry {
+    pub id: i64,
+    pub date: i64,
+    pub user: i64,
+    pub text: String,
+    /// The message it was done to.
+    pub message: Option<MessageRef>,
+}
+
+/// Who may see a story.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Audience {
+    Everyone,
+    Contacts,
+    CloseFriends,
+}
+
+impl Audience {
+    pub const ALL: [Self; 3] = [Self::Everyone, Self::Contacts, Self::CloseFriends];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Everyone => "Everyone",
+            Self::Contacts => "Contacts",
+            Self::CloseFriends => "Close friends",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Story {
     pub id: i32,
@@ -1184,7 +1254,10 @@ pub struct Story {
     pub caption: RichText,
     pub media: Option<Media>,
     pub seen: bool,
+    /// The list names some stories only by their numbers. Their content comes when they are opened.
+    pub loaded: bool,
     pub views: i32,
+    pub reactions: i32,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -3,6 +3,7 @@
 //! A host gives the platform to [`ferrogram_client::host::set_host`], sets up the fonts with
 //! [`configure_ferrogram_fonts`] and starts [`FerroGramApp`].
 
+mod activity;
 mod bubble;
 mod chat_list;
 mod chat_view;
@@ -13,6 +14,7 @@ mod info;
 mod login;
 mod media;
 mod message_list;
+mod offers;
 mod people;
 mod settings;
 mod shell;

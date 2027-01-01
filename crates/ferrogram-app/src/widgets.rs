@@ -106,7 +106,8 @@ pub fn PeerFace(
     #[prop(default = 0)] behind: u32,
     #[prop(default = false)] own: bool,
 ) -> Element {
-    let look = use_memo(move || if own { own_face() } else { face(peer) });
+    // The user is a person here, and not the saved messages.
+    let look = use_memo(move || if own && client().read(Part::CHATS, |store| store.self_peer()) == peer { own_face() } else { face(peer) });
     let online = use_memo(move || {
         marks
             && peer.is_user()
@@ -119,6 +120,10 @@ pub fn PeerFace(
             return Ring::None;
         }
         client().read(Part::ACCOUNT, |store| {
+            // The saved messages have no stories, the user has.
+            if !own && peer == store.self_peer() {
+                return Ring::None;
+            }
             match store.stories.iter().find(|stories| stories.peer == peer && !stories.stories.is_empty()) {
                 Some(stories) if stories.all_seen() => Ring::Seen,
                 Some(_) => Ring::New,

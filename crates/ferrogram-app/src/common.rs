@@ -5,6 +5,7 @@
 pub use crate::ui::{ui, Dialog, LeftPage, RightPage, Section, Ui};
 pub use crate::widgets::line;
 pub use crate::widgets::*;
+pub use ferrogram_client::host::{host, PickKind};
 pub use ferrogram_client::{client, FileState, Mode, Part, PanelPlace, SendOptions};
 pub use ferrogram_controls::{
     glyph, icons, Avatar, Face, Fit, FormattedText, Icon, Picture, PictureKey, Ring, RowMaker, Rows, Surface, TextLook,

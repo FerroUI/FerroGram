@@ -1,8 +1,9 @@
 //! What opens over the chats: pictures and videos, stories, and the previews of files.
 
+use crate::activity::new_story;
 use crate::common::*;
 use crate::media::{save_document, TransferMark};
-use ferrogram_client::host::{host, VideoSource};
+use ferrogram_client::host::VideoSource;
 use ferrogram_client::FileState;
 use ferrogram_code::CodeView;
 use ferrogram_core::{code_language, FileSource, PreviewKind, Story};
@@ -532,7 +533,10 @@ pub fn Stories() -> Element {
         ferrogram_client::host::after(Duration::from_millis(1), || ui().story.set(None));
         return border().is_visible(false).into_element();
     };
-    rsx! { StoryPage { key: format!("{}:{}", peer.0, story.id), peer, story, at, count } }
+    if !story.loaded {
+        client().complete_stories(peer);
+    }
+    rsx! { StoryPage { key: format!("{}:{}:{}", peer.0, story.id, story.loaded), peer, story, at, count } }
 }
 
 #[component(rerender)]
@@ -585,6 +589,7 @@ fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize) -> Element {
             rsx! { Picture { source, small, fit: if phone { Fit::Contain } else { Fit::Cover }, radius: CornerRadius::uniform(if phone { 0.0 } else { 12.0 }) } }
         }
         Some(Media::Document(document)) => rsx! { Decorator { margin: (0.0, 64.0, 0.0, 74.0), VideoPage { document: document.clone(), origin: None } } },
+        _ if !story.loaded => rsx! { Spinner {} },
         _ => rsx! { Empty { icon: icons::PICTURE, title: "This story is not available" } },
     };
     let bars: Vec<Element> = (0..count)
@@ -611,6 +616,13 @@ fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize) -> Element {
     let date = time::list_time(story.date, client().minute.get());
     let caption = Some(story.caption.clone()).filter(|caption| !caption.is_empty());
     let can_write = peer.is_user() && !mine;
+    let seen_by = match (story.views, story.reactions) {
+        (0, _) => "No views yet".to_string(),
+        (1, _) => "1 view".to_string(),
+        (views, 0) => format!("{} views", time::grouped(views)),
+        (views, 1) => format!("{} views, 1 reaction", time::grouped(views)),
+        (views, reactions) => format!("{} views, {} reactions", time::grouped(views), time::grouped(reactions)),
+    };
     let reactions: Vec<Element> = ["\u{2764}", "\u{1F525}", "\u{1F44D}", "\u{1F602}", "\u{1F62E}", "\u{1F44F}"]
         .into_iter()
         .map(|emoji| {
@@ -670,7 +682,8 @@ fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize) -> Element {
                             StackPanel { orientation: Orientation::Horizontal, spacing: 4.0, { in_order(bars) } }
                             Grid {
                                 column_definitions: "Auto,*,Auto",
-                                Decorator { PeerFace { peer, size: 36.0, own: mine } }
+                                // The clip keeps the face above the fade: gradients are grouped, whatever their order is.
+                                Border { width: 36.0, height: 36.0, corner_radius: 18.0, clip_to_bounds: true, PeerFace { peer, size: 36.0, own: mine } }
                                 StackPanel {
                                     Grid.column: 1,
                                     margin: (10.0, 0.0),
@@ -694,8 +707,35 @@ fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize) -> Element {
                             if can_write {
                                 StackPanel { orientation: Orientation::Horizontal, horizontal_alignment: HorizontalAlignment::Center, { in_order(reactions) } }
                             }
-                            if mine && story.views > 0 {
-                                { line(format!("{} views", time::grouped(story.views)), Font::CAPTION, SOFT).horizontal_alignment(HorizontalAlignment::Left) }
+                            if mine {
+                                Grid {
+                                    column_definitions: "*,Auto,Auto",
+                                    Button {
+                                        class: "veil",
+                                        horizontal_alignment: HorizontalAlignment::Left,
+                                        corner_radius: Radius::CONTROL,
+                                        ToolTip.tip: "Who has seen it",
+                                        on_click: move |_| ui().show(Dialog::StoryViewers(id)),
+                                        StackPanel {
+                                            orientation: Orientation::Horizontal,
+                                            spacing: 7.0,
+                                            height: 36.0,
+                                            Icon { path: icons::EYE, size: 18.0, color: LIGHT }
+                                            { line(seen_by, Font::BODY - 0.5, LIGHT) }
+                                        }
+                                    }
+                                    Decorator { Grid.column: 1, VeilButton { icon: icons::PLUS, tip: "New story", size: 36.0, press: act(new_story) } }
+                                    Decorator {
+                                        Grid.column: 2,
+                                        margin: (8.0, 0.0, 0.0, 0.0),
+                                        VeilButton {
+                                            icon: icons::TRASH,
+                                            tip: "Delete",
+                                            size: 36.0,
+                                            press: act(move || ui().ask("Delete this story?", "It will disappear for everyone.", "Delete", true, move || client().delete_story(id))),
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

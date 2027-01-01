@@ -35,6 +35,8 @@ pub enum Section {
     Notifications,
     Privacy,
     Blocked,
+    Password,
+    Language,
     Data,
     Appearance,
     Folders,
@@ -105,6 +107,13 @@ pub enum Dialog {
     /// The pinned messages of a chat, and the ones that are sent later.
     Pinned(ThreadKey),
     Scheduled(ThreadKey),
+    /// Who has read a message.
+    Readers { peer: PeerId, id: MessageId },
+    /// What the administrators of a chat did.
+    Actions(PeerId),
+    /// A picture or a video to post as a story.
+    Story(PickedFile),
+    StoryViewers(i32),
 }
 
 /// What the viewer over the whole window shows.
@@ -124,6 +133,8 @@ pub struct Writing {
     pub reply: Option<MessageRef>,
     pub quote: String,
     pub edit: Option<MessageRef>,
+    /// The link of the text goes without its preview.
+    pub no_link_preview: bool,
     /// Grows when something other than the input changed the text.
     pub version: u32,
 }
@@ -640,6 +651,9 @@ impl Ui {
             None => (vec![message.clone()], 0),
         };
         self.stop_playing();
+        if message.is_voice() {
+            client.heard(message.peer, &[message.id]);
+        }
         self.viewing.set(Some(Viewing { items, at, photo: None }));
     }
 
@@ -682,6 +696,7 @@ impl Ui {
     /// Plays a voice message or music, or pauses it when it plays.
     pub fn play(&self, message: &MessageRef) {
         let Some(document) = message.document() else { return };
+        client().heard(message.peer, &[message.id]);
         if let Some(playing) = self.playing.get_untracked() {
             if playing.message.id == message.id && playing.message.peer == message.peer && !playing.state.ended {
                 host().audio_pause(playing.state.playing);

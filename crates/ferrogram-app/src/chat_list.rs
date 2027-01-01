@@ -1,5 +1,6 @@
 //! The list of chats: the page of the left panel, its rows and what a search finds.
 
+use crate::activity::new_story;
 use crate::common::*;
 use crate::people::{PeerAction, PeerRow};
 use ferrogram_client::SearchResult;
@@ -519,6 +520,7 @@ fn AboveChats() -> Element {
         })
     });
     let stories = stories.get();
+    let own = client().read(Part::CHATS, |store| stories.contains(&store.self_peer()));
     let (archived, names, unread) = archive.get();
     rsx! {
         StackPanel {
@@ -530,6 +532,9 @@ fn AboveChats() -> Element {
                         orientation: Orientation::Horizontal,
                         margin: (10.0, 2.0, 10.0, 8.0),
                         spacing: 4.0,
+                        if !own {
+                            NewStoryButton {}
+                        }
                         for peer in stories {
                             StoryButton { key: peer.0, peer }
                         }
@@ -559,6 +564,33 @@ fn AboveChats() -> Element {
     }
 }
 
+/// Posts the first story.
+#[component(rerender)]
+fn NewStoryButton() -> Element {
+    let p = theme().palette();
+    rsx! {
+        Button {
+            class: "plain",
+            width: 66.0,
+            height: 78.0,
+            corner_radius: Radius::SURFACE,
+            ToolTip.tip: "New story",
+            on_click: |_| new_story(),
+            StackPanel {
+                spacing: 5.0,
+                Border {
+                    width: 52.0,
+                    height: 52.0,
+                    corner_radius: 26.0,
+                    background: color(p.accent_subtle),
+                    Icon { path: icons::PLUS, size: 22.0, color: p.accent }
+                }
+                { line("My story", Font::SMALL, p.text_secondary).horizontal_alignment(HorizontalAlignment::Center).max_width(62.0) }
+            }
+        }
+    }
+}
+
 #[component(rerender)]
 fn StoryButton(peer: PeerId) -> Element {
     let p = theme().palette();
@@ -578,7 +610,7 @@ fn StoryButton(peer: PeerId) -> Element {
             on_click: move |_| ui().story.set(Some((peer, 0))),
             StackPanel {
                 spacing: 5.0,
-                PeerFace { peer, size: 52.0, marks: true }
+                PeerFace { peer, size: 52.0, marks: true, own: true }
                 { line(name, Font::SMALL, p.text_secondary).horizontal_alignment(HorizontalAlignment::Center).max_width(62.0) }
             }
         }

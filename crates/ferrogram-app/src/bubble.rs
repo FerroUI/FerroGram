@@ -339,7 +339,14 @@ pub fn press_button(key: ThreadKey, message: Option<&MessageRef>, button: &Keybo
         }
         ButtonAction::RequestLocation => ui().show(Dialog::Location(key)),
         ButtonAction::RequestPoll => ui().show(Dialog::Poll(key)),
-        ButtonAction::WebApp(_) => client.complain("This button opens a mini app. Mini apps are not supported yet."),
+        ButtonAction::WebApp(url) => {
+            let bot = message.and_then(|message| message.sender.filter(|sender| sender.is_user())).unwrap_or(key.peer);
+            let (url, simple, name) = (url.clone(), message.is_some_and(|message| matches!(message.keyboard, Some(Keyboard::Reply { .. }))), client.chat_title(bot));
+            let text = format!("{name} opens a web page in your browser. It will see your name, your username and your profile photo.");
+            ui().ask("Open mini app?", &text, "Open", false, move || {
+                crate::common::client().open_web_app(key.peer, bot.bare(), &url, simple);
+            });
+        }
         ButtonAction::Buy => client.complain("Payments are not supported in this app."),
         ButtonAction::Unsupported => client.complain("This button is not supported yet."),
     }
@@ -523,7 +530,9 @@ fn BubbleBody(
     let speaker = messages.iter().find(|message| !message.body.text.is_empty()).unwrap_or(&head).clone();
     let end = messages.last().cloned().unwrap_or_else(|| head.clone());
     let reactions = messages.iter().find(|message| !message.reactions.is_empty()).map(|message| (message.id, message.reactions.clone()));
-    let body: RichText = speaker.body.clone();
+    let translated = client().read(Part::TRANSLATIONS, |store| store.translations.get(&(speaker.peer, speaker.id)).cloned());
+    let in_translation = translated.is_some();
+    let body: RichText = translated.unwrap_or_else(|| speaker.body.clone());
     let i = inks(theme, outgoing);
     let peer = look.key.peer;
     let read = use_memo(move || {
@@ -699,6 +708,19 @@ fn BubbleBody(
             },
             false => text,
         };
+        if in_translation {
+            let (peer, id) = (speaker.peer, speaker.id);
+            let note = rsx! {
+                Button {
+                    class: "veil",
+                    horizontal_alignment: HorizontalAlignment::Left,
+                    ToolTip.tip: "Show original",
+                    on_click: move |_| client().translate(peer, id, false),
+                    { line("Translated", Font::CAPTION, i.accent) }
+                }
+            };
+            parts.push(edge(note, if parts.is_empty() { 7.0 } else { 4.0 }, 0.0));
+        }
         parts.push(edge(text, if parts.is_empty() { 7.0 } else { 4.0 }, if meta_in_text { 7.0 } else { 2.0 }));
     }
     if page {
@@ -1008,6 +1030,13 @@ pub fn message_menu(messages: &[MessageRef], look: ChatLook) -> Vec<Entry> {
         let body = speaker.body.clone();
         entries.push(entry(icons::COPY, "Copy text", move || copy_text(&body)));
     }
+    if !speaker.body.text.is_empty() {
+        let (from, text) = (speaker.peer, speaker.id);
+        let shown = client.store.borrow().translations.contains_key(&(from, text));
+        entries.push(entry(icons::LANGUAGE, if shown { "Show original" } else { "Translate" }, move || {
+            crate::common::client().translate(from, text, !shown);
+        }));
+    }
     if let Some(link) = client.message_link(peer, id) {
         entries.push(entry(icons::LINK, "Copy link", move || crate::common::client().copy(&link, "The link")));
     }
@@ -1050,6 +1079,9 @@ pub fn message_menu(messages: &[MessageRef], look: ChatLook) -> Vec<Entry> {
     }
     if messages.iter().any(|message| !message.reactions.is_empty()) {
         entries.push(entry(icons::SMILE, "Who reacted", move || ui().show(Dialog::Reactions { peer, id })));
+    }
+    if client.can_see_readers(&message) {
+        entries.push(entry(icons::EYE, "Seen by", move || ui().show(Dialog::Readers { peer, id })));
     }
     let chosen = ids.clone();
     entries.push(entry(icons::SELECT, "Select", move || {

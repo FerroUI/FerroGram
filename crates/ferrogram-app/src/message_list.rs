@@ -571,6 +571,7 @@ pub fn MessageList(look: ChatLook) -> Element {
                 }
             }
             DayMark { title: state.day }
+            MentionButton { thread, at_end: state.at_end }
             EndButton { thread, at_end: state.at_end, go: act({ let state = state.clone(); move || state.go_to_end() }) }
         }
     }
@@ -708,6 +709,51 @@ fn EndButton(thread: ThreadKey, at_end: Signal<bool>, go: Act) -> Element {
                     is_hit_test_visible: false,
                     Badge { text: time::compact_count(unread) }
                 }
+            }
+        }
+    }
+}
+
+/// Goes to the next message that mentions the user.
+#[component(rerender)]
+fn MentionButton(thread: ThreadKey, at_end: Signal<bool>) -> Element {
+    let p = theme().palette();
+    let count = use_memo(move || client().read(Part::CHATS, |store| store.chats.get(&thread.peer).map_or(0, |chat| chat.unread_mentions)));
+    let count = count.get();
+    if count == 0 {
+        return border().is_visible(false).into_element();
+    }
+    rsx! {
+        Grid {
+            horizontal_alignment: HorizontalAlignment::Right,
+            vertical_alignment: VerticalAlignment::Bottom,
+            margin: (0.0, 0.0, 18.0, if at_end.get() { 14.0 } else { 74.0 }),
+            Button {
+                class: "plain",
+                width: 44.0,
+                height: 44.0,
+                corner_radius: 22.0,
+                margin: (0.0, 8.0, 0.0, 0.0),
+                ToolTip.tip: "Go to the next mention",
+                on_click: move |_| client().next_mention(thread, move |id| {
+                    ui().open_message(thread, id);
+                    client().heard(thread.peer, &[id]);
+                }),
+                Border {
+                    width: 44.0,
+                    height: 44.0,
+                    corner_radius: 22.0,
+                    background: color(p.surface_elevated),
+                    border_brush: color(p.border_subtle),
+                    border_thickness: 1.0,
+                    { strong("@", Font::TITLE, p.text_secondary).horizontal_alignment(HorizontalAlignment::Center).vertical_alignment(VerticalAlignment::Center) }
+                }
+            }
+            Decorator {
+                horizontal_alignment: HorizontalAlignment::Center,
+                vertical_alignment: VerticalAlignment::Top,
+                is_hit_test_visible: false,
+                Badge { text: time::compact_count(count) }
             }
         }
     }

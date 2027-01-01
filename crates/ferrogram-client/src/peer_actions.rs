@@ -512,54 +512,6 @@ impl Client {
         }
     }
 
-    // ---- Stories ----------------------------------------------------------------------------
-
-    pub(crate) fn load_stories(&self) {
-        self.try_ask(call("stories.getAllStories"), |client, answer| {
-            let Ok(value) = answer else { return };
-            let Some(object) = value.as_obj().filter(|object| object.name == "stories.allStories") else { return };
-            client.take_people(object);
-            let stories: Vec<PeerStories> = objects(object, "peer_stories")
-                .filter_map(|entry| {
-                    let read = entry.int("max_read_id").unwrap_or(0);
-                    let peer = peer_of(entry, "peer")?;
-                    let stories: Vec<Story> =
-                        objects(entry, "stories").filter_map(|story| convert::story(story, read)).collect();
-                    (!stories.is_empty()).then_some(PeerStories { peer, stories })
-                })
-                .collect();
-            client.change(Part::ACCOUNT, |store| store.stories = stories);
-        });
-    }
-
-    /// Marks the stories of somebody as seen up to one.
-    pub fn saw_story(&self, peer: PeerId, id: i32) {
-        let news = self.change(Part::ACCOUNT, |store| {
-            let mut news = false;
-            for entry in store.stories.iter_mut().filter(|entry| entry.peer == peer) {
-                for story in entry.stories.iter_mut().filter(|story| story.id <= id && !story.seen) {
-                    story.seen = true;
-                    news = true;
-                }
-            }
-            news
-        });
-        if self.is_live() && news {
-            self.try_ask(call("stories.readStories").arg("peer", self.input_peer(peer)).arg("max_id", id), |_, _| {});
-        }
-    }
-
-    pub fn react_to_story(&self, peer: PeerId, id: i32, emoji: &str) {
-        if self.is_live() {
-            let query = call("stories.sendReaction")
-                .arg("peer", self.input_peer(peer))
-                .arg("story_id", id)
-                .arg("reaction", tl("reactionEmoji").arg("emoticon", emoji));
-            self.act(query);
-        }
-        self.say(format!("You reacted with {emoji}"));
-    }
-
     // ---- Links ------------------------------------------------------------------------------
 
     /// Finds out where a link leads. Links outside of Telegram come back as they are.

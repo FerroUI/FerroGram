@@ -1431,6 +1431,13 @@ fn pad_256(bytes: &[u8]) -> [u8; 256] {
     out
 }
 
+/// What the server keeps to check a new password with: `g^x mod p`.
+pub fn password_verifier(salt1: &[u8], salt2: &[u8], p_bytes: &[u8], g: i32, password: &[u8]) -> Vec<u8> {
+    let prime = BigUint::from_bytes_be(&pad_256(p_bytes));
+    let secret = BigUint::from_bytes_be(&ph2(password, salt1, salt2));
+    BigUint::from_u64(g as u64).modpow(&secret, &prime).to_bytes_be_padded(256)
+}
+
 /// Computes Telegram SRP-6a `(M1, A = g_a)` for `auth.checkPassword`.
 pub fn compute_srp_2fa(
     salt1: &[u8],

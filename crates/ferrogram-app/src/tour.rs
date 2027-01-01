@@ -85,6 +85,8 @@ pub fn go(place: &str) -> bool {
                 Section::Notifications,
                 Section::Privacy,
                 Section::Blocked,
+                Section::Password,
+                Section::Language,
                 Section::Data,
                 Section::Appearance,
                 Section::Folders,
@@ -161,10 +163,25 @@ pub fn go(place: &str) -> bool {
             }
         }
         "story" => {
-            let first = client.store.borrow().stories.first().map(|entry| entry.peer);
-            let Some(first) = first else { return false };
-            ui.story.set(Some((first, 0)));
+            let at: usize = rest.parse().unwrap_or(0);
+            let whose = client.store.borrow().stories.get(at).map(|entry| entry.peer);
+            let Some(whose) = whose else { return false };
+            ui.story.set(Some((whose, 0)));
         }
+        "translate" => {
+            let Some(key) = current else { return false };
+            let found = client.store.borrow().thread(key).and_then(|thread| {
+                thread.messages.values().rev().find(|message| ferrogram_core::demo::translation(&message.body.text).is_some()).map(|message| message.id)
+            });
+            let Some(id) = found else { return false };
+            client.translate(key.peer, id, rest != "off");
+            ui.open_message(key, id);
+        }
+        "mention" => {
+            let Some(key) = current else { return false };
+            client.next_mention(key, move |id| crate::ui::ui().open_message(key, id));
+        }
+        "picker" => return current.is_some_and(|key| crate::composer::open_picker(key, rest)),
         "dialog" => {
             let Some(key) = current else { return false };
             let newest = client.store.borrow().thread(key).and_then(|thread| thread.messages.keys().next_back().copied());
@@ -196,6 +213,27 @@ pub fn go(place: &str) -> bool {
                 ("date", _) => Dialog::JumpToDate(key),
                 ("pinned", _) => Dialog::Pinned(key),
                 ("scheduled", _) => Dialog::Scheduled(key),
+                ("actions", _) => Dialog::Actions(key.peer),
+                ("readers", _) => {
+                    let store = client.store.borrow();
+                    let mine = store.thread(key).and_then(|thread| thread.messages.values().rev().find(|message| client.can_see_readers(message)).map(|message| message.id));
+                    let Some(id) = mine else { return false };
+                    Dialog::Readers { peer: key.peer, id }
+                }
+                ("story", _) => Dialog::Story(ferrogram_client::host::PickedFile {
+                    name: "sunrise.mp4".into(),
+                    mime: "video/mp4".into(),
+                    bytes: vec![32_u8; 2_400_000].into(),
+                    width: 720,
+                    height: 1280,
+                    duration: 12.0,
+                }),
+                ("viewers", _) => {
+                    let store = client.store.borrow();
+                    let mine = store.stories.iter().find(|entry| entry.peer == store.self_peer()).and_then(|entry| entry.stories.first()).map(|story| story.id);
+                    let Some(id) = mine else { return false };
+                    Dialog::StoryViewers(id)
+                }
                 ("stickers", _) => {
                     let first = client.store.borrow().sticker_sets.first().map(|set| (set.id, set.access_hash));
                     let Some((id, access_hash)) = first else { return false };

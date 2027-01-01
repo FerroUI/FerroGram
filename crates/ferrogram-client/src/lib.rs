@@ -7,6 +7,7 @@
 //! server are left out.
 
 mod actions;
+mod bots;
 mod chat_actions;
 pub mod convert;
 mod demo;
@@ -14,8 +15,11 @@ mod files;
 pub mod host;
 mod login;
 pub mod net;
+mod password;
 mod peer_actions;
+mod reading;
 mod settings;
+mod stories;
 #[cfg(test)]
 mod tests;
 mod updates;
@@ -24,8 +28,11 @@ pub use actions::{upload_key, MediaKind, SearchResult, SendOptions};
 pub use files::{FileState, Files};
 pub use login::{CodeKind, LoginState, LoginStep};
 pub use net::LinkState;
+pub use password::PasswordState;
 pub use peer_actions::{Invite, LinkTarget};
+pub use reading::LANGUAGES;
 pub use settings::{PanelPlace, Settings, ThemeChoice};
+pub use stories::StoryViewer;
 
 use ferrogram_core::{time, MessageId, PeerId, Store, ThreadKey};
 use ferrogram_mtproto::{MtProtoSession, RpcError, Tl, TlValue};
@@ -48,7 +55,9 @@ impl Part {
     pub const MESSAGES: Part = Part(2);
     /// The account: folders, contacts, sessions, stickers, stories.
     pub const ACCOUNT: Part = Part(4);
-    pub const ALL: Part = Part(7);
+    /// The messages that are shown in another language.
+    pub const TRANSLATIONS: Part = Part(8);
+    pub const ALL: Part = Part(15);
 
     pub const fn and(self, other: Part) -> Part {
         Part(self.0 | other.0)
@@ -80,7 +89,7 @@ pub struct Client {
     weak: Weak<Client>,
     pub net: Rc<Net>,
     pub store: RefCell<Store>,
-    parts: [Signal<u64>; 3],
+    parts: [Signal<u64>; 4],
     pub mode: Signal<Mode>,
     pub link: Signal<LinkState>,
     /// The chats and messages are being brought up to date after a pause.
@@ -127,7 +136,7 @@ impl Client {
                 weak: weak.clone(),
                 net,
                 store: RefCell::new(Store::default()),
-                parts: [signal(0), signal(0), signal(0)],
+                parts: [signal(0), signal(0), signal(0), signal(0)],
                 mode: signal(Mode::Login),
                 link: signal(LinkState::Offline),
                 updating: signal(false),
@@ -436,6 +445,20 @@ pub fn explain(error: &RpcError) -> String {
             "A new session cannot do this in its first 24 hours."
         }
         "SCHEDULE_DATE_INVALID" | "SCHEDULE_DATE_TOO_LATE" => "This time cannot be used. Choose one within a year.",
+        "STORIES_TOO_MUCH" => "You have posted as many stories as Telegram allows at once.",
+        "STORY_PERIOD_INVALID" => "This time is only for Telegram Premium.",
+        name if name.starts_with("STORY_SEND_FLOOD") => "You have posted as many stories as Telegram allows for now.",
+        "PREMIUM_ACCOUNT_REQUIRED" => "This is only for Telegram Premium.",
+        "TRANSLATE_REQ_QUOTA_EXCEEDED" => "Too many translations. Try again later.",
+        "TRANSLATIONS_DISABLED" | "TO_LANG_INVALID" => "Telegram cannot translate to this language.",
+        "TRANSLATE_REQ_FAILED" | "INPUT_TEXT_EMPTY" => "This message could not be translated.",
+        "NEW_SETTINGS_INVALID" | "NEW_SALT_INVALID" => "This password cannot be used.",
+        "EMAIL_INVALID" => "This is not a valid e-mail address.",
+        "EMAIL_HASH_EXPIRED" => "The code has expired. Start again.",
+        "INLINE_RESULT_EXPIRED" | "QUERY_ID_INVALID" => "These results are too old. Write to the bot again.",
+        "BOT_INLINE_DISABLED" | "BOT_INVALID" => "This bot offers nothing here.",
+        "CHAT_SEND_INLINE_FORBIDDEN" => "Bots may not be used here.",
+        "MSG_TOO_OLD" | "CHAT_TOO_BIG" => "Telegram does not tell who has read this message.",
         other => {
             let words = other.replace('_', " ").to_lowercase();
             return match error.code {

@@ -130,6 +130,7 @@ pub fn user(object: &TlObject) -> Option<User> {
         is_blocked: false,
         is_support: object.flag("support") || id == 777_000,
         commands: Vec::new(),
+        inline_hint: object.str("bot_inline_placeholder").map(str::to_string),
         color: color(object, id),
         min: object.flag("min"),
     })
@@ -788,6 +789,7 @@ pub fn message(object: &TlObject, store: &Store) -> Option<Message> {
     out.silent = object.flag("silent");
     out.pinned = object.flag("pinned");
     out.mentioned = object.flag("mentioned");
+    out.unheard = object.flag("media_unread");
     out.post = object.flag("post");
     out.protected = object.flag("noforwards");
     out.sender = peer_of(object, "from_id").or_else(|| {
@@ -857,6 +859,7 @@ pub fn short_message(object: &TlObject, store: &Store) -> Option<Message> {
     out.outgoing = object.flag("out");
     out.silent = object.flag("silent");
     out.mentioned = object.flag("mentioned");
+    out.unheard = object.flag("media_unread");
     out.sender = Some(sender);
     out.sender_name = store.peer_name(sender);
     out.body = rich_text(object.str("message").unwrap_or_default(), object.vec("entities"));
@@ -1117,12 +1120,13 @@ pub fn sticker_set(object: &TlObject) -> Option<StickerSet> {
 }
 
 pub fn story(object: &TlObject, read_up_to: i32) -> Option<Story> {
-    if object.name != "storyItem" {
+    if object.name == "storyItemDeleted" {
         return None;
     }
     let id = object.int("id")?;
     let date = object.int("date").unwrap_or(0) as i64;
     Some(Story {
+        loaded: object.name == "storyItem",
         id,
         date,
         expires: object.int("expire_date").unwrap_or(0) as i64,
@@ -1130,7 +1134,208 @@ pub fn story(object: &TlObject, read_up_to: i32) -> Option<Story> {
         media: object.obj("media").and_then(|value| media(value, date)),
         seen: id <= read_up_to,
         views: object.obj("views").and_then(|views| views.int("views_count")).unwrap_or(0),
+        reactions: object.obj("views").and_then(|views| views.int("reactions_count")).unwrap_or(0),
     })
+}
+
+/// The offers of an inline bot.
+pub fn inline_answer(object: &TlObject, bot: i64) -> InlineAnswer {
+    let results = objects(object, "results")
+        .filter_map(|result| {
+            let send = result.obj("send_message");
+            let body = send.map(|send| rich_text(send.str("message").unwrap_or_default(), send.vec("entities"))).unwrap_or_default();
+            let photo = result.obj("photo").and_then(|value| photo(value, false));
+            let document = result.obj("document").and_then(|value| document(value, false));
+            let media = match (&photo, &document) {
+                (Some(photo), _) => Some(Media::Photo(photo.clone())),
+                (_, Some(document)) => Some(Media::Document(document.clone())),
+                _ => send.and_then(|send| inline_media(send, result)),
+            };
+            Some(InlineResult {
+                id: text(result, "id"),
+                title: text(result, "title"),
+                description: match result.str("description").filter(|text| !text.is_empty()) {
+                    Some(description) => description.to_string(),
+                    None => text(result, "url"),
+                },
+                photo,
+                document,
+                body,
+                media,
+            })
+        })
+        .collect();
+    InlineAnswer {
+        bot,
+        query_id: object.long("query_id").unwrap_or(0),
+        next: text(object, "next_offset"),
+        gallery: object.flag("gallery"),
+        switch: object.obj("switch_pm").map(|button| (text(button, "text"), text(button, "start_param"))),
+        results,
+    }
+}
+
+/// What a result without a file of Telegram becomes, as far as it is known before it is sent.
+fn inline_media(send: &TlObject, result: &TlObject) -> Option<Media> {
+    match send.name {
+        "botInlineMessageMediaGeo" | "botInlineMessageMediaVenue" => {
+            let geo = send.obj("geo").filter(|geo| geo.name == "geoPoint")?;
+            let number = |field: &str| match geo.get(field) {
+                Some(TlValue::Double(value)) => *value,
+                _ => 0.0,
+            };
+            Some(Media::Location {
+                latitude: number("lat"),
+                longitude: number("long"),
+                title: text(send, "title"),
+                address: text(send, "address"),
+                live_until: 0,
+            })
+        }
+        "botInlineMessageMediaContact" => Some(Media::Contact {
+            first_name: text(send, "first_name"),
+            last_name: text(send, "last_name"),
+            phone: text(send, "phone_number"),
+            user: None,
+        }),
+        // A file the bot has somewhere else. Telegram fetches it when it is sent.
+        "botInlineMessageMediaAuto" if result.get("content").is_some() => {
+            Some(Media::Unsupported(match result.str("type") {
+                Some("photo") => "Photo".into(),
+                Some("gif") => "GIF".into(),
+                Some("video") => "Video".into(),
+                _ => "File".into(),
+            }))
+        }
+        _ => None,
+    }
+}
+
+/// Something an administrator did.
+pub fn log_entry(event: &TlObject, store: &Store) -> Option<LogEntry> {
+    let action = event.obj("action")?;
+    let (text, message) = log_text(action, store);
+    Some(LogEntry {
+        id: event.long("id")?,
+        date: event.int("date").unwrap_or(0) as i64,
+        user: event.long("user_id").unwrap_or(0),
+        text,
+        message: message.map(MessageRef::new),
+    })
+}
+
+fn log_text(action: &TlObject, store: &Store) -> (String, Option<Message>) {
+    let of = |field: &str| action.obj(field).and_then(|value| message(value, store));
+    let on = || action.flag("new_value");
+    let switched = |what: &str| format!("turned {what} {}", if on() { "on" } else { "off" });
+    let who = |field: &str| {
+        let member = action.obj(field)?;
+        let peer = member.long("user_id").map(PeerId::user).or_else(|| peer_of(member, "peer"))?;
+        Some(store.peer_name(peer))
+    };
+    let person = |field: &str| who(field).unwrap_or_else(|| "somebody".into());
+    let topic = |field: &str| action.obj(field).map(|topic| text(topic, "title")).unwrap_or_default();
+    let changed = |what: &str| match action.str("new_value").unwrap_or_default() {
+        "" => format!("removed the {what}"),
+        value => format!("changed the {what} to “{value}”"),
+    };
+    let words = match action.name.trim_start_matches("channelAdminLogEventAction") {
+        "ChangeTitle" => changed("name"),
+        "ChangeAbout" => changed("description"),
+        "ChangeUsername" => changed("public link"),
+        "ChangeUsernames" => "changed the public links".into(),
+        "ChangePhoto" => "changed the photo".into(),
+        "ToggleInvites" => format!("{} members to add others", if on() { "allowed" } else { "forbade" }),
+        "ToggleSignatures" | "ToggleSignatureProfiles" => switched("signatures"),
+        "UpdatePinned" => {
+            let pinned = of("message");
+            let words = if pinned.as_ref().is_some_and(|message| message.pinned) { "pinned a message" } else { "unpinned a message" };
+            return (words.into(), pinned);
+        }
+        "EditMessage" => return ("edited a message".into(), of("new_message")),
+        "DeleteMessage" => return ("deleted a message".into(), of("message")),
+        "SendMessage" => return ("sent a message".into(), of("message")),
+        "StopPoll" => return ("stopped a poll".into(), of("message")),
+        "ParticipantJoin" => "joined".into(),
+        "ParticipantLeave" => "left".into(),
+        "ParticipantInvite" => format!("added {}", person("participant")),
+        "ParticipantToggleBan" => {
+            let after = action.obj("new_participant");
+            let name = person("new_participant");
+            match after.map(|after| after.name) {
+                Some("channelParticipantBanned") => {
+                    let banned = after.and_then(|after| after.obj("banned_rights")).is_some_and(|rights| rights.flag("view_messages"));
+                    match banned {
+                        true => format!("banned {name}"),
+                        false => format!("restricted {name}"),
+                    }
+                }
+                _ => format!("lifted the restrictions of {name}"),
+            }
+        }
+        "ParticipantToggleAdmin" => {
+            let name = person("new_participant");
+            match action.obj("new_participant").map(|after| after.name) {
+                Some("channelParticipantAdmin") | Some("channelParticipantCreator") => match action.obj("prev_participant").map(|before| before.name) {
+                    Some("channelParticipantAdmin") => format!("changed the rights of {name}"),
+                    _ => format!("made {name} an administrator"),
+                },
+                _ => format!("took the rights of an administrator from {name}"),
+            }
+        }
+        "ChangeStickerSet" | "ChangeEmojiStickerSet" => "changed the stickers of the group".into(),
+        "TogglePreHistoryHidden" => match on() {
+            true => "hid the history from new members".into(),
+            false => "made the history visible for new members".into(),
+        },
+        "DefaultBannedRights" => "changed what members may do".into(),
+        "ChangeLinkedChat" => match action.long("new_value").unwrap_or(0) {
+            0 => "removed the discussion".into(),
+            id => format!("linked the discussion with “{}”", store.peer_name(PeerId::channel(id))),
+        },
+        "ChangeLocation" => "changed the location".into(),
+        "ToggleSlowMode" => match action.int("new_value").unwrap_or(0) {
+            0 => "turned slow mode off".into(),
+            seconds => format!("set slow mode to {}", period(seconds)),
+        },
+        "ChangeHistoryTTL" => match action.int("new_value").unwrap_or(0) {
+            0 => "turned automatic deletion off".into(),
+            seconds => format!("set messages to be deleted after {}", period(seconds)),
+        },
+        "StartGroupCall" => "started a call".into(),
+        "DiscardGroupCall" => "ended a call".into(),
+        "ParticipantMute" => "muted somebody in the call".into(),
+        "ParticipantUnmute" => "unmuted somebody in the call".into(),
+        "ParticipantVolume" => "changed a volume in the call".into(),
+        "ToggleGroupCallSetting" => "changed the settings of the call".into(),
+        "ParticipantJoinByInvite" => "joined with an invite link".into(),
+        "ParticipantJoinByRequest" => {
+            let by = store.peer_name(PeerId::user(action.long("approved_by").unwrap_or(0)));
+            format!("joined, approved by {by}")
+        }
+        "ExportedInviteDelete" => "deleted an invite link".into(),
+        "ExportedInviteRevoke" => "revoked an invite link".into(),
+        "ExportedInviteEdit" => "changed an invite link".into(),
+        "ToggleNoForwards" => match on() {
+            true => "forbade to save and forward content".into(),
+            false => "allowed to save and forward content".into(),
+        },
+        "ChangeAvailableReactions" => "changed the reactions that are allowed".into(),
+        "ToggleForum" => switched("topics"),
+        "CreateTopic" => format!("created the topic “{}”", topic("topic")),
+        "EditTopic" => format!("changed the topic “{}”", topic("new_topic")),
+        "DeleteTopic" => format!("deleted the topic “{}”", topic("topic")),
+        "PinTopic" => match action.obj("new_topic") {
+            Some(_) => format!("pinned the topic “{}”", topic("new_topic")),
+            None => format!("unpinned the topic “{}”", topic("prev_topic")),
+        },
+        "ToggleAntiSpam" => switched("the filter for spam"),
+        "ToggleAutotranslation" => switched("automatic translation"),
+        "ChangePeerColor" | "ChangeProfilePeerColor" | "ChangeWallpaper" | "ChangeEmojiStatus" => "changed the look".into(),
+        "ParticipantSubExtend" => format!("extended the subscription of {}", person("new_participant")),
+        _ => "changed the settings".into(),
+    };
+    (words, None)
 }
 
 /// What somebody is doing, in the words after "is".

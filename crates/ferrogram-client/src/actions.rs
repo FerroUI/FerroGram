@@ -368,7 +368,9 @@ impl Client {
     /// Marks the chat as read up to a message the user has seen.
     pub fn read_up_to(&self, key: ThreadKey, id: MessageId) {
         let Some(max) = id.server_id() else { return };
-        let (needed, mentions) = {
+        self.saw_posts(key, id);
+        self.saw_mentions(key, id);
+        let (needed, reactions) = {
             let store = self.store.borrow();
             let Some(chat) = store.chats.get(&key.peer) else { return };
             let needed = match key.topic.filter(|_| chat.forum) {
@@ -377,7 +379,7 @@ impl Client {
                 }
                 None => chat.read_inbox_max < max || chat.unread_mark || chat.unread > 0 && chat.read_inbox_max <= max,
             };
-            (needed, chat.unread_mentions + chat.unread_reactions > 0)
+            (needed, chat.unread_reactions > 0)
         };
         if !needed {
             return;
@@ -415,14 +417,13 @@ impl Client {
                 client.used_numbers(key.peer, &value);
             }
         });
-        if mentions {
-            for name in ["messages.readMentions", "messages.readReactions"] {
-                self.try_ask(call(name).arg("peer", self.input_peer(key.peer)), move |client, answer| {
-                    if let Ok(value) = answer {
-                        client.used_numbers(key.peer, &value);
-                    }
-                });
-            }
+        if reactions {
+            let query = call("messages.readReactions").arg("peer", self.input_peer(key.peer));
+            self.try_ask(query, move |client, answer| {
+                if let Ok(value) = answer {
+                    client.used_numbers(key.peer, &value);
+                }
+            });
         }
     }
 
@@ -475,7 +476,7 @@ impl Client {
 
     // ---- Sending ----------------------------------------------------------------------------
 
-    fn input_reply(&self, key: ThreadKey, options: &SendOptions) -> Option<Tl> {
+    pub(crate) fn input_reply(&self, key: ThreadKey, options: &SendOptions) -> Option<Tl> {
         let reply = options.reply_to.and_then(|id| id.server_id());
         let topic = key.topic.filter(|&topic| topic > 1);
         let target = reply.or(topic)?;
@@ -489,7 +490,7 @@ impl Client {
     }
 
     /// A message of this account that is on its way.
-    fn outgoing(&self, key: ThreadKey, options: &SendOptions) -> Message {
+    pub(crate) fn outgoing(&self, key: ThreadKey, options: &SendOptions) -> Message {
         let store = self.store.borrow();
         let mut message = Message::new(store.next_pending_id(key.peer), key.peer, time::now());
         let me = PeerId::user(store.me);
@@ -522,7 +523,7 @@ impl Client {
     }
 
     /// Shows a message as on its way. A message for later waits in the list of planned ones.
-    fn show_outgoing(&self, mut message: Message, options: &SendOptions) {
+    pub(crate) fn show_outgoing(&self, mut message: Message, options: &SendOptions) {
         if let Some(date) = options.schedule {
             if self.is_live() {
                 return;
@@ -581,7 +582,7 @@ impl Client {
     }
 
     /// Sends messages and takes the confirmation.
-    fn post(&self, query: Tl, random: Vec<i64>, scheduled: bool) {
+    pub(crate) fn post(&self, query: Tl, random: Vec<i64>, scheduled: bool) {
         self.try_ask(query, move |client, answer| match answer {
             Ok(value) => {
                 let short = value.as_obj().filter(|object| object.name == "updateShortSentMessage");
@@ -1560,7 +1561,7 @@ fn plain_document(file: &PickedFile, random: i64) -> Document {
 }
 
 /// What a chosen file looks like in the chat while it is sent.
-fn media_of(file: &PickedFile, as_file: bool, random: i64) -> Media {
+pub(crate) fn media_of(file: &PickedFile, as_file: bool, random: i64) -> Media {
     if !as_file && is_photo(file) {
         let picture = Picture {
             file: FileRef::memory(format!("sent/{random}"), file.bytes.clone()),
@@ -1581,7 +1582,7 @@ fn media_of(file: &PickedFile, as_file: bool, random: i64) -> Media {
 }
 
 /// Names an uploaded file for the server, with what it is.
-fn uploaded_media(message: &Message, file: &PickedFile, uploaded: Tl) -> Tl {
+pub(crate) fn uploaded_media(message: &Message, file: &PickedFile, uploaded: Tl) -> Tl {
     let Some(Media::Document(document)) = &message.media else {
         return tl("inputMediaUploadedPhoto").arg("file", uploaded);
     };

@@ -459,6 +459,9 @@ fn more_entries(peer: PeerId) -> Vec<Entry> {
     if !shown.user && shown.group {
         entries.push(entry(icons::SHIELD, "Permissions", move || ui().push_right(RightPage::Permissions(peer))));
     }
+    if shown.can_edit && peer.is_channel() {
+        entries.push(entry(icons::CLOCK, "Recent actions", move || ui().show(Dialog::Actions(peer))));
+    }
     if !shown.own {
         entries.push(Entry::Line);
     }
@@ -1131,6 +1134,9 @@ fn EditPage(peer: PeerId) -> Element {
                             LinkRow { icon: icons::SHIELD, title: "Permissions", leads: true, press: act(move || ui().push_right(RightPage::Permissions(peer))) }
                         }
                         LinkRow { icon: icons::PEOPLE, title: "Members", leads: true, press: act(move || ui().push_right(RightPage::Members(peer))) }
+                        if peer.is_channel() {
+                            LinkRow { icon: icons::INFO, title: "Recent actions", leads: true, press: act(move || ui().show(Dialog::Actions(peer))) }
+                        }
                         LinkRow {
                             icon: icons::CLOCK,
                             title: "Auto-delete messages",
@@ -1142,6 +1148,16 @@ fn EditPage(peer: PeerId) -> Element {
                             title: "Revoke invite link",
                             below: "Creates a new link",
                             press: act(move || ui().ask("Revoke this link?", "The current invite link will stop working and a new one will be created.", "Revoke", false, move || client().renew_invite_link(peer))),
+                        }
+                    }
+                }
+                if creator {
+                    Card {
+                        SwitchRow {
+                            title: "Restrict saving content",
+                            below: "Members can't copy, save or forward what is written here",
+                            on: chat.protected,
+                            change: Rc::new(move |on| client().protect(peer, on)) as Rc<dyn Fn(bool)>,
                         }
                     }
                 }

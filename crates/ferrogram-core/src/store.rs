@@ -34,6 +34,8 @@ pub struct Store {
     pub recent_stickers: Vec<Document>,
     pub saved_gifs: Vec<Document>,
     pub stories: Vec<PeerStories>,
+    /// The texts that are shown in the language of the user.
+    pub translations: HashMap<(PeerId, MessageId), RichText>,
     /// Every chat of the list is loaded.
     pub list_complete: bool,
     pub list_loading: bool,
@@ -581,7 +583,6 @@ impl Store {
             let at_end = chat.top_message.as_ref().is_none_or(|top| top.id <= MessageId::server(max_id));
             chat.unread = still_unread.or(rest).filter(|_| !at_end || still_unread.is_some()).unwrap_or(0);
             if chat.unread == 0 {
-                chat.unread_mentions = 0;
                 chat.unread_reactions = 0;
             }
             chat.unread_mark = false;

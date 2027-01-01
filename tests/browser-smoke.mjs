@@ -73,6 +73,7 @@ try {
         await page.waitFor(
             "typeof globalThis.ferrogram === 'object' && document.querySelector('canvas') && "
             + "(document.querySelector('.ferroui-splash')?.classList.contains('splash-close') ?? true)", 180000);
+        assert.equal(await page.evaluate("getComputedStyle(document.querySelector('.ferroui-splash')).display"), "none");
         const first = await until("the sign-in", ({ mode }) => mode === "Login");
         assert.equal(first.login, "Credentials");
         const drawn = JSON.parse(await page.evaluate("ferrogram.ferrogramRendering()"));
@@ -171,8 +172,9 @@ try {
 
     await check("the pages of the left panel", async () => {
         for (const place of ["contacts", "archive", "new-group", "new-channel", "edit-folder"]) { await go(place); await go("chats"); }
-        for (const section of ["Main", "Profile", "Notifications", "Privacy", "Blocked", "Data", "Appearance", "Folders", "Sessions", "Stickers", "About"]) {
+        for (const section of ["Main", "Profile", "Notifications", "Privacy", "Blocked", "Password", "Language", "Data", "Appearance", "Folders", "Sessions", "Stickers", "About"]) {
             await go(`settings:${section}`);
+            if (section === "Password") { await shoot("05-password"); }
         }
         await go("chats");
         await go("search:a", 600);
@@ -187,6 +189,43 @@ try {
             assert.equal(now.dialog, true, dialog);
             await go("back", 80);
         }
+    });
+
+    await check("who read it, recent actions and translations", async () => {
+        await go("chat:0");
+        for (const dialog of ["actions", "readers", "story", "viewers"]) {
+            const now = await go(`dialog:${dialog}`, 400);
+            assert.equal(now.dialog, true, dialog);
+            await shoot(`05-dialog-${dialog}`);
+            await go("back", 80);
+        }
+        await go("chat:FerroUI Team", 300);
+        await go("translate", 600);
+        await shoot("05-translated");
+        await go("translate:off");
+    });
+
+    await check("a link and a bot while writing, and stickers", async () => {
+        await go("chat:0");
+        await go("write:Look at https://ferroui.com", 1200);
+        await shoot("05-link");
+        await go("write:@ferro_build_bot main", 1200);
+        await shoot("05-bot");
+        await go("write:");
+        await go("picker:stickers", 600);
+        await shoot("05-stickers");
+        await go("picker:stickers:robot", 900);
+        await shoot("05-found-stickers");
+        await go("picker:off");
+    });
+
+    await check("the stories", async () => {
+        assert.equal((await go("story:0", 700)).story, true);
+        await shoot("05-own-story");
+        await go("back");
+        assert.equal((await go("story:1", 700)).story, true);
+        await shoot("05-story");
+        await go("back");
     });
 
     await check("light and dark, and every accent", async () => {

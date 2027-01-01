@@ -1,5 +1,6 @@
 //! The dialogs over the window: questions, what is sent, and lists of one kind.
 
+use crate::activity::{ActionsDialog, ReadersDialog, StoryDialog, StoryViewersDialog};
 use crate::bubble::{ChatLook, MessageRow, NotePart};
 use crate::common::*;
 use crate::media::StickerPart;
@@ -38,6 +39,10 @@ pub fn Dialogs() -> Element {
         Dialog::JumpToDate(thread) => rsx! { DateDialog { thread } },
         Dialog::Pinned(thread) => rsx! { MessagesDialog { thread, pinned: true } },
         Dialog::Scheduled(thread) => rsx! { MessagesDialog { thread, pinned: false } },
+        Dialog::Readers { peer, id } => rsx! { ReadersDialog { peer, id } },
+        Dialog::Actions(peer) => rsx! { ActionsDialog { peer } },
+        Dialog::Story(file) => rsx! { StoryDialog { file } },
+        Dialog::StoryViewers(id) => rsx! { StoryViewersDialog { id } },
     };
     let most = (width - 24.0).clamp(260.0, 440.0);
     rsx! {
@@ -67,7 +72,7 @@ pub fn Dialogs() -> Element {
     }
 }
 
-fn close() {
+pub fn close() {
     ui().dialog.set(None);
 }
 
@@ -78,7 +83,7 @@ fn close_act() -> Act {
 /// The frame of a dialog: a title, the content and the buttons below it. A `full` content reaches the
 /// edges and scrolls by itself.
 #[component(rerender, always)]
-fn Sheet(
+pub fn Sheet(
     title: String,
     #[prop(default = None)] yes: Option<(String, Act)>,
     #[prop(default = true)] enabled: bool,

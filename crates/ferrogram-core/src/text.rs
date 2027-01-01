@@ -276,6 +276,15 @@ fn is_domain(host: &str) -> bool {
         })
 }
 
+/// The first address of a web page in a text, with a scheme.
+pub fn first_link(text: &str) -> Option<String> {
+    let mut body = RichText { text: text.to_string(), ..RichText::default() };
+    detect_links(&mut body);
+    let link = body.entities.iter().find(|entity| entity.kind == EntityKind::Url)?;
+    let link = with_scheme(&body.text[link.start..link.end()]);
+    (link.starts_with("http://") || link.starts_with("https://")).then_some(link)
+}
+
 /// The address a link opens, with a scheme.
 pub fn with_scheme(link: &str) -> String {
     if link.contains("://") || link.starts_with("mailto:") {

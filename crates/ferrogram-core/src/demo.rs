@@ -265,6 +265,7 @@ pub fn fill(store: &mut Store, now: i64) {
     bot.is_bot = true;
     bot.is_contact = false;
     bot.bio = "Starts builds and reports their results.".into();
+    bot.inline_hint = Some("Number or branch of a build".into());
     bot.commands = [
         ("start", "Show what the bot can do"),
         ("build", "Start a build of the main branch"),
@@ -419,7 +420,10 @@ fn add_team_talk(store: &mut Store, now: i64) {
         close_date: 0,
     }));
     talk.say(DEMO_ME, 4 * HOUR, "The second one works best with dark text.").reactions = vec![reaction("👍", 2, false)];
-    talk.say(MAYA, 3 * HOUR, "").media = Some(voice(6010, &[392, 440, 494, 523, 494, 440, 392, 330], 5.0));
+    talk.say(YUKI, 3 * HOUR + 20 * MINUTE, "新しい文字はとてもきれいです。明日の朝、もう一度比べましょうか？");
+    let told = talk.say(MAYA, 3 * HOUR, "");
+    told.media = Some(voice(6010, &[392, 440, 494, 523, 494, 440, 392, 330], 5.0));
+    told.unheard = true;
     let call = talk.reply_to(talk.next - 1);
     talk.say(DEMO_ME, 2 * HOUR, "Heard it, moving the review to Thursday.").reply = call;
     let post = talk.say(MAYA, 55 * MINUTE, "The site is live: https://ferroui.com");
@@ -433,7 +437,8 @@ fn add_team_talk(store: &mut Store, now: i64) {
         document: None,
         small: false,
     }));
-    talk.say(NOAH, 26 * MINUTE, "@alex_morgan can you look at the scroll test? It fails once in ~~ten~~ fifty runs. #flaky").mentioned = true;
+    let named = talk.say(NOAH, 26 * MINUTE, "@alex_morgan can you look at the scroll test? It fails once in ~~ten~~ fifty runs. #flaky");
+    named.mentioned = true;
     let asked = talk.reply_to(talk.next - 1);
     let sent = talk.say(DEMO_ME, 24 * MINUTE, "On it. I think it reads the position __before__ the layout has run.");
     sent.reply = asked;
@@ -628,6 +633,7 @@ fn add_private_talks(store: &mut Store, now: i64) {
     talk.event(6 * DAY, "Sara Lind created the group “Tatra weekend”");
     talk.say(SARA, 5 * DAY, "The hut confirmed four beds from Friday to Sunday.");
     talk.say(LEO, 5 * DAY - HOUR, "I bring the stove and the map.");
+    talk.say(LEO, 4 * DAY, "Die Hütte ist gebucht. Bitte bringt warme Kleidung mit, nachts wird es **kalt**.");
     talk.say(INES, 2 * DAY + HOUR, "").media = Some(Media::Photo(photo(1, 560, 380)));
     talk.say(INES, 2 * DAY + HOUR - 30, "From last year. Same place?");
     talk.say(SARA, 2 * DAY, "Same place, better weather ☀️");
@@ -814,7 +820,21 @@ fn add_account_data(store: &mut Store, now: i64) {
         stickers,
         loaded: true,
     }];
-    store.stories = [(ADA, 0u32, "Morning light"), (SARA, 1, "Almost there"), (INES, 3, "Colours of today")]
+    let mine = PeerStories {
+        peer: PeerId::user(DEMO_ME),
+        stories: vec![Story {
+            id: 1,
+            date: now - 5 * HOUR,
+            expires: now + 19 * HOUR,
+            caption: RichText::plain("A clear night over the hills"),
+            media: Some(Media::Photo(photo(2, 540, 960))),
+            seen: true,
+            loaded: true,
+            views: 5,
+            reactions: 2,
+        }],
+    };
+    let others = [(ADA, 0u32, "Morning light"), (SARA, 1, "Almost there"), (INES, 3, "Colours of today")]
         .into_iter()
         .map(|(id, seed, caption)| PeerStories {
             peer: PeerId::user(id),
@@ -825,11 +845,101 @@ fn add_account_data(store: &mut Store, now: i64) {
                 caption: RichText::plain(caption),
                 media: Some(Media::Photo(photo(seed, 540, 960))),
                 seen: id == INES,
+                loaded: true,
                 views: 24,
+                reactions: 0,
             }],
+        });
+    store.stories = std::iter::once(mine).chain(others).collect();
+    store.list_complete = true;
+}
+
+/// The translations of the messages of the demo that are not in English.
+pub fn translation(text: &str) -> Option<&'static str> {
+    const KNOWN: [(&str, &str); 2] = [
+        ("新しい文字", "The new letters look beautiful. Shall we compare them again tomorrow morning?"),
+        ("Die Hütte", "The hut is booked. Please bring warm clothes, it gets **cold** at night."),
+    ];
+    KNOWN.iter().find(|(start, _)| text.starts_with(start)).map(|(_, translated)| *translated)
+}
+
+/// What the demo knows about a link.
+pub fn web_page(link: &str) -> Option<WebPage> {
+    let rest = link.split_once("://")?.1;
+    let host = rest.split(['/', '?', '#']).next()?.trim_start_matches("www.");
+    let (title, description) = match host {
+        "ferroui.com" => ("FerroUI", "A user interface framework in Rust for the desktop, phones and the browser."),
+        "github.com" => ("FerroUI/FerroGram", "A Telegram client, written in Rust with FerroUI."),
+        "durian.blender.org" => ("Sintel", "The third open movie of the Blender Foundation."),
+        _ => return None,
+    };
+    Some(WebPage {
+        url: link.to_string(),
+        display_url: rest.trim_end_matches('/').to_string(),
+        site_name: host.to_string(),
+        title: title.to_string(),
+        description: description.to_string(),
+        photo: None,
+        document: None,
+        small: true,
+    })
+}
+
+/// What the administrators of a demo chat did.
+pub fn recent_actions(store: &Store, peer: PeerId) -> Vec<LogEntry> {
+    let Some(chat) = store.chats.get(&peer) else { return Vec::new() };
+    let now = crate::time::now();
+    let who = |at: usize| chat.members.get(at % chat.members.len().max(1)).map_or(store.me, |member| member.user);
+    let name = |at: usize| store.peer_name(PeerId::user(who(at)));
+    let pinned = store.thread(ThreadKey::chat(peer)).and_then(|thread| {
+        thread.messages.values().find(|message| message.pinned).cloned()
+    });
+    let mut entries = vec![
+        (2 * HOUR, 0, "turned slow mode off".to_string(), None),
+        (9 * HOUR, 1, "changed the description".to_string(), None),
+        (DAY, 0, format!("gave {} the right to pin messages", name(2)), None),
+        (2 * DAY, 2, "joined with an invite link".to_string(), None),
+    ];
+    if pinned.is_some() {
+        entries.insert(1, (5 * HOUR, 1, "pinned a message".to_string(), pinned));
+    }
+    let count = entries.len() as i64;
+    entries
+        .into_iter()
+        .enumerate()
+        .map(|(at, (ago, by, text, message))| LogEntry { id: count - at as i64, date: now - ago, user: who(by), text, message })
+        .collect()
+}
+
+/// What the bot of the demo offers for the words after its name.
+pub fn inline_answer(words: &str) -> InlineAnswer {
+    let builds = [
+        ("1483", "main", "running", "🛠"),
+        ("1482", "main", "6 min", "✅"),
+        ("1481", "main", "6 min", "✅"),
+        ("1480", "text-menu", "2 min", "❌"),
+    ];
+    let words = words.trim().to_lowercase();
+    let results = builds
+        .into_iter()
+        .filter(|(number, branch, _, _)| words.is_empty() || number.contains(&words) || branch.contains(&words))
+        .map(|(number, branch, time, mark)| InlineResult {
+            id: number.to_string(),
+            title: format!("{mark} Build #{number}"),
+            description: format!("{branch}, {time}"),
+            photo: None,
+            document: None,
+            body: parse_markup(&format!("{mark} Build `#{number}` of **{branch}**: {time}")),
+            media: None,
         })
         .collect();
-    store.list_complete = true;
+    InlineAnswer {
+        bot: DEMO_BOT,
+        query_id: 1,
+        switch: Some(("Start a build".into(), "build".into())),
+        results,
+        ..InlineAnswer::default()
+    }
 }
 
 /// What the demo workspace answers to a text, and who answers.

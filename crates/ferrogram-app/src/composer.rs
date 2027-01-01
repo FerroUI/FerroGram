@@ -5,10 +5,11 @@ use crate::bubble::press_button;
 use crate::common::*;
 use crate::media::StickerPart;
 use crate::message_list::show_end;
+use crate::offers::{BotOffers, LinkOffer};
 use crate::ui::Writing;
-use ferrogram_client::host::{after, host, PickKind, Recording};
+use ferrogram_client::host::{after, Recording};
 use ferrogram_core::text::{byte_offset, utf16_len};
-use ferrogram_core::{emoji, BotCommand, Keyboard};
+use ferrogram_core::{emoji, BotCommand, Keyboard, StickerSet};
 use ferroui_base::input::KeyModifiers;
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
@@ -157,6 +158,9 @@ struct Pen {
     at: Signal<usize>,
     recording: Signal<Option<(f64, f64)>>,
     picker: Signal<bool>,
+    /// What the picker shows, and what is looked for in it.
+    tab: Signal<PickerTab>,
+    query: Signal<String>,
 }
 
 ferroui_base::ferro_thread_local! {
@@ -173,6 +177,20 @@ pub fn record_in(thread: ThreadKey, start: bool) -> bool {
         Some(pen) => finish_recording(pen, true),
         None => return false,
     }
+    true
+}
+
+/// Opens the emoji, stickers or GIFs of a chat, with what is looked for after a colon.
+pub fn open_picker(thread: ThreadKey, what: &str) -> bool {
+    let Some(pen) = PENS.with(|pens| pens.borrow().iter().find(|pen| pen.thread == thread).copied()) else { return false };
+    let (tab, query) = what.split_once(':').unwrap_or((what, ""));
+    pen.tab.set(match tab {
+        "stickers" => PickerTab::Stickers,
+        "gifs" => PickerTab::Gifs,
+        _ => PickerTab::Emoji,
+    });
+    pen.query.set(query.to_string());
+    pen.picker.set(tab != "off");
     true
 }
 
@@ -265,6 +283,7 @@ impl Pen {
         self.writing.with_untracked(|writing| SendOptions {
             reply_to: writing.reply.as_ref().map(|message| message.id),
             quote: writing.quote.clone(),
+            no_link_preview: writing.no_link_preview,
             ..SendOptions::default()
         })
     }
@@ -345,6 +364,8 @@ fn Writer(thread: ThreadKey, hint: String) -> Element {
             at: signal(0),
             recording: signal(None),
             picker: signal(false),
+            tab: signal(PickerTab::Emoji),
+            query: signal(String::new()),
         };
         PENS.with(|pens| pens.borrow_mut().push(pen));
         // What is being written is kept when the chat is left, and the microphone is turned off.
@@ -377,7 +398,9 @@ fn Writer(thread: ThreadKey, hint: String) -> Element {
             border_thickness: (0.0, 1.0, 0.0, 0.0),
             StackPanel {
                 Offers { pen }
+                BotOffers { thread: pen.thread, writing: pen.writing }
                 AboveInput { pen }
+                LinkOffer { writing: pen.writing }
                 if recording {
                     RecordingBar { pen }
                 } else {
@@ -899,8 +922,7 @@ enum PickerTab {
 #[component(rerender)]
 fn Picker(pen: Pen) -> Element {
     let p = theme().palette();
-    let tab = use_signal(|| PickerTab::Emoji);
-    let query = use_signal(String::new);
+    let (tab, query) = (pen.tab, pen.query);
     use_hook(|| client().load_stickers());
     let now = tab.get();
     let tabs: Vec<Element> = [(PickerTab::Emoji, icons::SMILE, "Emoji"), (PickerTab::Stickers, icons::STICKER, "Stickers"), (PickerTab::Gifs, icons::GIF, "GIFs")]
@@ -913,7 +935,12 @@ fn Picker(pen: Pen) -> Element {
                     corner_radius: 15.0,
                     padding: (12.0, 5.0),
                     background: color(if now == kind { p.accent_subtle } else { 0 }),
-                    on_click: move |_| tab.set(kind),
+                    on_click: move |_| {
+                        if tab.get_untracked() != kind {
+                            query.set(String::new());
+                            tab.set(kind);
+                        }
+                    },
                     StackPanel {
                         orientation: Orientation::Horizontal,
                         spacing: 7.0,
@@ -935,13 +962,13 @@ fn Picker(pen: Pen) -> Element {
                     column_definitions: "Auto,*",
                     margin: (10.0, 8.0, 12.0, 6.0),
                     StackPanel { orientation: Orientation::Horizontal, spacing: 4.0, { in_order(tabs) } }
-                    if now == PickerTab::Emoji {
+                    if now != PickerTab::Gifs {
                         Decorator {
                             Grid.column: 1,
                             max_width: 300.0,
                             margin: (12.0, 0.0, 0.0, 0.0),
                             horizontal_alignment: HorizontalAlignment::Stretch,
-                            SearchField { value: query, hint: "Search emoji" }
+                            SearchField { key: (now == PickerTab::Emoji) as i32, value: query, hint: if now == PickerTab::Emoji { "Search emoji" } else { "Search stickers" } }
                         }
                     }
                 }
@@ -953,7 +980,11 @@ fn Picker(pen: Pen) -> Element {
                             pen.insert(emoji);
                         })) }
                     } else if now == PickerTab::Stickers {
-                        StickerPage { pen }
+                        if query.with(|query| query.trim().is_empty()) {
+                            StickerPage { pen }
+                        } else {
+                            FoundStickers { pen, query }
+                        }
                     } else {
                         GifPage { pen }
                     }
@@ -1115,7 +1146,150 @@ fn StickerPage(pen: Pen) -> Element {
         ScrollViewer {
             horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
             on_size_changed: move |e| width.set_if_changed(e.new_size().width),
-            StackPanel { margin: (10.0, 0.0, 10.0, 10.0), { in_order(children) } }
+            StackPanel {
+                margin: (10.0, 0.0, 10.0, 10.0),
+                { in_order(children) }
+                PopularSets {}
+            }
+        }
+    }
+}
+
+/// A set that can be added, with its first stickers.
+#[component(rerender)]
+fn SetRow(set: StickerSet) -> Element {
+    let p = theme().palette();
+    let (id, hash) = (set.id, set.access_hash);
+    let installed = client().read(Part::ACCOUNT, |store| store.sticker_sets.iter().any(|known| known.id == id));
+    let first: Vec<Element> = set
+        .stickers
+        .iter()
+        .take(5)
+        .map(|document| rsx! { Decorator { key: document.id, margin: (0.0, 0.0, 6.0, 0.0), StickerPart { document: document.clone(), size: 52.0 } } })
+        .collect();
+    let count = set.count.max(set.stickers.len() as i32);
+    let title = set.title.clone();
+    rsx! {
+        Button {
+            class: "row",
+            corner_radius: Radius::SURFACE,
+            on_click: move |_| ui().show(Dialog::Stickers { id, access_hash: hash }),
+            Grid {
+                column_definitions: "*,Auto",
+                row_definitions: "Auto,Auto",
+                margin: (8.0, 8.0),
+                StackPanel {
+                    spacing: 2.0,
+                    { strong(title, Font::BODY, p.text_primary).horizontal_alignment(HorizontalAlignment::Left) }
+                    { line(format!("{count} stickers"), Font::CAPTION, p.text_secondary).horizontal_alignment(HorizontalAlignment::Left) }
+                }
+                Decorator {
+                    Grid.column: 1,
+                    WordButton {
+                        text: if installed { "Added" } else { "Add" },
+                        look: if installed { "plain" } else { "soft" },
+                        enabled: !installed,
+                        press: act(move || {
+                            // The whole set comes before it is added.
+                            client().load_sticker_set(id, hash, |set, installed| {
+                                if !installed {
+                                    client().install_sticker_set(&set, true);
+                                }
+                            });
+                        }),
+                    }
+                }
+                StackPanel { Grid.row: 1, Grid.column_span: 2, orientation: Orientation::Horizontal, margin: (0.0, 8.0, 0.0, 0.0), { in_order(first) } }
+            }
+        }
+    }
+}
+
+/// The sets many people use, below the ones of the user.
+#[component(rerender)]
+fn PopularSets() -> Element {
+    let p = theme().palette();
+    let sets = use_signal(Vec::<StickerSet>::new);
+    use_hook(move || {
+        client().find_sticker_sets("", move |found| {
+            if sets.is_alive() {
+                sets.set(found);
+            }
+        });
+    });
+    let own: Vec<i64> = client().read(Part::ACCOUNT, |store| store.sticker_sets.iter().map(|set| set.id).collect());
+    let rows: Vec<Element> = sets
+        .get()
+        .into_iter()
+        .filter(|set| !own.contains(&set.id))
+        .take(12)
+        .map(|set| rsx! { SetRow { key: set.id, set } })
+        .collect();
+    if rows.is_empty() {
+        return border().into_element();
+    }
+    rsx! {
+        StackPanel {
+            { strong("Popular now", Font::CAPTION, p.text_secondary).margin((8.0, 14.0, 8.0, 4.0)) }
+            { in_order(rows) }
+        }
+    }
+}
+
+/// What a search finds: the stickers of an emoji, or sets by their names.
+#[component(rerender)]
+fn FoundStickers(pen: Pen, query: Signal<String>) -> Element {
+    let found = use_signal(|| None::<(Vec<Document>, Vec<StickerSet>)>);
+    use_effect_with(query.get(), move |words: &String| {
+        let words = words.trim().to_string();
+        after(Duration::from_millis(300), move || {
+            let current = |query: Signal<String>, words: &str| query.is_alive() && query.with_untracked(|now| now.trim() == words);
+            if !found.is_alive() || !current(query, &words) {
+                return;
+            }
+            let asked = words.clone();
+            let take = move |stickers: Vec<Document>, sets: Vec<StickerSet>| {
+                if found.is_alive() && current(query, &asked) {
+                    found.set(Some((stickers, sets)));
+                }
+            };
+            match ferrogram_core::text::only_emoji(&words, 1) {
+                Some(_) => client().stickers_of(&words, move |stickers| take(stickers, Vec::new())),
+                None => client().find_sticker_sets(&words, move |sets| take(Vec::new(), sets)),
+            }
+        });
+    });
+    let Some((stickers, sets)) = found.get() else { return rsx! { Spinner {} } };
+    if stickers.is_empty() && sets.is_empty() {
+        return rsx! { Empty { icon: icons::STICKER, title: "No stickers found", text: "Try another word, or an emoji." } };
+    }
+    let cells: Vec<Element> = stickers
+        .into_iter()
+        .map(|document| {
+            let sticker = document.clone();
+            rsx! {
+                Button {
+                    key: document.id,
+                    class: "plain",
+                    width: 84.0,
+                    height: 84.0,
+                    padding: 0.0,
+                    corner_radius: Radius::SURFACE,
+                    on_click: move |_| send_document(pen, &sticker),
+                    StickerPart { document, size: 70.0 }
+                }
+            }
+        })
+        .collect();
+    let rows: Vec<Element> = sets.into_iter().map(|set| rsx! { SetRow { key: set.id, set } }).collect();
+    rsx! {
+        ScrollViewer {
+            horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
+            StackPanel {
+                margin: (10.0, 0.0, 10.0, 10.0),
+                WrapPanel { { in_order(cells) } }
+                { in_order(rows) }
+            }
         }
     }
 }

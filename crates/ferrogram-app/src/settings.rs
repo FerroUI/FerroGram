@@ -2,8 +2,8 @@
 
 use crate::common::*;
 use crate::people::{PeerAction, PeerRow, PhotoButton};
-use ferrogram_client::host::{host, PickedFile};
-use ferrogram_client::{Settings, ThemeChoice};
+use ferrogram_client::host::PickedFile;
+use ferrogram_client::{PasswordState, Settings, ThemeChoice, LANGUAGES};
 use ferrogram_core::{Folder, PrivacyKey, PrivacyRule};
 use ferrogram_theme::{ACCENTS, WALLPAPERS};
 use std::time::Duration;
@@ -16,6 +16,8 @@ pub fn SettingsPage(section: Section) -> Element {
         Section::Notifications => rsx! { NotificationsPage {} },
         Section::Privacy => rsx! { PrivacyPage {} },
         Section::Blocked => rsx! { BlockedPage {} },
+        Section::Password => rsx! { PasswordPage {} },
+        Section::Language => rsx! { LanguagePage {} },
         Section::Data => rsx! { DataPage {} },
         Section::Appearance => rsx! { AppearancePage {} },
         Section::Folders => rsx! { FoldersPage {} },
@@ -59,6 +61,7 @@ fn MainPage() -> Element {
         (name, second.unwrap_or_default())
     });
     let demo = client().mode.get() == Mode::Demo;
+    let language = client().settings.with(|settings| language_name(&settings.translate_to));
     let leave = act(move || {
         let (title, text, yes) = match demo {
             true => ("Leave demo", "You will return to the login screen.", "Leave"),
@@ -97,6 +100,7 @@ fn MainPage() -> Element {
                         LinkRow { icon: icons::LOCK, title: "Privacy", leads: true, press: open(Section::Privacy) }
                         LinkRow { icon: icons::DOWNLOAD, title: "Data and storage", leads: true, press: open(Section::Data) }
                         LinkRow { icon: icons::PALETTE, title: "Appearance", leads: true, press: open(Section::Appearance) }
+                        LinkRow { icon: icons::LANGUAGE, title: "Translate to", value: language, leads: true, press: open(Section::Language) }
                     }
                 }
                 Card {
@@ -307,6 +311,7 @@ fn PrivacyPage() -> Element {
                 Card {
                     StackPanel {
                         LinkRow { icon: icons::BLOCK, title: "Blocked users", value: blocked.to_string(), leads: true, press: open(Section::Blocked) }
+                        LinkRow { icon: icons::LOCK, title: "Two-step verification", leads: true, press: open(Section::Password) }
                         LinkRow { icon: icons::DEVICES, title: "Devices", leads: true, press: open(Section::Sessions) }
                     }
                 }
@@ -340,6 +345,162 @@ fn BlockedPage() -> Element {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+// ---- Data -----------------------------------------------------------------------------------
+
+fn language_name(code: &str) -> String {
+    LANGUAGES.iter().find(|(known, _)| *known == code).map_or(code, |(_, name)| name).to_string()
+}
+
+/// The language messages are translated to.
+#[component(rerender)]
+fn LanguagePage() -> Element {
+    let now = client().settings.with(|settings| settings.translate_to.clone());
+    let rows: Vec<Element> = LANGUAGES
+        .into_iter()
+        .map(|(code, name)| {
+            let chosen = now == code;
+            rsx! { ChoiceRow { key: code, title: name, chosen, press: act(move || client().set(|settings| settings.translate_to = code.to_string())) } }
+        })
+        .collect();
+    rsx! {
+        Page {
+            title: "Translate to",
+            back: back(),
+            Card {
+                note: "To translate a message, right-click it and choose Translate. Telegram translates it.",
+                StackPanel { { in_order(rows) } }
+            }
+        }
+    }
+}
+
+// ---- The second password --------------------------------------------------------------------
+
+#[component(rerender)]
+fn PasswordPage() -> Element {
+    let p = theme().palette();
+    let known = use_signal(|| None::<Result<PasswordState, String>>);
+    let load = move || {
+        client().password_state(move |state| {
+            if known.is_alive() {
+                known.set(Some(state));
+            }
+        });
+    };
+    use_hook(load);
+    let (current, first, second) = (use_signal(String::new), use_signal(String::new), use_signal(String::new));
+    let (hint, email, code) = (use_signal(String::new), use_signal(String::new), use_signal(String::new));
+    let error = use_signal(String::new);
+    let busy = use_signal(|| false);
+    // What follows an answer: a word about it, or what went wrong.
+    let after = move |done: &'static str, result: Result<(), String>| {
+        if !busy.is_alive() {
+            return;
+        }
+        busy.set(false);
+        match result {
+            Ok(()) => {
+                for field in [current, first, second, hint, email, code] {
+                    field.set(String::new());
+                }
+                error.set(String::new());
+                client().say(done);
+                load();
+            }
+            Err(text) => error.set(text),
+        }
+    };
+    let state = match known.get() {
+        Some(Ok(state)) => state,
+        Some(Err(text)) => return rsx! { Page { title: "Two-step verification", back: back(), Empty { icon: icons::WARNING, title: "Not available", text } } },
+        None => return rsx! { Page { title: "Two-step verification", back: back(), Decorator { height: 200.0, Spinner {} } } },
+    };
+    let set = state.set;
+    let save = act(move || {
+        let (new, again) = (first.get_untracked(), second.get_untracked());
+        if new.is_empty() {
+            return error.set("Enter a new password.".into());
+        }
+        if new != again {
+            return error.set("The passwords are not the same.".into());
+        }
+        if new == hint.get_untracked().trim() {
+            return error.set("The hint must not be the password.".into());
+        }
+        busy.set(true);
+        let done = if set { "Your password was changed." } else { "Your password was set." };
+        client().set_password(&current.get_untracked(), &new, &hint.get_untracked(), &email.get_untracked(), move |result| after(done, result));
+    });
+    let remove = act(move || {
+        if current.with_untracked(String::is_empty) {
+            return error.set("Enter your current password first.".into());
+        }
+        ui().ask("Turn two-step verification off?", "A code will be enough to sign in to your account.", "Turn off", true, move || {
+            busy.set(true);
+            client().set_password(&current.get_untracked(), "", "", "", move |result| after("Two-step verification is off.", result));
+        });
+    });
+    let confirm = act(move || {
+        busy.set(true);
+        client().confirm_password_email(&code.get_untracked(), move |result| after("Your password is active.", result));
+    });
+    let give_up = act(move || client().cancel_password_email(move |result| after("The setup was cancelled.", result)));
+    let (problem, free) = (error.get(), !busy.get());
+    if !state.unconfirmed.is_empty() {
+        let text = format!("Enter the code that was sent to {}.", state.unconfirmed);
+        return rsx! {
+            Page {
+                title: "Two-step verification",
+                back: back(),
+                StackPanel {
+                    spacing: 14.0,
+                    { words(text, Font::BODY, p.text_primary) }
+                    Field { value: code, label: "Code", most: 12, enter: Some(confirm.clone()) }
+                    if !problem.is_empty() {
+                        { words(problem, Font::BODY - 0.5, p.danger) }
+                    }
+                    WordButton { text: "Confirm", wide: true, enabled: free && code.with(|code| !code.trim().is_empty()), press: confirm }
+                    WordButton { text: "Cancel the setup", look: "link", press: give_up }
+                }
+            }
+        };
+    }
+    let about = match (set, state.hint.is_empty()) {
+        (false, _) => "A password that is asked for when you sign in on a new device, in addition to the code.".to_string(),
+        (true, true) => "Two-step verification is on.".to_string(),
+        (true, false) => format!("Two-step verification is on. Your hint: {}", state.hint),
+    };
+    let recovery = if state.recovery { "New recovery email (optional)" } else { "Recovery email (optional)" };
+    rsx! {
+        Page {
+            title: "Two-step verification",
+            back: back(),
+            StackPanel {
+                spacing: 14.0,
+                { words(about, Font::BODY, p.text_secondary) }
+                if set {
+                    Field { value: current, label: "Current password", secret: true }
+                }
+                Field { value: first, label: "New password", secret: true }
+                Field { value: second, label: "New password again", secret: true }
+                Field { value: hint, label: "Hint (optional)", most: 255 }
+                StackPanel {
+                    spacing: 5.0,
+                    Field { value: email, label: recovery }
+                    { words("You need it to get into your account when you forget the password.", Font::CAPTION, p.text_secondary) }
+                }
+                if !problem.is_empty() {
+                    { words(problem, Font::BODY - 0.5, p.danger) }
+                }
+                WordButton { text: if set { "Change password" } else { "Set password" }, wide: true, enabled: free, press: save }
+                if set {
+                    WordButton { text: "Turn off", look: "link", enabled: free, press: remove }
                 }
             }
         }

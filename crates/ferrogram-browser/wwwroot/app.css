@@ -110,10 +110,9 @@ html, body {
     .bar i { animation-duration: 3s; }
 }
 
+/* Without a fade: it would wait for the next frame, which can take seconds without a fast GPU. */
 .ferroui-splash.splash-close {
     display: none;
-    opacity: 0;
-    transition: opacity 180ms, display 180ms allow-discrete;
 }
 
 /* A video or a document over a part of the window. */

@@ -12,6 +12,7 @@ use std::time::Duration;
 #[derive(Default)]
 struct TestHost {
     kept: RefCell<HashMap<String, String>>,
+    opened: RefCell<Vec<String>>,
 }
 
 impl Host for TestHost {
@@ -22,6 +23,9 @@ impl Host for TestHost {
     fn save(&self, key: &str, value: &str) {
         self.kept.borrow_mut().insert(key.into(), value.into());
     }
+    fn open_url(&self, url: &str) {
+        self.opened.borrow_mut().push(url.into());
+    }
 }
 
 type Timers = Rc<RefCell<VecDeque<Box<dyn FnOnce()>>>>;
@@ -29,6 +33,7 @@ type Timers = Rc<RefCell<VecDeque<Box<dyn FnOnce()>>>>;
 struct Bench {
     client: Rc<Client>,
     timers: Timers,
+    host: Rc<TestHost>,
 }
 
 const ME: i64 = 100;
@@ -93,7 +98,8 @@ fn none() -> Vec<Tl> {
 
 impl Bench {
     fn new(signed_in: bool) -> Self {
-        set_host(Rc::new(TestHost::default()));
+        let host = Rc::new(TestHost::default());
+        set_host(host.clone());
         let timers: Timers = Rc::default();
         let queue = timers.clone();
         set_timer(Some(Rc::new(move |_: Duration, action| queue.borrow_mut().push_back(action))));
@@ -102,7 +108,7 @@ impl Bench {
         session.authorized = signed_in;
         session.user_id = signed_in.then_some(ME);
         *client.net.session.borrow_mut() = session;
-        Self { client, timers }
+        Self { client, timers, host }
     }
 
     /// An account with two chats: Ada with one unread message, and a team.
@@ -491,6 +497,17 @@ fn every_action_builds_a_call_the_server_knows() {
     client.load_sticker_set(1, 2, |_, _| {});
     client.saw_story(ada, 1);
     client.react_to_story(ada, 1, "👍");
+    client.story_viewers(1, |_| {});
+    client.delete_story(1);
+    client.add_bot_to(ADA, team, "x");
+    client.protect(team, true);
+    client.recent_actions(team, 0, |_| {});
+    client.find_sticker_sets("", |_| {});
+    client.find_sticker_sets("cat", |_| {});
+    client.stickers_of("👍", |_| {});
+    client.confirm_password_email("12345", |_| {});
+    client.cancel_password_email(|_| {});
+    client.next_mention(key, |_| {});
     client.follow("https://t.me/+abc", |_| {});
     client.accept_invite("abc", |_| {});
     client.find_peer("somebody", |_| {});
@@ -519,9 +536,174 @@ fn every_action_builds_a_call_the_server_knows() {
         "messages.checkChatInvite",
         "channels.leaveChannel",
         "messages.deleteHistory",
+        "stories.getStoryViewsList",
+        "stories.deleteStories",
+        "messages.startBot",
+        "messages.toggleNoForwards",
+        "channels.getAdminLog",
+        "messages.getFeaturedStickers",
+        "messages.searchStickerSets",
+        "messages.getStickers",
+        "messages.getUnreadMentions",
     ] {
         assert!(open.contains(&name), "{name} was not called");
     }
+}
+
+#[test]
+fn a_message_is_shown_in_another_language_and_again_as_it_was() {
+    let bench = Bench::live();
+    let ada = PeerId::user(ADA);
+    bench.open(ada, vec![message(5, with_ada(), ADA, "Dzien dobry")]);
+    let id = MessageId::server(5);
+    bench.client.translate(ada, id, true);
+    let text = tl("textWithEntities").arg("text", "Good morning").arg("entities", none());
+    bench.answer("messages.translateText", ok(tl("messages.translateResult").arg("result", vec![text])));
+    let shown = || bench.client.store.borrow().translations.get(&(ada, id)).map(|text| text.text.clone());
+    assert_eq!(Some("Good morning".to_string()), shown());
+    assert_eq!(vec!["Dzien dobry"], bench.texts(ThreadKey::chat(ada)));
+    bench.client.translate(ada, id, false);
+    assert_eq!(None, shown());
+}
+
+#[test]
+fn readers_of_a_message_are_named_with_their_time() {
+    let bench = Bench::live();
+    let found: Rc<RefCell<Vec<(PeerId, i64)>>> = Rc::default();
+    let take = || {
+        let found = found.clone();
+        move |readers| *found.borrow_mut() = readers
+    };
+    let ada = PeerId::user(ADA);
+    bench.client.readers(ada, MessageId::server(6), take());
+    bench.answer("messages.getOutboxReadDate", ok(tl("outboxReadDate").arg("date", 777)));
+    assert_eq!(vec![(ada, 777)], *found.borrow());
+    bench.client.readers(ada, MessageId::server(6), take());
+    bench.answer("messages.getOutboxReadDate", refused(403, "USER_PRIVACY_RESTRICTED"));
+    assert_eq!(vec![(ada, 0)], *found.borrow());
+    bench.client.readers(PeerId::channel(TEAM), MessageId::server(7), take());
+    let reader = tl("readParticipantDate").arg("user_id", ADA).arg("date", 888).into_object();
+    bench.answer("messages.getMessageReadParticipants", Ok(TlValue::Vec(vec![TlValue::Object(reader)])));
+    assert_eq!(vec![(ada, 888)], *found.borrow());
+}
+
+#[test]
+fn a_bot_offers_what_is_sent_in_its_name() {
+    let bench = Bench::live();
+    let client = &bench.client;
+    let ada = PeerId::user(ADA);
+    let key = bench.open(ada, vec![message(5, with_ada(), ADA, "Hello")]);
+    assert_eq!(None, client.inline_bot("@gif cats"));
+    client.look_up_bot("@gif cats");
+    client.look_up_bot("@gif cats and dogs");
+    let bot = tl("user")
+        .flag("bot", true)
+        .arg("id", 900i64)
+        .arg("access_hash", 1i64)
+        .arg("first_name", "GIFs")
+        .arg("username", "gif")
+        .arg("bot_info_version", 1)
+        .arg("bot_inline_placeholder", "Search GIFs");
+    let peer = tl("peerUser").arg("user_id", 900i64);
+    bench.answer(
+        "contacts.resolveUsername",
+        ok(tl("contacts.resolvedPeer").arg("peer", peer).arg("chats", none()).arg("users", vec![bot])),
+    );
+    assert!(!client.net.open_calls().contains(&"contacts.resolveUsername"));
+    assert_eq!(Some((900, "Search GIFs".to_string(), "cats".to_string())), client.inline_bot("@gif cats"));
+
+    let found: Rc<RefCell<Option<InlineAnswer>>> = Rc::default();
+    let slot = found.clone();
+    client.ask_inline(ada, 900, "cats", "", move |answer| *slot.borrow_mut() = answer.ok());
+    let result = tl("botInlineResult")
+        .arg("id", "first")
+        .arg("type", "article")
+        .arg("title", "Cats")
+        .arg("description", "All about cats")
+        .arg("send_message", tl("botInlineMessageText").arg("message", "Cats are fine"));
+    let answer = tl("messages.botResults")
+        .arg("query_id", 44i64)
+        .arg("next_offset", "2")
+        .arg("results", vec![result])
+        .arg("cache_time", 1)
+        .arg("users", none());
+    bench.answer("messages.getInlineBotResults", ok(answer));
+    let answer = found.borrow_mut().take().expect("the bot answered");
+    assert_eq!((44, "2", 1), (answer.query_id, answer.next.as_str(), answer.results.len()));
+    assert_eq!("All about cats", answer.results[0].description);
+
+    client.send_inline(key, &answer, &answer.results[0], SendOptions::default());
+    assert!(client.net.open_calls().contains(&"messages.sendInlineBotResult"));
+    assert_eq!(vec!["Hello", "Cats are fine"], bench.texts(key));
+    let store = client.store.borrow();
+    assert_eq!("gif", store.thread(key).unwrap().messages.values().next_back().unwrap().via_bot);
+}
+
+#[test]
+fn a_mini_app_opens_only_at_a_safe_address() {
+    let bench = Bench::live();
+    let ada = PeerId::user(ADA);
+    bench.client.open_web_app(ada, ADA, "https://example.com", false);
+    bench.answer("messages.requestWebView", ok(tl("webViewResultUrl").arg("url", "https://example.com/#data")));
+    bench.client.open_web_app(ada, ADA, "https://example.com", true);
+    bench.answer("messages.requestSimpleWebView", ok(tl("webViewResultUrl").arg("url", "javascript:alert(1)")));
+    assert_eq!(vec!["https://example.com/#data"], *bench.host.opened.borrow());
+}
+
+#[test]
+fn the_page_behind_a_link_is_known_before_it_is_sent() {
+    let bench = Bench::live();
+    let found: Rc<RefCell<Option<WebPage>>> = Rc::default();
+    let slot = found.clone();
+    bench.client.link_preview("https://example.com", move |page| *slot.borrow_mut() = page);
+    let page = tl("webPage")
+        .arg("id", 1i64)
+        .arg("url", "https://example.com")
+        .arg("display_url", "example.com")
+        .arg("hash", 0)
+        .arg("title", "Example");
+    let media = tl("messageMediaWebPage").arg("webpage", page);
+    bench.answer(
+        "messages.getWebPagePreview",
+        ok(tl("messages.webPagePreview").arg("media", media).arg("chats", none()).arg("users", none())),
+    );
+    assert_eq!("Example", found.borrow().as_ref().expect("a page").title);
+}
+
+#[test]
+fn recent_actions_say_what_changed() {
+    let bench = Bench::live();
+    let found: Rc<RefCell<Vec<LogEntry>>> = Rc::default();
+    let slot = found.clone();
+    bench.client.recent_actions(PeerId::channel(TEAM), 0, move |entries| *slot.borrow_mut() = entries);
+    let action = tl("channelAdminLogEventActionChangeTitle").arg("prev_value", "Old").arg("new_value", "New");
+    let event = tl("channelAdminLogEvent").arg("id", 3i64).arg("date", 50).arg("user_id", ADA).arg("action", action);
+    bench.answer(
+        "channels.getAdminLog",
+        ok(tl("channels.adminLogResults").arg("events", vec![event]).arg("chats", none()).arg("users", none())),
+    );
+    let entries = found.borrow();
+    assert_eq!((3, ADA, 50), (entries[0].id, entries[0].user, entries[0].date));
+    assert!(entries[0].text.contains("New"), "{}", entries[0].text);
+}
+
+#[test]
+fn a_story_is_posted_with_its_audience() {
+    let bench = Bench::live();
+    let file = crate::host::PickedFile {
+        name: "sun.jpg".into(),
+        mime: "image/jpeg".into(),
+        bytes: vec![1_u8; 900].into(),
+        width: 9,
+        height: 16,
+        duration: 0.0,
+    };
+    bench.client.post_story(file, "The **sun**", Audience::CloseFriends, 12);
+    bench.answer("upload.saveFilePart", Ok(TlValue::Bool(true)));
+    assert!(bench.client.net.open_calls().contains(&"stories.sendStory"));
+    bench.answer("stories.sendStory", refused(400, "STORIES_TOO_MUCH"));
+    let notice = bench.client.notice.get_untracked().expect("a notice");
+    assert!(notice.error && !notice.text.contains("STORIES_TOO_MUCH"), "{notice:?}");
 }
 
 #[test]

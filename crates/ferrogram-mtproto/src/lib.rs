@@ -11,7 +11,7 @@ pub mod tl;
 pub use build::{call, tl, Tl};
 pub use client::{is_known_prime, DcAuthState, MtProtoClient, MtProtoEvent, MtProtoSession, RpcError};
 pub use crypto::{
-    base64url_decode, base64url_encode, compute_srp_2fa, hex_decode, hex_encode, random_array,
+    base64url_decode, base64url_encode, compute_srp_2fa, hex_decode, hex_encode, password_verifier, random_array,
     random_i64,
 };
 pub use obfuscated::{dc_endpoint, DcEndpoint, ObfuscatedTransport, TELEGRAM_DCS};
