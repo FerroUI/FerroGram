@@ -88,7 +88,7 @@ impl Client {
         self.set_or_undo(query, move |store| store.new_chats_delete = before);
     }
 
-    fn set_or_undo(&self, query: Tl, undo: impl FnOnce(&mut Store) + 'static) {
+    pub(crate) fn set_or_undo(&self, query: Tl, undo: impl FnOnce(&mut Store) + 'static) {
         if self.is_live() {
             self.try_ask(query, move |client, answer| {
                 if let Err(error) = answer {

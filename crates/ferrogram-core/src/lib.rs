@@ -5,6 +5,8 @@ pub mod art;
 pub mod demo;
 pub mod emoji;
 pub mod model;
+pub mod notice;
+pub mod notify;
 pub mod robot;
 pub mod sample_pdfs;
 pub mod store;
@@ -13,4 +15,7 @@ pub mod time;
 pub mod voice;
 
 pub use model::*;
+pub use notify::{
+    Alert, NotifyBook, NotifyPlace, NotifyScope, NotifySettings, Quiet, ReactionSettings, ReactionsFrom, Tone, Wishes, FOREVER,
+};
 pub use store::{presence_text, thread_rows, LoadedPart, Row, Store};

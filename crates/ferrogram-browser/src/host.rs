@@ -6,6 +6,7 @@ use ferrogram_client::client;
 use ferrogram_client::host::{
     set_host, Decoded, Host, PickKind, PickedFile, PlayState, Recording, SocketEvents, VideoSource,
 };
+use ferrogram_controls::avatar::gradient;
 use ferrogram_controls::device_fonts::{Drawer, Wanted};
 use ferrogram_core::voice;
 use ferrogram_mtproto::dc_endpoint;
@@ -83,18 +84,20 @@ extern "C" {
     fn record_start(id: u32);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = recordStop)]
     fn record_stop(id: u32, keep: bool);
-    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = notificationsAllowed)]
-    fn notifications_allowed(id: u32, ask: bool);
-    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = notify)]
-    fn notify(title: &str, text: &str, tag: &str);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = setUnread)]
     fn set_unread(count: i32);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = hasScreenKeyboard)]
     fn has_screen_keyboard() -> bool;
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = setDark)]
     fn set_dark(dark: bool);
-    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = playMessageSound)]
-    fn play_message_sound();
+    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = playsTones)]
+    fn plays_tones() -> bool;
+    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = playTone)]
+    fn play_tone(bytes: &[u8]);
+    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = dataAddress)]
+    fn data_address(mime: &str, bytes: &[u8]) -> Option<String>;
+    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = faceAddress)]
+    fn face_address(initials: &str, top: &str, bottom: &str) -> Option<String>;
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = utcOffset)]
     fn utc_offset() -> f64;
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = isVisible)]
@@ -181,7 +184,6 @@ struct Page {
     sockets: RefCell<HashMap<u64, u32>>,
     files: RefCell<Option<Rc<dyn Fn(Vec<PickedFile>)>>>,
     seen: RefCell<Option<Rc<dyn Fn()>>>,
-    notification: RefCell<Option<Rc<dyn Fn(&str)>>>,
 }
 
 impl Page {
@@ -192,12 +194,6 @@ impl Page {
                 let seen = self.seen.borrow().clone();
                 if let Some(seen) = seen {
                     seen();
-                }
-            }
-            "notification" => {
-                let opened = self.notification.borrow().clone();
-                if let Some(opened) = opened {
-                    opened(&event.text);
                 }
             }
             "escape" => {
@@ -399,26 +395,28 @@ impl Host for Page {
         video_hide();
     }
 
-    fn notifications_allowed(&self, ask: bool, done: Box<dyn FnOnce(bool)>) {
-        notifications_allowed(listen_once(|event| done(event.name == "yes")), ask);
-    }
-    fn notify(&self, title: &str, text: &str, tag: &str) {
-        notify(title, text, tag);
-    }
     fn set_unread(&self, count: i32) {
         set_unread(count);
+    }
+    fn plays_tones(&self) -> bool {
+        plays_tones()
+    }
+    fn play_tone(&self, sound: Option<(Rc<[u8]>, &str)>) {
+        play_tone(sound.as_ref().map_or(&[], |(bytes, _)| bytes));
+    }
+    fn notice_address(&self, _name: &str, mime: &str, bytes: &[u8]) -> Option<String> {
+        data_address(mime, bytes)
+    }
+    fn face_address(&self, initials: &str, color: i32) -> Option<String> {
+        let css = |argb: u32| format!("#{:06x}", argb & 0x00FF_FFFF);
+        let (top, bottom) = gradient(color);
+        face_address(initials, &css(top), &css(bottom))
     }
     fn has_screen_keyboard(&self) -> bool {
         has_screen_keyboard()
     }
     fn set_dark(&self, dark: bool) {
         set_dark(dark);
-    }
-    fn play_message_sound(&self) {
-        play_message_sound();
-    }
-    fn on_notification(&self, opened: Rc<dyn Fn(&str)>) {
-        *self.notification.borrow_mut() = Some(opened);
     }
 
     fn utc_offset(&self) -> i64 {

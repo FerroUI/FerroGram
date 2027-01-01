@@ -7,11 +7,11 @@ use ferrogram_theme::{mix, Palette, Theme};
 use ferroui_base::input::InputElementImpl;
 use ferroui_base::interactivity::InteractiveImpl;
 use ferroui_base::layout::{HorizontalAlignment, LayoutableImpl, VerticalAlignment};
-use ferroui_base::media::imaging::Bitmap;
+use ferroui_base::media::imaging::{Bitmap, BitmapEncoderOptions, PngBitmapEncoderOptions, RenderTargetBitmap};
 use ferroui_base::media::immutable::{ImmutableGradientStop, ImmutableLinearGradientBrush, ImmutablePen};
 use ferroui_base::media::{DrawingContext, GradientSpreadMethod, IBrush, IPen};
 use ferroui_base::{
-    ferro_class, ferro_class_info, ferro_impl_classes, instantiate, FerroObjectImpl, Point, Rect, Ref,
+    ferro_class, ferro_class_info, ferro_impl_classes, instantiate, FerroObjectImpl, PixelSize, Point, Rect, Ref,
     RelativePoint, RelativeUnit, RoundedRect, Size, StyledElementImpl, VisualImpl,
 };
 use ferroui_controls::{Control, ControlImpl};
@@ -168,7 +168,7 @@ impl AvatarControl {
 }
 
 /// The two ends of the colour of an avatar.
-fn gradient(color: i32) -> (u32, u32) {
+pub fn gradient(color: i32) -> (u32, u32) {
     const BASE: [u32; 7] =
         [0xFFD9534F, 0xFFD98232, 0xFF8467D7, 0xFF4BA35A, 0xFF2D98A6, 0xFF3A83CF, 0xFFCF5188];
     let base = BASE[color.rem_euclid(7) as usize];
@@ -183,6 +183,20 @@ pub(crate) fn cover(picture: Size, space: Size) -> Rect {
     let part = (space.width / picture.width).max(space.height / picture.height);
     let (width, height) = (space.width / part, space.height / part);
     Rect::new((picture.width - width) / 2.0, (picture.height - height) / 2.0, width, height)
+}
+
+/// A face as a file, for what other programs show.
+pub fn png(face: Face, side: i32) -> Option<Vec<u8>> {
+    let control = AvatarControl::new();
+    let size = Size::new(f64::from(side), f64::from(side));
+    control.show(Look { face, size: size.width, online: false, ring: Ring::None, behind: 0, theme: Theme::default() }, None);
+    control.measure(size);
+    control.arrange(Rect::from_size(size));
+    let picture = RenderTargetBitmap::new(PixelSize::new(side, side));
+    picture.render(&control.upcast());
+    let mut file = std::io::Cursor::new(Vec::new());
+    picture.save(&mut file, &BitmapEncoderOptions::Png(PngBitmapEncoderOptions::default())).ok()?;
+    Some(file.into_inner())
 }
 
 #[component(rerender)]

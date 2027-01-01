@@ -1,13 +1,14 @@
 //! The right panel: who or what a chat is, what is shared in it, its members and its settings.
 
-use crate::chat_list::{mute_entries, removal_entries};
+use crate::chat_list::removal_entries;
 use crate::common::*;
 use crate::invites::{LinksPage, RequestsPage};
 use crate::media::{picture_size, FilePart, SoundPart};
+use crate::notifications::{mute_entries, state_words, PlacePage};
 use crate::people::{PeerAction, PeerMenu, PeerRow, PeoplePicker, PhotoButton};
 use ferrogram_client::host::PickedFile;
 use ferrogram_client::{MediaKind, SearchResult};
-use ferrogram_core::{emoji, presence_text, AdminRights, Member, MemberRole, PreviewKind, ReactionKind, Restrictions};
+use ferrogram_core::{emoji, presence_text, AdminRights, Member, MemberRole, NotifyPlace, PreviewKind, ReactionKind, Restrictions};
 
 /// The page of the right panel that is in front.
 #[component(rerender)]
@@ -28,6 +29,10 @@ pub fn InfoPanel() -> Element {
         RightPage::Reactions(peer) => rsx! { ReactionsPage { key: format!("h{}", peer.0), peer } },
         RightPage::Links(peer) => rsx! { LinksPage { key: format!("l{}", peer.0), peer } },
         RightPage::Requests(peer) => rsx! { RequestsPage { key: format!("r{}", peer.0), peer } },
+        RightPage::Notify(peer, topic) => {
+            let place = NotifyPlace::of(ThreadKey { peer, topic });
+            rsx! { PlacePage { key: format!("n{place:?}"), place } }
+        }
         RightPage::Member(peer, user) => rsx! { MemberPage { key: format!("u{}:{user}", peer.0), peer, user } },
     }
 }
@@ -56,6 +61,8 @@ struct Profile {
     contact: bool,
     blocked: bool,
     muted: bool,
+    /// Whether and how the chat notifies, in a few words.
+    notices: String,
     verified: bool,
     beside: Option<NameMark>,
     can_edit: bool,
@@ -88,6 +95,7 @@ fn profile(store: &Store, peer: PeerId, now: i64) -> Profile {
         }
     }
     profile.beside = store.name_mark(peer).filter(|_| !profile.own);
+    profile.notices = state_words(&store.notify_in(NotifyPlace::Chat(peer)), now);
     if let Some(chat) = store.chats.get(&peer) {
         profile.muted = chat.is_muted(now);
         profile.auto_delete = chat.auto_delete;
@@ -217,7 +225,7 @@ fn InfoPage(peer: PeerId, depth: usize) -> Element {
                         return client().mute(peer, 0);
                     }
                     if let Some(target) = tile_target.get() {
-                        show_menu(&target.upcast(), false, mute_entries(peer));
+                        show_menu(&target.upcast(), false, mute_entries(NotifyPlace::Chat(peer)));
                     }
                 }),
             }
@@ -243,6 +251,7 @@ fn InfoPage(peer: PeerId, depth: usize) -> Element {
     let tile_count = tiles.len() as i32;
 
     let photo = act(move || ui().view_profile(peer));
+    let until = shown.notices.contains(' ');
     let public = match shown.username.is_empty() {
         true => String::new(),
         false => format!("https://t.me/{}", shown.username),
@@ -348,6 +357,19 @@ fn InfoPage(peer: PeerId, depth: usize) -> Element {
                             title: "Auto-delete messages",
                             value: period(shown.auto_delete),
                             press: act(move || ui().show(Dialog::AutoDelete(peer))),
+                        }
+                    }
+                }
+                if !shown.own {
+                    Card {
+                        LinkRow {
+                            icon: if shown.muted { icons::BELL_OFF } else { icons::BELL },
+                            title: "Notifications",
+                            // How long it is muted needs a line of its own.
+                            value: if until { String::new() } else { shown.notices.clone() },
+                            below: if until { shown.notices.clone() } else { String::new() },
+                            leads: true,
+                            press: act(move || ui().push_right(RightPage::Notify(peer, None))),
                         }
                     }
                 }

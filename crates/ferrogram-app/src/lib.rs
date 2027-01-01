@@ -15,6 +15,7 @@ mod invites;
 mod login;
 mod media;
 mod message_list;
+mod notifications;
 mod offers;
 mod people;
 mod settings;
@@ -33,7 +34,6 @@ use ferrogram_client::client;
 use ferrogram_client::host::{host, Decoded};
 use ferrogram_controls::text_font::inter_without_emoji;
 use ferrogram_controls::{device_fonts, Pixels};
-use ferrogram_core::{PeerId, ThreadKey};
 use ferroui_base::media::fonts::EmbeddedFontCollection;
 use ferroui_base::media::{FontFallback, FontFamily, FontManagerOptions, UnicodeRange};
 use ferroui_base::utilities::UriRef;
@@ -150,17 +150,13 @@ impl ApplicationImpl for FerroGramApp {
         ferrogram_controls::set_picture_source(media::small_sticker);
         host().on_files(Rc::new(composer::files_dropped));
         host().on_seen(Rc::new(|| ui().seen.update(|times| *times += 1)));
-        host().on_notification(Rc::new(|tag| {
-            if let Ok(peer) = tag.parse() {
-                ui().open_chat(ThreadKey::chat(PeerId(peer)));
-            }
-        }));
 
         let owner = Owner::new_root();
         let app: Ref<FerroGramApp> = this.to_ref();
         owner.with(|| {
             client().start();
             ui().follow_client();
+            notifications::follow();
             follow_theme(&app);
         });
 

@@ -5,6 +5,7 @@ use crate::bubble::{ChatLook, MessageRow, NotePart};
 use crate::common::*;
 use crate::invites::{CodeDialog, LinkDialog};
 use crate::media::{ReactionFace, StickerPart};
+use crate::notifications::{MuteDialog, ToneDialog};
 use crate::people::{PeerAction, PeerRow};
 use crate::ui::Question;
 use ferrogram_client::host::PickedFile;
@@ -33,7 +34,8 @@ pub fn Dialogs() -> Element {
         Dialog::Location(thread) => rsx! { LocationDialog { thread } },
         Dialog::NewContact => rsx! { NewContactDialog {} },
         Dialog::EditContact(user) => rsx! { EditContactDialog { user } },
-        Dialog::Mute(peer) => rsx! { MuteDialog { peer } },
+        Dialog::Mute(place) => rsx! { MuteDialog { place } },
+        Dialog::Tone(of) => rsx! { ToneDialog { of } },
         Dialog::AutoDelete(peer) => rsx! { AutoDeleteDialog { peer } },
         Dialog::Report(peer) => rsx! { ReportDialog { peer } },
         Dialog::Schedule { key, text } => rsx! { ScheduleDialog { thread: key, text } },
@@ -892,22 +894,6 @@ fn EditContactDialog(user: i64) -> Element {
 // ---- Choices --------------------------------------------------------------------------------
 
 #[component(rerender)]
-fn MuteDialog(peer: PeerId) -> Element {
-    const TIMES: [(i64, &str); 5] = [(3600, "For 1 hour"), (8 * 3600, "For 8 hours"), (86_400, "For 1 day"), (7 * 86_400, "For 1 week"), (0, "Until I turn it back on")];
-    let rows: Vec<Element> = TIMES
-        .into_iter()
-        .map(|(seconds, title)| {
-            let press = act(move || {
-                client().mute(peer, if seconds == 0 { crate::chat_list::FOREVER } else { time::now() + seconds });
-                close();
-            });
-            rsx! { LinkRow { key: title, icon: "", title, press } }
-        })
-        .collect();
-    rsx! { Sheet { title: "Mute", StackPanel { margin: (-14.0, 0.0), { in_order(rows) } } } }
-}
-
-#[component(rerender)]
 fn AutoDeleteDialog(peer: PeerId) -> Element {
     let p = theme().palette();
     const TIMES: [i32; 4] = [0, 86_400, 604_800, 2_678_400];
@@ -983,12 +969,12 @@ fn TopicDialog(peer: PeerId) -> Element {
 
 // ---- Dates ----------------------------------------------------------------------------------
 
-fn date_of(unix: i64) -> DateTime {
+pub fn date_of(unix: i64) -> DateTime {
     let day = time::local(unix);
     DateTime::new(day.year as i32, day.month as i32, day.day as i32)
 }
 
-fn unix_of(date: DateTime, hour: i32, minute: i32) -> i64 {
+pub fn unix_of(date: DateTime, hour: i32, minute: i32) -> i64 {
     time::from_local(date.year() as i64, date.month() as u32, date.day() as u32, hour as u32, minute as u32)
 }
 
@@ -1020,9 +1006,7 @@ fn DateDialog(thread: ThreadKey) -> Element {
 
 #[component(rerender)]
 fn ScheduleDialog(thread: ThreadKey, text: String) -> Element {
-    let p = theme().palette();
     let start = use_hook(|| time::now() + 3600);
-    let today = use_hook(|| date_of(time::now()));
     let day = use_signal(|| Some(date_of(start)));
     let hour = use_signal(|| time::local(start).hour as i32);
     let minute = use_signal(|| (time::local(start).minute / 5) as i32);
@@ -1042,6 +1026,23 @@ fn ScheduleDialog(thread: ThreadKey, text: String) -> Element {
         client().say(&format!("Will be sent on {}.", time::full(when)));
         close();
     });
+    rsx! {
+        Sheet {
+            title: "Schedule message",
+            yes: Some(("Schedule".to_string(), send)),
+            enabled: later,
+            MomentPicker { day, hour, minute }
+        }
+    }
+}
+
+/// Chooses a day from today on and a time. The minutes come in steps of five.
+#[component(rerender, always)]
+pub fn MomentPicker(day: Signal<Option<DateTime>>, hour: Signal<i32>, minute: Signal<i32>) -> Element {
+    let p = theme().palette();
+    let today = use_hook(|| date_of(time::now()));
+    let when = day.get().map(|day| unix_of(day, hour.get(), minute.get() * 5));
+    let later = when.is_some_and(|when| when > time::now() + 30);
     let hours: Vec<Element> = (0..24).map(|hour| combo_box_item().content(format!("{hour:02}")).into_element()).collect();
     let minutes: Vec<Element> = (0..12).map(|minute| combo_box_item().content(format!("{:02}", minute * 5)).into_element()).collect();
     let note = match when {
@@ -1049,27 +1050,22 @@ fn ScheduleDialog(thread: ThreadKey, text: String) -> Element {
         _ => "Choose a time in the future.".to_string(),
     };
     rsx! {
-        Sheet {
-            title: "Schedule message",
-            yes: Some(("Schedule".to_string(), send)),
-            enabled: later,
-            StackPanel {
-                spacing: 12.0,
-                Calendar {
-                    horizontal_alignment: HorizontalAlignment::Center,
-                    selected_date: day.two_way(),
-                    display_date_start: Some(today),
-                }
-                StackPanel {
-                    orientation: Orientation::Horizontal,
-                    horizontal_alignment: HorizontalAlignment::Center,
-                    spacing: 8.0,
-                    ComboBox { width: 84.0, max_drop_down_height: 260.0, selected_index: hour.two_way(), { in_order(hours) } }
-                    { strong(":", Font::TITLE, p.text_primary) }
-                    ComboBox { width: 84.0, max_drop_down_height: 260.0, selected_index: minute.two_way(), { in_order(minutes) } }
-                }
-                { words(note, Font::CAPTION + 0.5, if later { p.text_secondary } else { p.danger }).text_alignment(TextAlignment::Center) }
+        StackPanel {
+            spacing: 12.0,
+            Calendar {
+                horizontal_alignment: HorizontalAlignment::Center,
+                selected_date: day.two_way(),
+                display_date_start: Some(today),
             }
+            StackPanel {
+                orientation: Orientation::Horizontal,
+                horizontal_alignment: HorizontalAlignment::Center,
+                spacing: 8.0,
+                ComboBox { width: 84.0, max_drop_down_height: 260.0, selected_index: hour.two_way(), { in_order(hours) } }
+                { strong(":", Font::TITLE, p.text_primary) }
+                ComboBox { width: 84.0, max_drop_down_height: 260.0, selected_index: minute.two_way(), { in_order(minutes) } }
+            }
+            { words(note, Font::CAPTION + 0.5, if later { p.text_secondary } else { p.danger }).text_alignment(TextAlignment::Center) }
         }
     }
 }

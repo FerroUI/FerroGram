@@ -152,22 +152,28 @@ pub trait Host {
     fn video_move(&self, _bounds: [f64; 4]) {}
     fn video_hide(&self) {}
 
-    /// The permission for notifications, asked for when `ask` holds.
-    fn notifications_allowed(&self, _ask: bool, done: Box<dyn FnOnce(bool)>) {
-        done(false);
-    }
-    fn notify(&self, _title: &str, _text: &str, _tag: &str) {}
+    /// Shows the number of unread messages in the title of the window.
     fn set_unread(&self, _count: i32) {}
+    /// Whether the window can play the sound of a notification now. Otherwise the system does.
+    fn plays_tones(&self) -> bool {
+        false
+    }
+    /// Plays a sound with its kind, or the one of the application.
+    fn play_tone(&self, _sound: Option<(Rc<[u8]>, &str)>) {}
+    /// Puts a picture or a sound where the notifications of the system can read it.
+    fn notice_address(&self, _name: &str, _mime: &str, _bytes: &[u8]) -> Option<String> {
+        None
+    }
+    /// The same for the picture of somebody without a photo: initials on one of seven colours.
+    fn face_address(&self, _initials: &str, _color: i32) -> Option<String> {
+        None
+    }
     /// Whether a keyboard comes up on the screen when an input gets the focus.
     fn has_screen_keyboard(&self) -> bool {
         false
     }
     /// Gives what surrounds the window the colors of the theme.
     fn set_dark(&self, _dark: bool) {}
-    fn play_message_sound(&self) {}
-
-    /// Tells when the user opens a notification, with its tag.
-    fn on_notification(&self, _opened: Rc<dyn Fn(&str)>) {}
 
     fn utc_offset(&self) -> i64 {
         0

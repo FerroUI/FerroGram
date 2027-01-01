@@ -250,10 +250,6 @@ pub fn chat(object: &TlObject) -> Option<(Chat, bool)> {
     }
 }
 
-pub fn muted_until(settings: Option<&TlObject>) -> i64 {
-    settings.and_then(|settings| settings.int("mute_until")).unwrap_or(0) as u32 as i64
-}
-
 pub fn invite_link(object: &TlObject) -> Option<InviteLink> {
     // The other kind is that people ask without a link.
     (object.name == "chatInviteExported").then(|| InviteLink {
@@ -792,6 +788,17 @@ pub fn reaction_tl(kind: &ReactionKind) -> Tl {
     }
 }
 
+/// Who reacted last of those the user has not seen, with what and when.
+pub fn newest_reaction(object: &TlObject) -> Option<(PeerId, ReactionKind, i64)> {
+    objects(object, "recent_reactions")
+        .filter(|reaction| reaction.flag("unread") && !reaction.flag("my"))
+        .filter_map(|reaction| {
+            let kind = reaction.obj("reaction").and_then(reaction_kind)?;
+            Some((peer_of(reaction, "peer_id")?, kind, reaction.int("date")? as i64))
+        })
+        .max_by_key(|(_, _, date)| *date)
+}
+
 /// Somebody reacted since the user last looked.
 pub fn has_new_reaction(object: &TlObject) -> bool {
     objects(object, "recent_reactions").any(|reaction| reaction.flag("unread"))
@@ -907,6 +914,11 @@ pub fn message(object: &TlObject, store: &Store) -> Option<Message> {
         let action = object.obj("action");
         let actor = if out.sender == Some(PeerId::user(store.me)) { "You".to_string() } else { out.sender_name.clone() };
         out.service = Some(action.map(|action| service_text(action, &actor, out.sender, store, peer)).unwrap_or_default());
+        out.news = match action.map(|action| action.name) {
+            Some("messageActionPinMessage") => Some(News::Pinned),
+            Some("messageActionContactSignUp") => Some(News::ContactJoined),
+            _ => None,
+        };
         return Some(out);
     }
     out.body = rich_text(object.str("message").unwrap_or_default(), object.vec("entities"));
@@ -920,6 +932,7 @@ pub fn message(object: &TlObject, store: &Store) -> Option<Message> {
         .map(|user| user.username.clone())
         .unwrap_or_default();
     out.album = object.long("grouped_id");
+    out.news = (out.outgoing && object.flag("from_scheduled")).then_some(News::Scheduled);
     out.reactions = object.obj("reactions").map(reactions).unwrap_or_default();
     out.new_reaction = out.outgoing && object.obj("reactions").is_some_and(has_new_reaction);
     out.views = object.int("views").unwrap_or(0);
@@ -1145,6 +1158,7 @@ pub fn topic(object: &TlObject) -> Option<Topic> {
         read_outbox_max: object.int("read_outbox_max_id").unwrap_or(0),
         top_message: None,
         draft: object.obj("draft").and_then(draft),
+        notify: crate::notify::notify_settings(object.obj("notify_settings")),
     })
 }
 

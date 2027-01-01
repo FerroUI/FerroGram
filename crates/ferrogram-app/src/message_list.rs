@@ -306,6 +306,8 @@ impl ListState {
             let bounds = children.get(at).bounds();
             (bounds.bottom() + top - 12.0 > offset && bounds.height > 0.0).then(|| known_in(&shown[at])).flatten()
         });
+        // What is read may change the rows, and with them this list.
+        drop(shown);
         if let Some(last) = seen {
             client().read_up_to(self.thread, last);
             client().saw(self.thread, first.unwrap_or(last), last);
@@ -328,6 +330,7 @@ impl ListState {
                 _ => None,
             })
         });
+        drop(shown);
         self.day.set_if_changed(title.unwrap_or_default());
         let turn = self.day_turn.get() + 1;
         self.day_turn.set(turn);

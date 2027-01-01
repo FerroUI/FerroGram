@@ -33,8 +33,20 @@ pub struct Settings {
     /// Enter sends and Shift+Enter starts a line, or the other way round.
     pub enter_sends: bool,
     pub notifications: bool,
+    /// A notification says who wrote, and what.
+    pub notification_names: bool,
     pub notification_text: bool,
     pub sounds: bool,
+    /// What the window itself tells while it is in front.
+    pub in_app_banners: bool,
+    pub in_app_text: bool,
+    pub in_app_sounds: bool,
+    /// Messages that are pinned for everybody count like mentions.
+    pub notify_pinned: bool,
+    /// The number on the icon, with the muted chats, and of chats instead of messages.
+    pub badge: bool,
+    pub badge_muted: bool,
+    pub badge_chats: bool,
     pub load_photos: bool,
     /// Files up to this size are downloaded without a click.
     pub load_files_mb: i32,
@@ -59,8 +71,16 @@ impl Default for Settings {
             text_size: 14,
             enter_sends: true,
             notifications: true,
+            notification_names: true,
             notification_text: true,
             sounds: true,
+            in_app_banners: true,
+            in_app_text: true,
+            in_app_sounds: true,
+            notify_pinned: true,
+            badge: true,
+            badge_muted: false,
+            badge_chats: false,
             load_photos: true,
             load_files_mb: 5,
             move_stickers: true,

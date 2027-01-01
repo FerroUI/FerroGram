@@ -3,6 +3,7 @@
 //! Nothing here knows the protocol. The service translates what the server sends into these types,
 //! and the demo workspace makes them directly.
 
+use crate::notify::NotifySettings;
 use std::collections::BTreeMap;
 use std::ops::Deref;
 use std::rc::Rc;
@@ -595,6 +596,17 @@ pub enum SendState {
     Failed,
 }
 
+/// What a message tells apart from its text, where the notifications know a rule for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum News {
+    /// A message was pinned for everybody.
+    Pinned,
+    /// Somebody from the contacts uses Telegram now.
+    ContactJoined,
+    /// The user wrote it earlier, for this time.
+    Scheduled,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Message {
     pub id: MessageId,
@@ -630,6 +642,7 @@ pub struct Message {
     pub keyboard: Option<Keyboard>,
     /// The text of a message about the chat ("Ada joined the group").
     pub service: Option<String>,
+    pub news: Option<News>,
     pub state: SendState,
     /// What the message was sent with, to find it when the server confirms it.
     pub random_id: i64,
@@ -668,6 +681,7 @@ impl Message {
             comments: None,
             keyboard: None,
             service: None,
+            news: None,
             state: SendState::Sent,
             random_id: 0,
             scheduled: false,
@@ -939,7 +953,7 @@ pub struct Restrictions {
     pub until: i64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Topic {
     pub id: i32,
     pub title: String,
@@ -951,6 +965,8 @@ pub struct Topic {
     pub read_outbox_max: i32,
     pub top_message: Option<MessageRef>,
     pub draft: Option<Draft>,
+    /// The settings of its notifications, apart from those of the chat.
+    pub notify: NotifySettings,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1054,7 +1070,10 @@ pub struct Chat {
     pub pinned: bool,
     pub pin_order: i32,
     pub archived: bool,
+    /// Until when the chat is muted, by its own settings or by those of all chats of its kind.
     pub muted_until: i64,
+    /// The settings of its notifications, where they are not those of all chats of its kind.
+    pub notify: NotifySettings,
     pub unread: i32,
     pub unread_mark: bool,
     pub unread_mentions: i32,
@@ -1157,6 +1176,7 @@ impl Chat {
             pin_order: 0,
             archived: false,
             muted_until: 0,
+            notify: NotifySettings::default(),
             unread: 0,
             unread_mark: false,
             unread_mentions: 0,

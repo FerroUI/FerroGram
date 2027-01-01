@@ -46,6 +46,8 @@ fn platform_options(mode: Option<&String>) -> BrowserPlatformOptions {
         },
         enable_browser_windows: true,
         browser_window_fallback: BrowserWindowFallbackPolicy::InPageOverlay,
+        // It takes the clicks on notifications, also after the page is closed.
+        register_ferro_service_worker: true,
         ..BrowserPlatformOptions::default()
     }
 }
@@ -78,6 +80,8 @@ pub fn run_main(address: &str) {
     DockSettings::set_use_managed_windows(true);
     configure_ferrogram_fonts(AppBuilder::configure::<FerroGramApp>().with_inter_font())
         .log_to_text_writer(std::io::stdout(), LogEventLevel::Error, &[])
+        .use_platform_app_notifications()
+        .use_platform_badge_notifications()
         .start_browser_app_with_classic_desktop_lifetime("out", &[], Some(platform_options(given.get("renderingmode"))));
 }
 
