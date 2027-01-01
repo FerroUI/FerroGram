@@ -1,6 +1,6 @@
 [package]
 name = "ferrogram-desktop"
-description = "Native ProGPU-only desktop host for FerroGram (Linux X11, macOS, Windows + headless ProGPU render smoke)"
+description = "FerroGram for macOS, Linux and Windows, drawn by ProGPU"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 ferrogram-app = { workspace = true }
-ferrogram-core = { workspace = true }
+ferrogram-client = { workspace = true }
 ferrogram-mtproto = { workspace = true }
 ferroui-base = { workspace = true }
 ferroui-controls = { workspace = true }
@@ -23,6 +23,9 @@ ferroui-platform-integration = { workspace = true, features = ["headless"] }
 ferroui-progpu = { workspace = true }
 ferroui-progpu-integration = { workspace = true, features = ["progpu"] }
 ferroui-fonts-inter = { path = "../../FerroUI/src/FerroUI.Fonts.Inter", default-features = false }
+
+[dev-dependencies]
+ferrogram-controls = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ferroui-x11 = { workspace = true }

@@ -1,6 +1,6 @@
 [package]
 name = "ferrogram-markdown"
-description = "Reusable declarative Telegram-flavored MarkdownTextBlock with TextMate code highlighting and live FerroText split studio"
+description = "A view of Markdown documents"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

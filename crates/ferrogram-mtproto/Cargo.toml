@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Pure-Rust Telegram MTProto 2.0 protocol, crypto, SRP-6a 2FA, QR encoder, and Layer 222 TL engine for desktop & WebAssembly"
+description = "The MTProto 2.0 protocol of Telegram: keys, messages, schema, second password and QR codes"
 
 [dependencies]
 flate2.workspace = true

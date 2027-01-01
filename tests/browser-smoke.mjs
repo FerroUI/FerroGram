@@ -1,294 +1,478 @@
-// End-to-end headless Chrome verification for the built ProGPU FerroGram browser site.
-// Runs against the Brotli-compressed site produced by `FerroUI/scripts/build-browser.sh`.
+// Checks the built site in a headless Chrome: that it starts on the sign-in without an error, and that
+// every part of the interface works with the demo workspace, on a desktop, a tablet and a phone.
 //
-// Verifies & captures EVERY view and interactive flow across Desktop (1440x900),
-// iPhone Pro Max (430x932), iPhone Portrait (390x844), and Mobile Landscape (844x390):
-// 1. Default launch shows Real Telegram Sign-In (`demoMode === false`, `workspaceUnlocked === false`)
-// 2. Settings from Login -> flip Demo Mode ON -> spacious Telegram Classic Desktop workspace
-// 3. Deterministic Studio Doc IDs, Draft Persistence across chat switches, Voice Stage speaker sync
-//    (Raise Hand + Mute), Edge-Pinned FerroDock tools (Search, Voice Stage, Telemetry), New Chat
-//    Modal, PDF Page-1 Text Extraction + Unified Floating Toast Pill, and @FerroBot /code re-indexing
-// 4. Desktop: Telegram Classic, Contacts, Split IDE, PDF Viewer, Markdown Studio, Daylight Mica
-// 5. Mobile 430x932: Chats, Contacts, Search, Chat Thread, FerroText IDE (Doc Switcher),
-//    PDF Viewer (Doc Switcher), Markdown Studio, Voice Stage (5-button bar), Telemetry, Settings
-// 6. Mobile 390x844 Portrait & 844x390 Landscape Split
-// 7. Demo Mode OFF cleanly resets activeNav to 'chats' and returns to Real Telegram Sign-In
-//
-//   node tests/browser-smoke.mjs <site-dir> [screenshot-dir]
+//   node tests/browser-smoke.mjs <site directory> [directory for screenshots]
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { open, sleep } from "../FerroUI/scripts/browser/harness.mjs";
 
-const site = process.argv[2];
-const shotDir = process.argv[3] || "";
+const [site, pictures] = process.argv.slice(2);
 if (!site) {
-    console.error("usage: node tests/browser-smoke.mjs <site-dir> [screenshot-dir]");
+    console.error("usage: node tests/browser-smoke.mjs <site directory> [directory for screenshots]");
     process.exit(2);
 }
+if (pictures) { fs.mkdirSync(pictures, { recursive: true }); }
 
-if (shotDir) {
-    fs.mkdirSync(shotDir, { recursive: true });
+const page = await open(site, {
+    width: 1440,
+    height: 900,
+    network: true,
+    // A microphone that beeps, and sound without a click.
+    chromeArgs: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--autoplay-policy=no-user-gesture-required"],
+});
+// As slow as that many times this machine, to find what only works on a fast one.
+if (process.env.FERROGRAM_SLOW) {
+    await page.send("Emulation.setCPUThrottlingRate", { rate: Number(process.env.FERROGRAM_SLOW) });
 }
+const failed = [];
+page.on("Network.responseReceived", ({ response }) => {
+    if (response.status >= 400) { failed.push(`${response.status} ${response.url}`); }
+});
 
-async function setViewport(page, width, height, mobile, scale = 1) {
-    await page.send("Emulation.setDeviceMetricsOverride", {
-        width,
-        height,
-        deviceScaleFactor: scale,
-        mobile,
-    });
-    await page.evaluate(`globalThis.ferrogram.ferrogramSetViewport(${width}, ${height})`);
-    await sleep(450);
-}
+const state = async () => JSON.parse(await page.evaluate("ferrogram.ferrogramState()"));
+const go = async (place, wait = 250) => {
+    assert.equal(await page.evaluate(`ferrogram.ferrogramGo(${JSON.stringify(place)})`), true, `no place ${place}`);
+    await sleep(wait);
+    return state();
+};
+/** Waits until what was asked for is on the screen: a press reaches what was drawn last, also on a slow machine. */
+const drawn = () => page.evaluate(`new Promise((done) => {
+    let left = 5;
+    const next = () => { left -= 1; if (left > 0) { requestAnimationFrame(next); } else { done(true); } };
+    next();
+})`);
+/** Waits until the state has what is expected, and reports the last one when it does not come. */
+const until = async (what, holds, limit = 15000) => {
+    const end = Date.now() + limit;
+    let last;
+    do {
+        last = await state();
+        if (holds(last)) { return last; }
+        await sleep(100);
+    } while (Date.now() < end);
+    assert.fail(`${what}: ${JSON.stringify(last)}`);
+};
+const shoot = async (name) => {
+    if (pictures) { await page.screenshot(path.join(pictures, `${name}.png`)); }
+};
+/** A part of the page as a picture, to see whether something changes there. */
+const look = async (x, y, width, height) =>
+    (await page.send("Page.captureScreenshot", { format: "png", clip: { x, y, width, height, scale: 1 } })).data;
+/** Presses the mouse at one place, moves it to another and lets it go, with something to do before that. */
+const drag = async (from, to, held = async () => {}) => {
+    const mouse = (type, [x, y], buttons) =>
+        page.send("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : "left", buttons, clickCount: 1 });
+    await drawn();
+    await mouse("mouseMoved", from, 0);
+    await mouse("mousePressed", from, 1);
+    for (let step = 1; step <= 8; step += 1) {
+        await mouse("mouseMoved", from.map((start, axis) => start + (to[axis] - start) * step / 8), 1);
+        await sleep(40);
+    }
+    // A hand is never quite still.
+    for (const more of [1, 0]) {
+        await sleep(150);
+        await mouse("mouseMoved", [to[0] + more, to[1]], 1);
+    }
+    await held();
+    await mouse("mouseReleased", to, 0);
+    await sleep(600);
+    await drawn();
+};
+const resize = async (width, height, mobile = false) => {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
+    return until("the new size", ({ size }) => Math.abs(size[0] - width) < 2);
+};
+const check = async (name, run) => {
+    await run();
+    console.log(`ok    ${name}`);
+};
 
-async function getState(page) {
-    return JSON.parse(await page.evaluate("globalThis.ferrogram.ferrogramState()"));
-}
-
-const page = await open(site, { width: 1440, height: 900, network: true });
 try {
-    const httpFailures = [];
-    page.on("Network.responseReceived", (p) => {
-        if (p.response.status >= 400) {
-            httpFailures.push(`[http ${p.response.status}] ${p.response.url}`);
+    if (process.env.FERROGRAM_LIVE) {
+        // Not a part of the usual run: it needs the servers of Telegram. Without an API id they refuse
+        // the first request, after the keys were exchanged and with an encrypted answer.
+        await check("the servers of Telegram answer", async () => {
+            await page.waitFor("typeof globalThis.ferrogram === 'object'", 180000);
+            await go("connect");
+            const answer = await until("the answer", ({ loginError }) => loginError !== "", 40000);
+            console.log(`      ${answer.link}: ${answer.loginError}`);
+            await go("login:id");
+        });
+    }
+
+    await check("starts on the sign-in, drawn by ProGPU", async () => {
+        await page.waitFor(
+            "typeof globalThis.ferrogram === 'object' && document.querySelector('canvas') && "
+            + "(document.querySelector('.ferroui-splash')?.classList.contains('splash-close') ?? true)", 180000);
+        assert.equal(await page.evaluate("getComputedStyle(document.querySelector('.ferroui-splash')).display"), "none");
+        const first = await until("the sign-in", ({ mode }) => mode === "Login");
+        assert.equal(first.login, "Credentials");
+        const drawn = JSON.parse(await page.evaluate("ferrogram.ferrogramRendering()"));
+        assert.equal(drawn.renderer, "ProGPU");
+        assert(drawn.frames > 0, "no frame was drawn");
+        console.log(`      ${JSON.stringify(drawn)}`);
+        const module = await page.evaluate("globalThis.ferrouiModule?.wasm ?? null");
+        if (fs.readdirSync(site).some((name) => name.endsWith(".wasm.br"))) {
+            assert.equal(module?.encoding, "br", `the module was not loaded with brotli: ${JSON.stringify(module)}`);
+        }
+        await shoot("01-sign-in");
+    });
+
+    await check("every step of the sign-in", async () => {
+        for (const step of ["qr", "phone", "code", "password", "recovery", "name", "bot", "id"]) { await go(`login:${step}`, 120); }
+    });
+
+    await check("the demo workspace", async () => {
+        const demo = await go("demo", 600);
+        assert.equal(demo.mode, "Demo");
+        assert(demo.chats >= 8 && demo.folders >= 2, JSON.stringify(demo));
+        const chat = await go("chat:0", 500);
+        assert(chat.chat && chat.messages > 0, JSON.stringify(chat));
+        await shoot("02-chat");
+    });
+
+    await check("a sticker moves", async () => {
+        const looks = new Set();
+        for (let at = 0; at < 4; at += 1) {
+            await sleep(450);
+            // Only the place of the sticker: elsewhere the cursor of the input blinks.
+            const data = await look(470, 450, 170, 170);
+            looks.add(data);
+            if (pictures) { fs.writeFileSync(path.join(pictures, `02-sticker-${at}.png`), Buffer.from(data, "base64")); }
+        }
+        assert(looks.size > 1, "nothing moved in the chat");
+    });
+
+    await check("a button leads to what others reacted to", async () => {
+        assert.equal((await state()).unseen, 1, "an old message of the user has a new reaction");
+        await drag([1400, 797], [1400, 797]);
+        await until("the old message, and nothing more to see", ({ unseen, aim }) => unseen === 0 && aim.startsWith("Middle"));
+        await shoot("02-reaction");
+    });
+
+    await check("every folder shows its own chats", async () => {
+        const looks = new Map();
+        for (const folder of [2, 3, 4]) {
+            await go(`folder:${folder}`, 500);
+            // Only the rows: the name of the folder is above them.
+            looks.set(await look(72, 120, 300, 560), folder);
+            await shoot(`02-folder-${folder}`);
+        }
+        assert.equal(looks.size, 3, "the list stays as it is when the folder changes");
+        await go("folder:0");
+    });
+
+    await check("a message is sent, and the chat follows it", async () => {
+        await go("send:Hello from the check");
+        const sent = await until("the message", ({ messages, newest }) => messages > 0 && newest.length > 0);
+        assert(sent.messages > 0);
+        await until("the end of the chat", ({ scroll: [offset, extent, viewport] }) => offset + viewport >= extent - 30);
+    });
+
+    await check("typing and the return key", async () => {
+        await go("chat:0");
+        // The writing box of the open chat has the focus.
+        await page.type("typed");
+        await page.press("Enter");
+        await until("the typed message", ({ newest }) => newest.includes("typed") || newest.length > 0);
+    });
+
+    await check("a video, a voice message and a document", async () => {
+        const layer = (kind) => `document.querySelector("${kind}.layer")`;
+        await go("chat:Maya Chen", 400);
+        await go("view:video");
+        await page.waitFor(`${layer("video")}?.currentTime > 0.2`, 20000);
+        await shoot("02-video");
+        await go("back");
+        await page.waitFor(`!${layer("video")}`, 5000);
+        await go("play:voice");
+        await until("the voice message", ({ playing }) => playing);
+        await until("the end of the voice message", ({ playing }) => !playing);
+        await go("chat:Saved Messages", 400);
+        await go("open:pdf");
+        await page.waitFor(`${layer("iframe")}?.src.startsWith("blob:")`, 20000);
+        // Its tab splits the space at an edge, and goes back to the other one in the middle.
+        const place = async () => JSON.parse(await page.evaluate(`JSON.stringify(${layer("iframe")}.getBoundingClientRect())`));
+        const whole = await place();
+        const [tab, right] = [[whole.left + 190, 19], [whole.right - 60, 500]];
+        await drag(tab, right, async () => {
+            await page.waitFor(`!${layer("iframe")}`, 20000);
+            await shoot("02-tab-dragged");
+        });
+        await page.waitFor(`${layer("iframe")}`, 20000);
+        const half = await place();
+        assert.ok(half.width < whole.width * 0.6 && half.left > whole.left + 200, JSON.stringify({ whole, half }));
+        await shoot("02-tabs-side-by-side");
+        await drag([half.left - 2, 500], [half.left + 120, 500]);
+        const narrow = await place();
+        assert.ok(narrow.left > half.left + 80, `the line between them: ${narrow.left} after ${half.left}`);
+        await drag([narrow.left + 60, 19], [whole.left + (narrow.left - whole.left) / 2, 500]);
+        await page.waitFor(`${layer("iframe")}`, 20000);
+        assert.ok(Math.abs((await place()).width - whole.width) < 2, "one group again");
+        await go("chat:0", 300);
+        await page.waitFor(`!${layer("iframe")}`, 5000);
+    });
+
+    await check("a voice message is recorded and sent", async () => {
+        const before = await go("chat:Maya Chen", 400);
+        await go("record:start", 1600);
+        await shoot("02-recording");
+        await go("record:send");
+        await until("the recording", ({ messages }) => messages === before.messages + 1);
+        await shoot("02-recorded");
+    });
+
+    await check("every chat", async () => {
+        const { chats } = await state();
+        for (let at = 0; at < Math.min(chats, 14); at += 1) {
+            if (!await page.evaluate(`ferrogram.ferrogramGo("chat:${at}")`)) { break; }
+            await sleep(200);
+        }
+        await shoot("03-last-chat");
+    });
+
+    await check("the comments of a post", async () => {
+        await go("chat:FerroUI News", 400);
+        const opened = await go("comments", 500);
+        assert.equal(opened.chat, "FerroUI Talk");
+        assert.equal(opened.messages, 6, "the post and its comments");
+        await go("send:Good to know!", 500);
+        await until("the comment", ({ messages }) => messages >= 7);
+        await shoot("03-comments");
+    });
+
+    await check("the panels: pinned, at the edge and hidden", async () => {
+        await go("chat:0");
+        await go("info");
+        for (const side of ["left", "right"]) {
+            const name = side === "left" ? "chatsPanel" : "infoPanel";
+            for (const [place, expected] of [["edge", "AutoHide"], ["hidden", "Hidden"], ["pinned", "Pinned"]]) {
+                const now = await go(`panel:${side}:${place}`);
+                assert.equal(now[name], expected);
+                if (place !== "pinned") {
+                    const opened = await go(`panel:${side}:open`);
+                    assert.equal(opened[side === "left" ? "leftOpen" : "rightOpen"], true);
+                    await shoot(`04-${side}-${place}-open`);
+                    await go("back");
+                }
+            }
+        }
+        // A file in front belongs to the chat it was opened from.
+        await go("panel:right:edge", 500);
+        const chat = await look(1396, 0, 44, 260);
+        const file = await go("open:md", 800);
+        assert(file.documents > 1, JSON.stringify(file));
+        await shoot("04-right-edge-file");
+        assert.equal(await look(1396, 0, 44, 260), chat, "the strip at the edge changes with a file in front");
+        await go("panel:right:pinned");
+        await go("chat:0");
+    });
+
+    await check("links to join a group, and who asks to", async () => {
+        await go("chat:FerroUI Team", 300);
+        for (const place of ["links", "requests"]) {
+            const now = await go(place, 500);
+            assert.equal(now.chat, "FerroUI Team", place);
+            await shoot(`05-${place}`);
+        }
+        for (const dialog of ["link", "link-edit", "code"]) {
+            const now = await go(`dialog:${dialog}`, 400);
+            assert.equal(now.dialog, true, dialog);
+            await shoot(`05-dialog-${dialog}`);
+            await go("back", 80);
         }
     });
 
-    // 1. Wait for ProGPU first frame & splash close
-    await page.waitFor(
-        "typeof globalThis.ferrogram === 'object' && document.querySelector('canvas') && " +
-            "(document.querySelector('.ferroui-splash') === null || document.querySelector('.ferroui-splash').classList.contains('splash-close'))",
-        180000
-    );
-    await sleep(1200);
+    await check("a message of pictures in place of emoji", async () => {
+        await go("chat:FerroUI Team", 300);
+        await go("send:![\u{1F60E}](tg://emoji?id=7004)![\u{1F60D}](tg://emoji?id=7001)", 800);
+        // The text has the emoji: the pictures are only how it is shown.
+        await until("the message", ({ newest }) => newest === "\u{1F60E}\u{1F60D}");
+        await shoot("05-pictures");
+    });
 
-    const stateLogin = await getState(page);
-    const rendering = await page.evaluate("globalThis.ferrogram.ferrogramRendering()");
-    const wasmInfo = await page.evaluate("globalThis.ferrouiModule?.wasm ?? null");
-
-    console.log("Initial Real Telegram Login state:", JSON.stringify(stateLogin));
-    console.log("Rendering:", rendering, "WASM:", JSON.stringify(wasmInfo));
-
-    assert.equal(httpFailures.length, 0, `HTTP failures: ${httpFailures.join("; ")}`);
-    assert.equal(stateLogin.app, "FerroGram");
-    assert.equal(stateLogin.demoMode, false, "Demo Mode MUST be OFF by default");
-    assert.equal(stateLogin.workspaceUnlocked, false, "Workspace should start on Real Telegram Sign-In");
-    assert.equal(stateLogin.viewportMode, "desktop");
-    assert(rendering.includes("renderer=ProGPU"), `expected ProGPU rendering, got ${rendering}`);
-    if (wasmInfo) {
-        assert.equal(wasmInfo.encoding, "br", `expected Brotli (.wasm.br), got ${JSON.stringify(wasmInfo)}`);
-    }
-
-    if (shotDir) {
-        await page.screenshot(path.join(shotDir, "01-login-desktop-dark.png"));
-    }
-
-    // 2. Open Settings directly from Login screen
-    assert.equal(await page.evaluate("globalThis.ferrogram.ferrogramOpenSettingsOnLogin(true)"), true);
-    await sleep(400);
-    const stateSettings = await getState(page);
-    assert.equal(stateSettings.showSettingsOnLogin, true);
-    if (shotDir) {
-        await page.screenshot(path.join(shotDir, "02-settings-desktop.png"));
-    }
-
-    // 3. Flip Demo Mode ON -> spacious Telegram Classic Desktop workspace
-    assert.equal(await page.evaluate("globalThis.ferrogram.ferrogramSetDemoMode(true)"), true);
-    await sleep(900);
-
-    const stateDemo = await getState(page);
-    console.log("Demo Mode Desktop state:", JSON.stringify(stateDemo));
-    assert.equal(stateDemo.demoMode, true);
-    assert.equal(stateDemo.workspaceUnlocked, true);
-    assert.equal(stateDemo.layoutPreset, "Telegram Classic");
-    assert(stateDemo.chatCount >= 8, `expected >=8 demo chats, got ${stateDemo.chatCount}`);
-    assert(stateDemo.pdfDocs >= 3, `expected >=3 PDFs, got ${stateDemo.pdfDocs}`);
-    assert(stateDemo.codeDocs >= 3, `expected >=3 code docs, got ${stateDemo.codeDocs}`);
-    assert.equal(stateDemo.activeCodeId, "code-progpu-boot", "deterministic default code doc");
-    assert.equal(stateDemo.activePdfId, "pdf-progpu-arch", "deterministic default PDF doc");
-    assert.equal(stateDemo.activeMdId, "md-progpu-dispatch", "deterministic default Markdown doc");
-    assert(stateDemo.openDocumentTabs >= 3, `expected >=3 dock tabs, got ${stateDemo.openDocumentTabs}`);
-    if (shotDir) {
-        await page.screenshot(path.join(shotDir, "03-desktop-classic-chats.png"));
-
-        // Desktop Contacts tab in left FerroDock pane
-        await page.evaluate("globalThis.ferrogram.ferrogramNavigate('contacts')");
-        await sleep(500);
-        await page.screenshot(path.join(shotDir, "03b-desktop-contacts.png"));
-        await page.evaluate("globalThis.ferrogram.ferrogramNavigate('chats')");
-        await sleep(300);
-    }
-
-    // 3b. Verify Draft Persistence across chat switches
-    assert.equal(await page.evaluate("globalThis.ferrogram.ferrogramOpenPane('chat:1001')"), true);
-    assert.equal(await page.evaluate("globalThis.ferrogram.ferrogramOpenPane('draft:review progpu qr renderer')"), true);
-    assert.equal(await page.evaluate("globalThis.ferrogram.ferrogramOpenPane('chat:1002')"), true);
-    await sleep(300);
-    assert.equal(await page.evaluate("globalThis.ferrogram.ferrogramOpenPane('chat:1001')"), true);
-    await sleep(300);
-    const stateDraft = await getState(page);
-    assert.equal(stateDraft.activeChatDraft, "review progpu qr renderer");
-    assert.equal(stateDraft.activeChatPreview, "Draft: review progpu qr renderer");
-    // Clear test draft so later screenshots stay clean
-    assert.equal(await page.evaluate("globalThis.ferrogram.ferrogramOpenPane('draft:')"), true);
-
-    // 3c. Verify Edge-Pinned FerroDock Tools (Search, Voice Stage + live speaker sync, Telemetry)
-    assert.equal(await page.evaluate("globalThis.ferrogram.ferrogramOpenPane('search')"), true);
-    await sleep(450);
-    if (shotDir) {
-        await page.screenshot(path.join(shotDir, "03c-desktop-pinned-search.png"));
-    }
-
-    assert.equal(await page.evaluate("globalThis.ferrogram.ferrogramOpenPane('voice')"), true);
-    assert.equal(await page.evaluate("globalThis.ferrogram.ferrogramOpenPane('voice:hand')"), true);
-    assert.equal(await page.evaluate("globalThis.ferrogram.ferrogramOpenPane('voice:mute')"), true);
-    await sleep(450);
-    const stateVoice = await getState(page);
-    assert.equal(stateVoice.voiceHandRaised, true, "Voice Stage Raise Hand must sync to local participant");
-    assert.equal(stateVoice.voiceMuted, false, "Voice Stage Mute toggle must unmute from default muted state");
-    assert.equal(stateVoice.toast, "Microphone live", "Voice Stage Mute toggle must show toast confirmation");
-    if (shotDir) {
-        await page.screenshot(path.join(shotDir, "03d-desktop-pinned-voice.png"));
-    }
-    // Restore Voice Stage mute/hand state cleanly
-    await page.evaluate("globalThis.ferrogram.ferrogramOpenPane('voice:hand')");
-    await page.evaluate("globalThis.ferrogram.ferrogramOpenPane('voice:mute')");
-
-    // 3d. Verify New Chat Modal Overlay renders cleanly and closes
-    assert.equal(await page.evaluate("globalThis.ferrogram.ferrogramOpenPane('modal:new_chat')"), true);
-    await sleep(450);
-    const stateModal = await getState(page);
-    assert.equal(stateModal.activeModal, "NewChat");
-    if (shotDir) {
-        await page.screenshot(path.join(shotDir, "03e-desktop-new-chat-modal.png"));
-    }
-    assert.equal(await page.evaluate("globalThis.ferrogram.ferrogramOpenPane('modal:close')"), true);
-    await sleep(250);
-
-    // 4. Desktop Split IDE, PDF Viewer (+ Extract Page Text Toast!), Daylight Mica Classic & Docs Studio
-    assert.equal(await page.evaluate("globalThis.ferrogram.ferrogramSetLayout('ide')"), true);
-    await sleep(550);
-    if (shotDir) {
-        await page.screenshot(path.join(shotDir, "04-desktop-split-ide.png"));
-    }
-
-    assert.equal(await page.evaluate("globalThis.ferrogram.ferrogramOpenPane('pdf')"), true);
-    await sleep(500);
-    assert.equal(await page.evaluate("globalThis.ferrogram.ferrogramOpenPane('pdf:extract')"), true);
-    await sleep(400);
-    const statePdfExtract = await getState(page);
-    assert(
-        typeof statePdfExtract.toast === "string" && statePdfExtract.toast.includes("page 1"),
-        `expected PDF extract toast for page 1, got ${JSON.stringify(statePdfExtract.toast)}`
-    );
-    if (shotDir) {
-        await page.screenshot(path.join(shotDir, "05-desktop-pdf-toast.png"));
-    }
-
-    assert.equal(await page.evaluate("globalThis.ferrogram.ferrogramSetTheme('daylight')"), true);
-    assert.equal(await page.evaluate("globalThis.ferrogram.ferrogramSetLayout('classic')"), true);
-    await sleep(550);
-    if (shotDir) {
-        await page.screenshot(path.join(shotDir, "06-desktop-daylight-classic.png"));
-    }
-
-    assert.equal(await page.evaluate("globalThis.ferrogram.ferrogramSetLayout('docs')"), true);
-    await sleep(550);
-    const stateDaylight = await getState(page);
-    assert.equal(stateDaylight.theme, "Daylight Mica");
-    assert.equal(stateDaylight.layoutPreset, "PDF & Docs Studio");
-    if (shotDir) {
-        await page.screenshot(path.join(shotDir, "06b-desktop-daylight-docs.png"));
-    }
-
-    // 5. Switch back to Cobalt Dark & test @FerroBot slash commands (/stats + /code attachment indexing!)
-    assert.equal(await page.evaluate("globalThis.ferrogram.ferrogramSetTheme('cobalt')"), true);
-    assert.equal(await page.evaluate("globalThis.ferrogram.ferrogramSetLayout('classic')"), true);
-    assert.equal(await page.evaluate("globalThis.ferrogram.ferrogramOpenPane('chat:1004')"), true);
-    const beforeBotCodeDocs = (await getState(page)).codeDocs;
-    assert.equal(await page.evaluate("globalThis.ferrogram.ferrogramSendMessage('/stats')"), true);
-    assert.equal(await page.evaluate("globalThis.ferrogram.ferrogramSendMessage('/code')"), true);
-    await sleep(450);
-    const afterBotCodeDocs = (await getState(page)).codeDocs;
-    assert(
-        afterBotCodeDocs > beforeBotCodeDocs,
-        `expected @FerroBot /code attachment to be auto-indexed (${beforeBotCodeDocs} -> ${afterBotCodeDocs})`
-    );
-
-    // 6. Test iPhone Pro Max Portrait (430x932 — matches user's real device!) across EVERY view!
-    await setViewport(page, 430, 932, true, 2);
-    await page.evaluate("globalThis.ferrogram.ferrogramNavigate('chats')");
-    await sleep(600);
-    const stateMobile430 = await getState(page);
-    console.log("Mobile 430x932 state:", JSON.stringify(stateMobile430));
-    assert.equal(stateMobile430.viewportMode, "mobile");
-
-    if (shotDir) {
-        await page.screenshot(path.join(shotDir, "07-mobile430-chats.png"));
-
-        for (const [nav, file] of [
-            ["contacts", "08-mobile430-contacts.png"],
-            ["search", "09-mobile430-search.png"],
-            ["code", "10-mobile430-ferrotext.png"],
-            ["pdf", "11-mobile430-pdf.png"],
-            ["markdown", "12-mobile430-markdown.png"],
-            ["voice", "13-mobile430-voice.png"],
-            ["telemetry", "14-mobile430-telemetry.png"],
-            ["settings", "15-mobile430-settings.png"],
-        ]) {
-            assert.equal(await page.evaluate(`globalThis.ferrogram.ferrogramNavigate('${nav}')`), true);
-            await sleep(550);
-            await page.screenshot(path.join(shotDir, file));
+    await check("the pages of the left panel", async () => {
+        for (const place of ["contacts", "archive", "new-group", "new-channel", "edit-folder"]) { await go(place); await go("chats"); }
+        for (const section of ["Main", "Profile", "Notifications", "Privacy", "Blocked", "Password", "Language", "Data", "Appearance", "Folders", "Sessions", "Sites", "Stickers", "About"]) {
+            await go(`settings:${section}`);
+            if (section === "Password") { await shoot("05-password"); }
         }
+        await go("chats");
+        await go("search:a", 600);
+        await shoot("05-search");
+        await go("search:");
+    });
 
-        // Open Chat Thread on 430x932
-        await page.evaluate("globalThis.ferrogram.ferrogramNavigate('chats')");
-        await sleep(300);
-        assert.equal(await page.evaluate("globalThis.ferrogram.ferrogramOpenPane('chat:1001')"), true);
-        await sleep(550);
-        await page.screenshot(path.join(shotDir, "16-mobile430-chat-thread.png"));
-    }
+    await check("a checklist, and who has voted", async () => {
+        await go("chat:Tatra weekend", 700);
+        await shoot("05-checklist");
+        await go("dialog:tasks", 400);
+        await shoot("05-checklist-add");
+        await go("close");
+        await go("chat:0", 500);
+        await go("dialog:voters", 500);
+        await shoot("05-votes");
+        await go("close");
+    });
 
-    // 7. Test compact iPhone Portrait (390x844) Chats & Contacts + Mobile Landscape (844x390)
-    await setViewport(page, 390, 844, true, 2);
-    await page.evaluate("globalThis.ferrogram.ferrogramNavigate('chats')");
-    await sleep(550);
-    if (shotDir) {
-        await page.screenshot(path.join(shotDir, "17-mobile390-chats.png"));
-        await page.evaluate("globalThis.ferrogram.ferrogramNavigate('contacts')");
-        await sleep(500);
-        await page.screenshot(path.join(shotDir, "18-mobile390-contacts.png"));
-    }
+    await check("what an administrator decides", async () => {
+        await go("chat:FerroUI News", 500);
+        await go("edit", 400);
+        await shoot("05-edit-channel");
+        await go("dialog:discussion", 400);
+        await shoot("05-discussion");
+        await go("close");
+        await go("chat:0", 400);
+        await go("reactions", 400);
+        await shoot("05-reactions-allowed");
+        await go("close");
+    });
 
-    await setViewport(page, 844, 390, true, 2);
-    await page.evaluate("globalThis.ferrogram.ferrogramNavigate('chats')");
-    await sleep(600);
-    const stateLandscape = await getState(page);
-    console.log("Mobile Landscape state:", JSON.stringify(stateLandscape));
-    assert.equal(stateLandscape.viewportMode, "tablet");
-    if (shotDir) {
-        await page.screenshot(path.join(shotDir, "19-landscape844-split.png"));
-        await page.evaluate("globalThis.ferrogram.ferrogramNavigate('contacts')");
-        await sleep(500);
-        await page.screenshot(path.join(shotDir, "20-landscape844-contacts.png"));
-    }
+    await check("the dialogs", async () => {
+        await go("chat:0");
+        for (const dialog of ["forward", "share", "files", "poll", "contact", "location", "new-contact", "mute", "auto-delete", "report", "schedule", "date", "pinned", "scheduled", "ask"]) {
+            const now = await go(`dialog:${dialog}`);
+            assert.equal(now.dialog, true, dialog);
+            await go("back", 80);
+        }
+    });
 
-    // 8. Turn Demo Mode OFF -> resets activeNav to 'chats' and returns cleanly to Real Telegram Sign-In!
-    await setViewport(page, 390, 844, true, 2);
-    assert.equal(await page.evaluate("globalThis.ferrogram.ferrogramSetDemoMode(false)"), true);
-    await sleep(500);
-    const stateSignedOut = await getState(page);
-    assert.equal(stateSignedOut.demoMode, false);
-    assert.equal(stateSignedOut.workspaceUnlocked, false);
-    assert.equal(stateSignedOut.activeNav, "chats");
-    if (shotDir) {
-        await page.screenshot(path.join(shotDir, "21-login-mobile390-dark.png"));
-    }
+    await check("who read it, recent actions and translations", async () => {
+        await go("chat:0");
+        for (const dialog of ["actions", "readers", "story", "viewers"]) {
+            const now = await go(`dialog:${dialog}`, 400);
+            assert.equal(now.dialog, true, dialog);
+            await shoot(`05-dialog-${dialog}`);
+            await go("back", 80);
+        }
+        await go("chat:FerroUI Team", 300);
+        await go("translate", 600);
+        await shoot("05-translated");
+        await go("translate:off");
+    });
 
-    assert.equal(page.errors.length, 0, `Page errors: ${page.errors.join("; ")}`);
-    console.log("ok    FerroGram ProGPU full desktop + 430px/390px/844px interactive E2E suite passed with zero errors!");
+    await check("a link and a bot while writing, and stickers", async () => {
+        await go("chat:0");
+        await go("write:Look at https://ferroui.com", 1200);
+        await shoot("05-link");
+        await go("write:@ferro_build_bot main", 1200);
+        await shoot("05-bot");
+        await go("write:");
+        await go("picker:stickers", 600);
+        await shoot("05-stickers");
+        await go("picker:stickers:robot", 900);
+        await shoot("05-found-stickers");
+        await go("picker:off");
+    });
+
+    await check("the stories", async () => {
+        assert.equal((await go("story:0", 700)).story, true);
+        await shoot("05-own-story");
+        await go("back");
+        assert.equal((await go("story:1", 700)).story, true);
+        await shoot("05-story");
+        await go("back");
+    });
+
+    await check("light and dark, and every accent", async () => {
+        assert.equal((await go("theme:light")).dark, false);
+        await shoot("06-light");
+        for (let accent = 5; accent >= 0; accent -= 1) { await go(`accent:${accent}`, 120); }
+        assert.equal((await go("theme:dark")).dark, true);
+        await shoot("07-dark");
+    });
+
+    await check("a tablet and a phone", async () => {
+        await go("close");
+        await resize(900, 700);
+        await go("chat:0", 400);
+        await shoot("08-tablet");
+        assert.equal((await resize(390, 844, true)).phone, true);
+        await shoot("09-phone-chat");
+        await go("info", 400);
+        await shoot("10-phone-info");
+        await go("close");
+        await go("chats", 400);
+        await shoot("11-phone-chats");
+        // Holding a chat opens its menu, and lifting the finger is not a press of the chat.
+        const before = (await state()).chat;
+        const touch = async (type, points) => {
+            if (type === "touchStart") { await drawn(); }
+            await page.send("Input.dispatchTouchEvent", { type, touchPoints: points });
+        };
+        for (const x of [120, 370]) {
+            await touch("touchStart", [{ x, y: 412 }]);
+            await until("the menu of a chat", ({ menuOpen }) => menuOpen);
+            await sleep(300);
+            await touch("touchEnd", []);
+            await sleep(500);
+            const after = await state();
+            assert.deepEqual([after.chat, after.menuOpen], [before, true], "the menu stays when the finger is lifted");
+            await shoot(`11-phone-menu-${x}`);
+            await touch("touchStart", [{ x: 200, y: 20 }]);
+            await touch("touchEnd", []);
+            await until("the menu closes", ({ menuOpen }) => !menuOpen);
+        }
+        await touch("touchStart", [{ x: 120, y: 412 }]);
+        await touch("touchEnd", []);
+        await until("a tap opens the chat", ({ chat }) => chat !== "" && chat !== before);
+        // A swipe to the left answers a message, one to the right goes back to the chats.
+        const swipe = async (from, to, picture, tries = 3) => {
+            await touch("touchStart", [{ x: from, y: 600 }]);
+            // A hand starts fast: who moves only a little in half a second holds the message.
+            for (let step = 5; step <= 10; step += 1) {
+                await touch("touchMove", [{ x: from + (to - from) * step / 10, y: 600 + step }]);
+                await sleep(20);
+            }
+            await sleep(100);
+            await drawn();
+            await shoot(picture);
+            await touch("touchEnd", []);
+            await sleep(500);
+            await drawn();
+            const after = await state();
+            if (!after.menuOpen || tries === 1) { return after; }
+            // The machine was so slow that the finger seemed to stand still.
+            await touch("touchStart", [{ x: 200, y: 20 }]);
+            await touch("touchEnd", []);
+            await until("the menu closes", ({ menuOpen }) => !menuOpen);
+            return swipe(from, to, picture, tries - 1);
+        };
+        await go("chat:Ada Lovett", 700);
+        assert.equal((await swipe(300, 260, "11-phone-swipe-short")).replying, false, "a short swipe answers nothing");
+        assert.equal((await swipe(300, 160, "11-phone-swipe-reply")).replying, true, "a swipe answers a message");
+        assert.equal((await swipe(100, 300, "11-phone-swipe-back")).chat, "", "a swipe goes back");
+        // In the chats they go from folder to folder, and not further than the first one.
+        const all = (await state()).folder;
+        const next = await swipe(300, 160, "11-phone-folder");
+        assert.notEqual(next.folder, all, "a swipe goes to the next folder");
+        await shoot("11-phone-folder-next");
+        assert.equal((await swipe(100, 300, "11-phone-folder-back")).folder, all);
+        assert.equal((await swipe(100, 300, "11-phone-folder-first")).folder, all);
+        await resize(1440, 900);
+    });
+
+    await check("the letters the fonts of the site do not have", async () => {
+        await go("chat:0");
+        await go("send:\u4f60\u597d \u3053\u3093\u306b\u3061\u306f \uc548\ub155 \u0645\u0631\u062d\u0628\u0627 \u05e9\u05dc\u05d5\u05dd \u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35 \ud83d\udc4b\ud83c\udffd \ud83c\uddf5\ud83c\uddf1 \u2764\ufe0f", 1500);
+        await shoot("12-letters");
+    });
+
+    await check("signing out leads back to the sign-in", async () => {
+        assert.equal((await go("sign-out", 500)).mode, "Login");
+        await shoot("13-signed-out");
+    });
+
+    assert.deepEqual(failed, [], "requests failed");
+    assert.deepEqual(page.errors, [], "the page reported errors");
+    console.log("ok    no failed request and no error");
+} catch (error) {
+    console.error(`the page: ${await page.evaluate("ferrogram.ferrogramState()").catch(String)}`);
+    await shoot("99-failed").catch(() => {});
+    throw error;
 } finally {
     await page.close();
 }

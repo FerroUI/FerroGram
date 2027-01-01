@@ -1,599 +1,1217 @@
-//! Responsive WinUI 3 Settings page (`SettingsView`) featuring:
-//! - Real WinUI 3 `ToggleSwitch` for **Demo Mode** (strictly OFF by default!)
-//! - Live Telegram Account & Session controls (profile, DC status, sync, Sign Out)
-//! - Telegram API Credentials (`api_id`, `api_hash`, DC1–DC5 selector)
-//! - All 5 WinUI 3 Custom Theme Palettes + Compact Density `ToggleSwitch` + FerroDock Preset selector
-//! - ProGPU Engine & MTProto 2.0 Layer 222 diagnostics
+//! The settings: the account, notifications, privacy, data, looks, folders and devices.
 
-use crate::icons::{vector_icon, ICON_BACK, ICON_LOCK, ICON_PALETTE, ICON_REFRESH, ICON_SETTINGS, ICON_TELEGRAM};
-use crate::state::{AppState, ViewportMode};
-use crate::telegram_service::{platform_open_url, validate_api_credentials, TelegramAuthState};
-use ferrogram_dock::WorkspacePreset;
-use ferrogram_mtproto::{dc_endpoint, TELEGRAM_DCS, TELEGRAM_LAYER};
-use ferrogram_theme::{Radius, ThemePalette, ThemePreset};
-use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
-use ferroui_base::media::{FontWeight, TextWrapping};
-use ferroui_controls::{Dock, ToggleSwitch};
-use ferroui_view::prelude::*;
-use std::rc::Rc;
+use crate::common::*;
+use crate::people::{PeerAction, PeerRow, PhotoButton};
+use ferrogram_client::host::PickedFile;
+use ferrogram_client::{PasswordState, Settings, ThemeChoice, LANGUAGES};
+use ferrogram_core::{Folder, PrivacyKey, PrivacyRule};
+use ferrogram_theme::{ACCENTS, WALLPAPERS};
+use std::time::Duration;
 
-/// Full-page responsive WinUI 3 Settings view reachable from `NavigationView` footer AND
-/// directly from the Real Telegram Sign-In screen.
 #[component(rerender)]
-pub fn SettingsView(
-    state: Rc<AppState>,
-    show_back_to_login: bool,
-    #[prop(default = true)] show_header: bool,
-) -> Element {
-    let _rev = state.revision.get();
-    let theme = state.theme_preset.get();
-    let p = theme.palette();
-    let demo_on = state.demo_mode.get();
-    let compact = state.compact_density.get();
-    let active_layout = state.layout_preset.get();
-    let vp_mode = state.viewport_mode();
-    let is_mobile = vp_mode == ViewportMode::Mobile;
+pub fn SettingsPage(section: Section) -> Element {
+    match section {
+        Section::Main => rsx! { MainPage {} },
+        Section::Profile => rsx! { ProfilePage {} },
+        Section::Notifications => rsx! { NotificationsPage {} },
+        Section::Privacy => rsx! { PrivacyPage {} },
+        Section::Blocked => rsx! { BlockedPage {} },
+        Section::Password => rsx! { PasswordPage {} },
+        Section::Language => rsx! { LanguagePage {} },
+        Section::Data => rsx! { DataPage {} },
+        Section::Appearance => rsx! { AppearancePage {} },
+        Section::Folders => rsx! { FoldersPage {} },
+        Section::Sessions => rsx! { SessionsPage {} },
+        Section::Sites => rsx! { SitesPage {} },
+        Section::Stickers => rsx! { StickersPage {} },
+        Section::About => rsx! { AboutPage {} },
+    }
+}
 
-    let auth_state = state.telegram.auth_state.borrow().clone();
-    let (saved_api_id, saved_api_hash, saved_dc) = state.telegram.api_credentials();
+fn back() -> Option<Act> {
+    Some(act(|| ui().pop_left()))
+}
 
-    let last_synced = use_signal(|| (saved_api_id, saved_api_hash.clone(), saved_dc));
-    let api_id_input = use_signal(|| {
-        if saved_api_id > 0 {
-            saved_api_id.to_string()
-        } else {
-            String::new()
+fn open(section: Section) -> Act {
+    act(move || ui().push_left(LeftPage::Settings(section)))
+}
+
+/// A switch of the settings of this device.
+fn device_switch(title: &str, below: &str, read: fn(&Settings) -> bool, write: fn(&mut Settings, bool)) -> Element {
+    let on = client().settings.with(read);
+    rsx! {
+        SwitchRow {
+            title: title.to_string(),
+            below: below.to_string(),
+            on,
+            change: Rc::new(move |on: bool| client().set(|settings| write(settings, on))) as Rc<dyn Fn(bool)>,
+        }
+    }
+}
+
+#[component(rerender)]
+fn MainPage() -> Element {
+    let p = theme().palette();
+    let (name, second) = client().read(Part::CHATS, |store| {
+        let user = store.self_user();
+        let name = user.map(User::name).unwrap_or_default();
+        let second = user.map(|user| match user.username.is_empty() {
+            true => format!("+{}", user.phone),
+            false => format!("@{}", user.username),
+        });
+        (name, second.unwrap_or_default())
+    });
+    let demo = client().mode.get() == Mode::Demo;
+    let language = client().settings.with(|settings| language_name(&settings.translate_to));
+    let leave = act(move || {
+        let (title, text, yes) = match demo {
+            true => ("Leave demo", "You will return to the login screen.", "Leave"),
+            false => ("Log out", "Your account and messages will be removed from this device. They stay on Telegram.", "Log out"),
+        };
+        ui().ask(title, text, yes, !demo, || client().sign_out());
+    });
+    rsx! {
+        Page {
+            title: "Settings",
+            back: back(),
+            StackPanel {
+                Button {
+                    class: "row",
+                    corner_radius: Radius::SURFACE,
+                    margin: (0.0, 0.0, 0.0, 14.0),
+                    on_click: { let open = open(Section::Profile); move |_| open() },
+                    Grid {
+                        column_definitions: "Auto,*,Auto",
+                        margin: (8.0, 8.0),
+                        PeerFace { peer: PeerId::user(client().me()), size: 64.0, own: true }
+                        StackPanel {
+                            Grid.column: 1,
+                            margin: (14.0, 0.0),
+                            spacing: 3.0,
+                            vertical_alignment: VerticalAlignment::Center,
+                            { strong(name, Font::TITLE + 1.0, p.text_primary) }
+                            { line(second, Font::BODY - 0.5, p.text_secondary) }
+                        }
+                        Decorator { Grid.column: 2, Icon { path: icons::RIGHT, size: 16.0, color: p.text_tertiary } }
+                    }
+                }
+                Card {
+                    StackPanel {
+                        LinkRow { icon: icons::BELL, title: "Notifications and sounds", leads: true, press: open(Section::Notifications) }
+                        LinkRow { icon: icons::LOCK, title: "Privacy", leads: true, press: open(Section::Privacy) }
+                        LinkRow { icon: icons::DOWNLOAD, title: "Data and storage", leads: true, press: open(Section::Data) }
+                        LinkRow { icon: icons::PALETTE, title: "Appearance", leads: true, press: open(Section::Appearance) }
+                        LinkRow { icon: icons::LANGUAGE, title: "Translate to", value: language, leads: true, press: open(Section::Language) }
+                    }
+                }
+                Card {
+                    StackPanel {
+                        LinkRow { icon: icons::FOLDER, title: "Folders", leads: true, press: open(Section::Folders) }
+                        LinkRow { icon: icons::STICKER, title: "Stickers", leads: true, press: open(Section::Stickers) }
+                        LinkRow { icon: icons::DEVICES, title: "Devices", leads: true, press: open(Section::Sessions) }
+                    }
+                }
+                Card {
+                    StackPanel {
+                        LinkRow { icon: icons::INFO, title: "About FerroGram", leads: true, press: open(Section::About) }
+                        LinkRow { icon: icons::EXIT, title: if demo { "Leave demo" } else { "Log out" }, danger: !demo, press: leave }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---- The account ----------------------------------------------------------------------------
+
+#[component(rerender)]
+fn ProfilePage() -> Element {
+    let p = theme().palette();
+    let user = client().read(Part::CHATS, |store| store.self_user().cloned()).unwrap_or_default();
+    let first = use_signal(|| user.first_name.clone());
+    let last = use_signal(|| user.last_name.clone());
+    let bio = use_signal(|| user.bio.clone());
+    let username = use_signal(|| user.username.clone());
+    let photo = use_signal(|| None::<PickedFile>);
+    let verdict = use_signal(|| None::<Result<(), String>>);
+    let has_photo = user.photo.is_some();
+    let old = user.username.clone();
+    use_effect_with(username.get(), {
+        let old = old.clone();
+        move |name: &String| {
+            let name = name.trim().trim_start_matches('@').to_string();
+            verdict.set(None);
+            if name.is_empty() || name == old {
+                return;
+            }
+            ferrogram_client::host::after(Duration::from_millis(400), move || {
+                if username.is_alive() && username.with_untracked(|now| now.trim().trim_start_matches('@') == name) {
+                    client().check_username(&name, move |result| {
+                        if verdict.is_alive() {
+                            verdict.set(Some(result));
+                        }
+                    });
+                }
+            });
         }
     });
-    let api_hash_input = use_signal(|| saved_api_hash.clone());
-    let dc_selected = use_signal(|| saved_dc);
-    let api_validation_err = use_signal(|| Option::<String>::None);
-
-    let current_saved = (saved_api_id, saved_api_hash.clone(), saved_dc);
-    if last_synced.get() != current_saved {
-        last_synced.set(current_saved);
-        api_id_input.set(if saved_api_id > 0 {
-            saved_api_id.to_string()
-        } else {
-            String::new()
-        });
-        api_hash_input.set(saved_api_hash.clone());
-        dc_selected.set(saved_dc);
-    }
-
-    let pad_outer = if is_mobile { (12.0, 12.0) } else { (24.0, 20.0) };
-    let renderer_name = state.renderer_label.borrow().clone();
-    let (vp_w, vp_h) = (state.viewport_width.get() as u32, state.viewport_height.get() as u32);
-
+    let (note, ink) = match verdict.get() {
+        Some(Ok(())) => ("This username is available.".to_string(), p.success),
+        Some(Err(error)) => (error, p.danger),
+        None => ("People can find you by your username without knowing your phone number.".to_string(), p.text_secondary),
+    };
+    let phone = if user.phone.is_empty() { String::new() } else { format!("+{}", user.phone) };
+    let before = (user.first_name.clone(), user.last_name.clone(), user.bio.clone());
+    let save = act(move || {
+        let now = (first.get_untracked().trim().to_string(), last.get_untracked().trim().to_string(), bio.get_untracked().trim().to_string());
+        if now != before && !now.0.is_empty() {
+            client().update_profile(&now.0, &now.1, &now.2);
+        }
+        let name = username.get_untracked().trim().trim_start_matches('@').to_string();
+        if name != old {
+            client().set_username(&name);
+        }
+        if let Some(photo) = photo.get_untracked() {
+            client().set_profile_photo(photo);
+        }
+        ui().pop_left();
+    });
     rsx! {
-        Grid {
-            background: ThemePalette::color(p.window_bg),
-            row_definitions: [auto(), star(1.0)],
+        Page {
+            title: "Profile",
+            back: back(),
+            StackPanel {
+                spacing: 14.0,
+                PhotoButton { file: photo, size: 100.0, face: Some(own_face()) }
+                if has_photo {
+                    Decorator {
+                        horizontal_alignment: HorizontalAlignment::Center,
+                        WordButton { text: "Remove photo", look: "link", press: act(|| client().delete_profile_photo()) }
+                    }
+                }
+                Field { value: first, label: "First name", most: 64 }
+                Field { value: last, label: "Last name", most: 64 }
+                Field { value: bio, label: "Bio", tall: true, most: 70 }
+                StackPanel {
+                    spacing: 5.0,
+                    Field { value: username, label: "Username", hint: "username", most: 32 }
+                    { words(note, Font::CAPTION, ink) }
+                }
+                if !phone.is_empty() {
+                    Card { LinkRow { icon: icons::PHONE, title: "Phone number", value: phone.clone(), press: act(move || client().copy(&phone, "The phone number")) } }
+                }
+                WordButton { text: "Save", wide: true, enabled: first.with(|name| !name.trim().is_empty()), press: save }
+            }
+        }
+    }
+}
 
-            // ── Settings Header Bar (hidden when Mobile shell already renders the top bar) ────
-            if show_header {
-                Border {
-                    Grid.row: 0,
-                    background: ThemePalette::color(p.header_bg),
-                    border_brush: ThemePalette::color(p.divider),
-                    border_thickness: (0.0, 0.0, 0.0, 1.0),
-                    padding: if is_mobile { (12.0, 10.0) } else { (22.0, 13.0) },
-                    DockPanel {
-                        if show_back_to_login {
-                            Button {
-                                DockPanel.dock: Dock::Left,
-                                class: "fg-pill",
-                                min_height: 36.0,
-                                padding: (13.0, 6.0),
-                                margin: (0.0, 0.0, 14.0, 0.0),
-                                on_click: {
-                                    let st = state.clone();
-                                    move |_| {
-                                        st.show_settings_on_login.set(false);
-                                        st.bump();
+// ---- Notifications --------------------------------------------------------------------------
+
+#[component(rerender)]
+fn NotificationsPage() -> Element {
+    let p = theme().palette();
+    let allowed = use_signal(|| None::<bool>);
+    use_hook(move || {
+        host().notifications_allowed(false, Box::new(move |yes| {
+            if allowed.is_alive() {
+                allowed.set(Some(yes));
+            }
+        }));
+    });
+    let on = client().settings.with(|settings| settings.notifications);
+    let change: Rc<dyn Fn(bool)> = Rc::new(move |on| {
+        client().set(|settings| settings.notifications = on);
+        if on {
+            host().notifications_allowed(true, Box::new(move |yes| {
+                if allowed.is_alive() {
+                    allowed.set(Some(yes));
+                }
+            }));
+        }
+    });
+    let refused = on && allowed.get() == Some(false);
+    rsx! {
+        Page {
+            title: "Notifications and sounds",
+            back: back(),
+            StackPanel {
+                Card {
+                    StackPanel {
+                        SwitchRow { title: "Notifications", below: "Show new messages when the app is in the background", on, change }
+                        { device_switch("Message preview", "Show the message text in notifications", |s| s.notification_text, |s, on| s.notification_text = on) }
+                        { device_switch("Sounds", "Play a sound for new messages", |s| s.sounds, |s, on| s.sounds = on) }
+                    }
+                }
+                if refused {
+                    Card {
+                        StackPanel {
+                            margin: (14.0, 12.0),
+                            spacing: 10.0,
+                            { words("Notifications are blocked by your browser or system. Allow them there, then try again.", Font::BODY - 0.5, p.text_primary) }
+                            WordButton {
+                                text: "Try again",
+                                look: "soft",
+                                press: act(move || host().notifications_allowed(true, Box::new(move |yes| {
+                                    if allowed.is_alive() {
+                                        allowed.set(Some(yes));
                                     }
-                                },
-                                StackPanel {
-                                    orientation: Orientation::Horizontal,
-                                    spacing: 6.0,
-                                    vertical_alignment: VerticalAlignment::Center,
-                                    { vector_icon(ICON_BACK, 16.0, p.text_primary) }
-                                    TextBlock {
-                                        text: "Sign In",
-                                        foreground: ThemePalette::color(p.text_primary),
-                                        font_size: 12.5,
-                                        font_weight: FontWeight::SemiBold,
-                                    }
-                                }
+                                }))),
                             }
                         }
-                        Border {
-                            clip_to_bounds: true,
-                            vertical_alignment: VerticalAlignment::Center,
-                            StackPanel {
-                                orientation: Orientation::Horizontal,
-                                spacing: 9.0,
-                                vertical_alignment: VerticalAlignment::Center,
-                                { vector_icon(ICON_SETTINGS, 19.0, p.accent_light) }
-                                StackPanel {
-                                    spacing: 1.0,
-                                    TextBlock {
-                                        text: "Settings",
-                                        foreground: ThemePalette::color(p.text_primary),
-                                        font_size: 16.5,
-                                        font_weight: FontWeight::Bold,
-                                    }
-                                    TextBlock {
-                                        text: if is_mobile {
-                                            "MTProto 2.0 · Demo Mode"
-                                        } else {
-                                            "Telegram MTProto 2.0 · Demo Mode · WinUI 3 Theme"
-                                        },
-                                        foreground: ThemePalette::color(p.text_secondary),
-                                        font_size: 11.0,
-                                    }
-                                }
+                    }
+                }
+                { words("Right-click or hold a chat in the list to mute it.", Font::CAPTION, p.text_secondary).margin((12.0, 0.0)) }
+            }
+        }
+    }
+}
+
+// ---- Privacy --------------------------------------------------------------------------------
+
+/// The times after which an unused account ends, in days.
+const AWAY: [i32; 6] = [30, 90, 180, 365, 548, 730];
+
+fn away(days: i32) -> String {
+    match days {
+        ..=0 => String::new(),
+        1..=45 => "1 month".into(),
+        days => format!("{} months", ((days as f64) / 30.42).round() as i32),
+    }
+}
+
+#[component(rerender)]
+fn PrivacyPage() -> Element {
+    use_hook(|| {
+        client().load_privacy();
+        client().load_blocked();
+        client().load_sites();
+        client().load_timers();
+    });
+    let (rules, blocked, sites) = client().read(Part::ACCOUNT, |store| (store.privacy.clone(), store.blocked.len(), store.sites.len()));
+    let (days, period) = client().read(Part::ACCOUNT, |store| (store.account_days, store.new_chats_delete));
+    let timers: NodeRef<ferroui_controls::StackPanel> = use_hook(NodeRef::new);
+    let choose = move |entries: Vec<Entry>| {
+        if let Some(timers) = timers.get() {
+            show_menu(&timers.upcast(), true, entries);
+        }
+    };
+    let target: NodeRef<ferroui_controls::StackPanel> = use_hook(NodeRef::new);
+    let rows: Vec<Element> = PrivacyKey::ALL
+        .into_iter()
+        .map(|key| {
+            let rule = rules.get(&key).copied().unwrap_or_default();
+            rsx! {
+                LinkRow {
+                    key: key.label(),
+                    icon: "",
+                    title: key.label(),
+                    value: rule.label(),
+                    press: act(move || {
+                        let entries = PrivacyRule::ALL
+                            .into_iter()
+                            .map(|known| check(known.label(), known == rule, move || client().set_privacy(key, known)))
+                            .collect();
+                        if let Some(target) = target.get() {
+                            show_menu(&target.upcast(), true, entries);
+                        }
+                    }),
+                }
+            }
+        })
+        .collect();
+    rsx! {
+        Page {
+            title: "Privacy",
+            back: back(),
+            StackPanel {
+                Card {
+                    title: "Who can see my info",
+                    StackPanel { node_ref(target), { in_order(rows) } }
+                }
+                Card {
+                    StackPanel {
+                        LinkRow { icon: icons::BLOCK, title: "Blocked users", value: blocked.to_string(), leads: true, press: open(Section::Blocked) }
+                        LinkRow { icon: icons::LOCK, title: "Two-step verification", leads: true, press: open(Section::Password) }
+                        LinkRow { icon: icons::DEVICES, title: "Devices", leads: true, press: open(Section::Sessions) }
+                        if sites > 0 {
+                            LinkRow { icon: icons::GLOBE, title: "Connected websites", value: sites.to_string(), leads: true, press: open(Section::Sites) }
+                        }
+                    }
+                }
+                Card {
+                    note: "An account that is not used for this time is deleted with its messages and contacts.",
+                    StackPanel {
+                        node_ref(timers),
+                        LinkRow {
+                            icon: icons::CLOCK,
+                            title: "Auto-delete in new chats",
+                            value: crate::info::period(period),
+                            press: act(move || choose(
+                                [0, 86_400, 604_800, 2_678_400]
+                                    .into_iter()
+                                    .map(|known| check(crate::info::period(known), known == period, move || client().set_new_chats_delete(known)))
+                                    .collect(),
+                            )),
+                        }
+                        LinkRow {
+                            icon: icons::TRASH,
+                            title: "Delete unused account",
+                            value: away(days),
+                            press: act(move || choose(
+                                AWAY.into_iter().map(|known| check(away(known), away(known) == away(days), move || client().set_account_days(known))).collect(),
+                            )),
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component(rerender)]
+fn BlockedPage() -> Element {
+    let blocked: Vec<PeerId> = client().read(Part::ACCOUNT, |store| store.blocked.iter().map(|id| PeerId::user(*id)).collect());
+    let empty = blocked.is_empty();
+    rsx! {
+        Page {
+            title: "Blocked users",
+            back: back(),
+            if empty {
+                Empty { icon: icons::BLOCK, title: "No blocked users", text: "Blocked users can't message you. You can block someone from their chat menu." }
+            } else {
+                Card {
+                    note: "Press a user to unblock them.",
+                    StackPanel {
+                        for peer in blocked {
+                            PeerRow {
+                                key: peer.0,
+                                peer,
+                                press: PeerAction(Rc::new(|peer| {
+                                    let text = format!("{} will be able to message you again.", client().chat_title(peer));
+                                    ui().ask("Unblock", &text, "Unblock", false, move || client().block(peer, false));
+                                })),
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
 
-            // ── Scrollable Full-Width Mobile / Centered Desktop Settings Cards ───────────────
-            ScrollViewer {
-                Grid.row: 1,
-                Border {
-                    padding: pad_outer,
+// ---- Data -----------------------------------------------------------------------------------
+
+fn language_name(code: &str) -> String {
+    LANGUAGES.iter().find(|(known, _)| *known == code).map_or(code, |(_, name)| name).to_string()
+}
+
+/// The language messages are translated to.
+#[component(rerender)]
+fn LanguagePage() -> Element {
+    let now = client().settings.with(|settings| settings.translate_to.clone());
+    let rows: Vec<Element> = LANGUAGES
+        .into_iter()
+        .map(|(code, name)| {
+            let chosen = now == code;
+            rsx! { ChoiceRow { key: code, title: name, chosen, press: act(move || client().set(|settings| settings.translate_to = code.to_string())) } }
+        })
+        .collect();
+    rsx! {
+        Page {
+            title: "Translate to",
+            back: back(),
+            Card {
+                note: "To translate a message, right-click or hold it and choose Translate. Telegram translates it.",
+                StackPanel { { in_order(rows) } }
+            }
+        }
+    }
+}
+
+// ---- The second password --------------------------------------------------------------------
+
+#[component(rerender)]
+fn PasswordPage() -> Element {
+    let p = theme().palette();
+    let known = use_signal(|| None::<Result<PasswordState, String>>);
+    let load = move || {
+        client().password_state(move |state| {
+            if known.is_alive() {
+                known.set(Some(state));
+            }
+        });
+    };
+    use_hook(load);
+    let (current, first, second) = (use_signal(String::new), use_signal(String::new), use_signal(String::new));
+    let (hint, email, code) = (use_signal(String::new), use_signal(String::new), use_signal(String::new));
+    let error = use_signal(String::new);
+    let busy = use_signal(|| false);
+    // What follows an answer: a word about it, or what went wrong.
+    let after = move |done: &'static str, result: Result<(), String>| {
+        if !busy.is_alive() {
+            return;
+        }
+        busy.set(false);
+        match result {
+            Ok(()) => {
+                for field in [current, first, second, hint, email, code] {
+                    field.set(String::new());
+                }
+                error.set(String::new());
+                client().say(done);
+                load();
+            }
+            Err(text) => error.set(text),
+        }
+    };
+    let state = match known.get() {
+        Some(Ok(state)) => state,
+        Some(Err(text)) => return rsx! { Page { title: "Two-step verification", back: back(), Empty { icon: icons::WARNING, title: "Not available", text } } },
+        None => return rsx! { Page { title: "Two-step verification", back: back(), Decorator { height: 200.0, Spinner {} } } },
+    };
+    let set = state.set;
+    let save = act(move || {
+        let (new, again) = (first.get_untracked(), second.get_untracked());
+        if new.is_empty() {
+            return error.set("Enter a new password.".into());
+        }
+        if new != again {
+            return error.set("The passwords are not the same.".into());
+        }
+        if new == hint.get_untracked().trim() {
+            return error.set("The hint must not be the password.".into());
+        }
+        busy.set(true);
+        let done = if set { "Your password was changed." } else { "Your password was set." };
+        client().set_password(&current.get_untracked(), &new, &hint.get_untracked(), &email.get_untracked(), move |result| after(done, result));
+    });
+    let remove = act(move || {
+        if current.with_untracked(String::is_empty) {
+            return error.set("Enter your current password first.".into());
+        }
+        ui().ask("Turn two-step verification off?", "A code will be enough to sign in to your account.", "Turn off", true, move || {
+            busy.set(true);
+            client().set_password(&current.get_untracked(), "", "", "", move |result| after("Two-step verification is off.", result));
+        });
+    });
+    let confirm = act(move || {
+        busy.set(true);
+        client().confirm_password_email(&code.get_untracked(), move |result| after("Your password is active.", result));
+    });
+    let give_up = act(move || client().cancel_password_email(move |result| after("The setup was cancelled.", result)));
+    let (problem, free) = (error.get(), !busy.get());
+    if !state.unconfirmed.is_empty() {
+        let text = format!("Enter the code that was sent to {}.", state.unconfirmed);
+        return rsx! {
+            Page {
+                title: "Two-step verification",
+                back: back(),
+                StackPanel {
+                    spacing: 14.0,
+                    { words(text, Font::BODY, p.text_primary) }
+                    Field { value: code, label: "Code", most: 12, enter: Some(confirm.clone()) }
+                    if !problem.is_empty() {
+                        { words(problem, Font::BODY - 0.5, p.danger) }
+                    }
+                    WordButton { text: "Confirm", wide: true, enabled: free && code.with(|code| !code.trim().is_empty()), press: confirm }
+                    WordButton { text: "Cancel the setup", look: "link", press: give_up }
+                }
+            }
+        };
+    }
+    let about = match (set, state.hint.is_empty()) {
+        (false, _) => "A password that is asked for when you sign in on a new device, in addition to the code.".to_string(),
+        (true, true) => "Two-step verification is on.".to_string(),
+        (true, false) => format!("Two-step verification is on. Your hint: {}", state.hint),
+    };
+    let recovery = if state.recovery { "New recovery email (optional)" } else { "Recovery email (optional)" };
+    rsx! {
+        Page {
+            title: "Two-step verification",
+            back: back(),
+            StackPanel {
+                spacing: 14.0,
+                { words(about, Font::BODY, p.text_secondary) }
+                if set {
+                    Field { value: current, label: "Current password", secret: true }
+                }
+                Field { value: first, label: "New password", secret: true }
+                Field { value: second, label: "New password again", secret: true }
+                Field { value: hint, label: "Hint (optional)", most: 255 }
+                StackPanel {
+                    spacing: 5.0,
+                    Field { value: email, label: recovery }
+                    { words("You need it to get into your account when you forget the password.", Font::CAPTION, p.text_secondary) }
+                }
+                if !problem.is_empty() {
+                    { words(problem, Font::BODY - 0.5, p.danger) }
+                }
+                WordButton { text: if set { "Change password" } else { "Set password" }, wide: true, enabled: free, press: save }
+                if set {
+                    WordButton { text: "Turn off", look: "link", enabled: free, press: remove }
+                }
+            }
+        }
+    }
+}
+
+// ---- Data -----------------------------------------------------------------------------------
+
+#[component(rerender)]
+fn DataPage() -> Element {
+    const SIZES: [(i32, &str); 5] = [(0, "Never"), (1, "Up to 1 MB"), (5, "Up to 5 MB"), (20, "Up to 20 MB"), (100, "Up to 100 MB")];
+    let most = client().settings.with(|settings| settings.load_files_mb);
+    let sizes: Vec<Element> = SIZES
+        .into_iter()
+        .map(|(size, title)| {
+            rsx! {
+                ChoiceRow { key: title, title, chosen: most == size, press: act(move || client().set(|settings| settings.load_files_mb = size)) }
+            }
+        })
+        .collect();
+    let (used, kept) = client().files.size();
+    rsx! {
+        Page {
+            title: "Data and storage",
+            back: back(),
+            StackPanel {
+                Card {
+                    { device_switch("Download photos automatically", "", |s| s.load_photos, |s, on| s.load_photos = on) }
+                }
+                Card { title: "Download files automatically", StackPanel { { in_order(sizes) } } }
+                Card {
+                    title: "Storage",
+                    note: "Downloaded files are cached on this device. They stay in the Telegram cloud and can be downloaded again.",
                     StackPanel {
-                        max_width: 720.0,
-                        min_width: if is_mobile { 0.0 } else { 620.0 },
-                        horizontal_alignment: if is_mobile {
-                            HorizontalAlignment::Stretch
-                        } else {
-                            HorizontalAlignment::Center
-                        },
-                        spacing: 14.0,
-
-                        // 1. DEMO MODE CARD (Strictly controlled by this WinUI 3 ToggleSwitch!)
-                        Border {
-                            background: ThemePalette::color(p.surface_elevated),
-                            border_brush: ThemePalette::color(if demo_on { p.accent } else { p.border_subtle }),
-                            border_thickness: 1.0,
-                            corner_radius: Radius::SURFACE,
-                            padding: (16.0, 14.0),
-                            Grid {
-                                column_definitions: [star(1.0), auto()],
-                                StackPanel {
-                                    Grid.column: 0,
-                                    spacing: 4.0,
-                                    margin: (0.0, 0.0, 12.0, 0.0),
-                                    StackPanel {
-                                        orientation: Orientation::Horizontal,
-                                        spacing: 8.0,
-                                        vertical_alignment: VerticalAlignment::Center,
-                                        TextBlock {
-                                            text: "Demo Mode",
-                                            foreground: ThemePalette::color(p.text_primary),
-                                            font_size: 15.0,
-                                            font_weight: FontWeight::SemiBold,
-                                        }
-                                        Border {
-                                            background: ThemePalette::color(if demo_on { p.accent_subtle } else { p.surface_bg }),
-                                            corner_radius: Radius::MICRO,
-                                            padding: (6.0, 2.0),
-                                            TextBlock {
-                                                text: if demo_on { "ACTIVE" } else { "OFF" },
-                                                foreground: ThemePalette::color(if demo_on { p.accent_light } else { p.text_tertiary }),
-                                                font_size: 10.0,
-                                                font_weight: FontWeight::Bold,
-                                            }
-                                        }
-                                    }
-                                    TextBlock {
-                                        text: "Load the offline showcase workspace (chats, forum topics, FerroText IDE, PDF Viewer, Markdown Studio, Voice Stage & @FerroBot). Turn OFF to use your real Telegram account.",
-                                        foreground: ThemePalette::color(p.text_secondary),
-                                        font_size: 12.0,
-                                        text_wrapping: TextWrapping::Wrap,
-                                    }
-                                }
-                                ToggleSwitch {
-                                    Grid.column: 1,
-                                    vertical_alignment: VerticalAlignment::Center,
-                                    is_checked: Some(demo_on),
-                                    on_content: "On",
-                                    off_content: "Off",
-                                    on_is_checked_changed: {
-                                        let st = state.clone();
-                                        move |args| {
-                                            if let Some(ts) = args.source().and_then(|s| s.cast::<ToggleSwitch>()) {
-                                                let checked = ts.is_checked().unwrap_or(false);
-                                                if checked != st.demo_mode.get() {
-                                                    st.set_demo_mode(checked);
-                                                }
-                                            }
-                                        }
-                                    },
-                                }
-                            }
+                        LinkRow { icon: icons::FILE, title: "Cache size", value: format!("{} in {} files", time::file_size(used as i64), kept), press: act(|| {}) }
+                        LinkRow {
+                            icon: icons::TRASH,
+                            title: "Clear cache",
+                            press: act(|| ui().ask("Clear the cache?", "Files stay in the Telegram cloud and are downloaded again when you open them.", "Clear", false, || {
+                                host().cache_clear();
+                                client().say("The cache was cleared.");
+                            })),
                         }
+                    }
+                }
+            }
+        }
+    }
+}
 
-                        // 2. TELEGRAM ACCOUNT & LIVE MTPROTO SESSION CARD
+// ---- Appearance -----------------------------------------------------------------------------
+
+/// A small picture of a chat in a theme.
+#[component(rerender)]
+fn ThemeTile(title: &'static str, dark: Option<bool>, chosen: bool, press: Act) -> Element {
+    let theme = theme();
+    let p = theme.palette();
+    let looks: Vec<Theme> = match dark {
+        Some(dark) => vec![Theme { dark, ..theme }],
+        None => vec![Theme { dark: false, ..theme }, Theme { dark: true, ..theme }],
+    };
+    let halves = looks.len() as i32;
+    let parts: Vec<Element> = looks
+        .into_iter()
+        .map(|look| {
+            let q = look.palette();
+            let bar = |argb: u32, side: HorizontalAlignment, width: f64| {
+                border().background(color(argb)).corner_radius(5.0).height(12.0).width(width).horizontal_alignment(side)
+            };
+            rsx! {
+                Border {
+                    background: color(q.wallpaper_top),
+                    StackPanel {
+                        margin: (7.0, 0.0),
+                        spacing: 5.0,
+                        vertical_alignment: VerticalAlignment::Center,
+                        { bar(q.bubble_in_bg, HorizontalAlignment::Left, if halves == 1 { 46.0 } else { 24.0 }) }
+                        { bar(q.bubble_out_bg, HorizontalAlignment::Right, if halves == 1 { 54.0 } else { 26.0 }) }
+                        { bar(q.bubble_in_bg, HorizontalAlignment::Left, if halves == 1 { 34.0 } else { 18.0 }) }
+                    }
+                }
+            }
+        })
+        .collect();
+    rsx! {
+        Button {
+            class: "veil",
+            horizontal_alignment: HorizontalAlignment::Stretch,
+            horizontal_content_alignment: HorizontalAlignment::Stretch,
+            on_click: move |_| press(),
+            StackPanel {
+                spacing: 6.0,
+                Border {
+                    height: 72.0,
+                    corner_radius: Radius::SURFACE,
+                    clip_to_bounds: true,
+                    border_thickness: 2.0,
+                    border_brush: color(if chosen { p.accent } else { p.border_subtle }),
+                    UniformGrid { rows: 1, columns: halves, { in_order(parts) } }
+                }
+                { line(title, Font::CAPTION + 0.5, if chosen { p.accent_light } else { p.text_secondary }).horizontal_alignment(HorizontalAlignment::Center) }
+            }
+        }
+    }
+}
+
+#[component(rerender)]
+fn AppearancePage() -> Element {
+    let theme = theme();
+    let p = theme.palette();
+    let now = client().settings.get();
+    let choose = |choice: ThemeChoice| act(move || client().set(|settings| settings.theme = choice));
+    let accents: Vec<Element> = (0..ACCENTS.len())
+        .map(|index| {
+            let tint = theme.accent_color(index);
+            let chosen = now.accent == index;
+            rsx! {
+                Button {
+                    key: index as i64,
+                    class: "veil",
+                    width: 36.0,
+                    height: 36.0,
+                    corner_radius: 18.0,
+                    ToolTip.tip: ACCENTS[index].name,
+                    on_click: move |_| client().set(|settings| settings.accent = index),
+                    Border {
+                        width: 36.0,
+                        height: 36.0,
+                        corner_radius: 18.0,
+                        border_thickness: 2.0,
+                        border_brush: color(if chosen { tint } else { 0 }),
                         Border {
-                            background: ThemePalette::color(p.surface_elevated),
-                            border_brush: ThemePalette::color(p.border_subtle),
-                            border_thickness: 1.0,
-                            corner_radius: Radius::SURFACE,
-                            padding: (16.0, 14.0),
-                            StackPanel {
-                                spacing: 10.0,
-                                StackPanel {
-                                    orientation: Orientation::Horizontal,
-                                    spacing: 8.0,
-                                    vertical_alignment: VerticalAlignment::Center,
-                                    { vector_icon(ICON_TELEGRAM, 18.0, p.accent_light) }
-                                    TextBlock {
-                                        text: "Telegram Account (MTProto 2.0)",
-                                        foreground: ThemePalette::color(p.text_primary),
-                                        font_size: 14.5,
-                                        font_weight: FontWeight::SemiBold,
-                                    }
-                                }
-
-                                if let TelegramAuthState::Authorized { ref name, ref handle, ref phone, dc_id, .. } = auth_state {
-                                    StackPanel {
-                                        spacing: 8.0,
-                                        TextBlock {
-                                            text: format!("{name} (@{handle}) · {phone}"),
-                                            foreground: ThemePalette::color(p.text_primary),
-                                            font_size: 13.5,
-                                            font_weight: FontWeight::SemiBold,
-                                            text_wrapping: TextWrapping::Wrap,
-                                        }
-                                        TextBlock {
-                                            text: format!(
-                                                "Connected to {} ({}) · Layer {TELEGRAM_LAYER}",
-                                                dc_endpoint(dc_id).label,
-                                                dc_endpoint(dc_id).region
-                                            ),
-                                            foreground: ThemePalette::color(p.online_green),
-                                            font_size: 12.0,
-                                        }
-                                        WrapPanel {
-                                            Button {
-                                                class: "fg-pill",
-                                                min_height: 36.0,
-                                                padding: (14.0, 6.0),
-                                                margin: (0.0, 0.0, 8.0, 6.0),
-                                                on_click: {
-                                                    let st = state.clone();
-                                                    move |_| {
-                                                        st.telegram.sync_full_workspace();
-                                                        st.notify("Syncing Telegram dialogs & contacts...");
-                                                    }
-                                                },
-                                                StackPanel {
-                                                    orientation: Orientation::Horizontal,
-                                                    spacing: 6.0,
-                                                    vertical_alignment: VerticalAlignment::Center,
-                                                    { vector_icon(ICON_REFRESH, 15.0, p.text_primary) }
-                                                    TextBlock {
-                                                        text: "Sync Now",
-                                                        font_size: 12.5,
-                                                        foreground: ThemePalette::color(p.text_primary),
-                                                    }
-                                                }
-                                            }
-                                            Button {
-                                                class: "fg-pill",
-                                                min_height: 36.0,
-                                                padding: (14.0, 6.0),
-                                                margin: (0.0, 0.0, 8.0, 6.0),
-                                                on_click: {
-                                                    let st = state.clone();
-                                                    move |_| st.telegram.logout()
-                                                },
-                                                TextBlock {
-                                                    text: "Sign Out",
-                                                    font_size: 12.5,
-                                                    font_weight: FontWeight::SemiBold,
-                                                    foreground: ThemePalette::color(p.danger),
-                                                }
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    StackPanel {
-                                        spacing: 8.0,
-                                        TextBlock {
-                                            text: format!("Not signed in · Transport: {}", auth_state.status_badge()),
-                                            foreground: ThemePalette::color(p.text_secondary),
-                                            font_size: 12.5,
-                                            text_wrapping: TextWrapping::Wrap,
-                                        }
-                                        Button {
-                                            class: "fg-accent",
-                                            min_height: 38.0,
-                                            padding: (16.0, 7.0),
-                                            horizontal_alignment: HorizontalAlignment::Left,
-                                            on_click: {
-                                                let st = state.clone();
-                                                move |_| {
-                                                    if st.demo_mode.get() {
-                                                        st.set_demo_mode(false);
-                                                    }
-                                                    st.show_settings_on_login.set(false);
-                                                    st.bump();
-                                                }
-                                            },
-                                            "Sign In to Real Telegram"
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // 3. TELEGRAM API CREDENTIALS & DATACENTER CARD
-                        Border {
-                            background: ThemePalette::color(p.surface_elevated),
-                            border_brush: ThemePalette::color(p.border_subtle),
-                            border_thickness: 1.0,
-                            corner_radius: Radius::SURFACE,
-                            padding: (16.0, 14.0),
-                            StackPanel {
-                                spacing: 10.0,
-                                StackPanel {
-                                    orientation: Orientation::Horizontal,
-                                    spacing: 8.0,
-                                    vertical_alignment: VerticalAlignment::Center,
-                                    { vector_icon(ICON_LOCK, 17.0, p.accent_light) }
-                                    TextBlock {
-                                        text: "Telegram API Credentials & Datacenter",
-                                        foreground: ThemePalette::color(p.text_primary),
-                                        font_size: 14.5,
-                                        font_weight: FontWeight::SemiBold,
-                                    }
-                                }
-                                TextBlock {
-                                    text: "Register your own free api_id & api_hash at my.telegram.org/apps. Credentials stay strictly in your device's local storage.",
-                                    foreground: ThemePalette::color(p.text_secondary),
-                                    font_size: 12.0,
-                                    text_wrapping: TextWrapping::Wrap,
-                                }
-                                if let Some(val_err) = api_validation_err.get() {
-                                    Border {
-                                        background: ThemePalette::color(0x22F43F5E),
-                                        border_brush: ThemePalette::color(p.danger),
-                                        border_thickness: 1.0,
-                                        corner_radius: Radius::CONTROL,
-                                        padding: (10.0, 7.0),
-                                        TextBlock {
-                                            text: val_err,
-                                            foreground: ThemePalette::color(p.text_primary),
-                                            font_size: 11.5,
-                                            text_wrapping: TextWrapping::Wrap,
-                                        }
-                                    }
-                                }
-                                TextBox {
-                                    class: "fg-input",
-                                    placeholder_text: "api_id (numeric)",
-                                    text: api_id_input.two_way(),
-                                    min_height: 40.0,
-                                    padding: (12.0, 8.0),
-                                }
-                                TextBox {
-                                    class: "fg-input",
-                                    placeholder_text: "api_hash (32-char hex)",
-                                    text: api_hash_input.two_way(),
-                                    min_height: 40.0,
-                                    padding: (12.0, 8.0),
-                                }
-                                WrapPanel {
-                                    for dc in TELEGRAM_DCS {
-                                        Button {
-                                            key: dc.dc_id.to_string(),
-                                            class: if dc_selected.get() == dc.dc_id { "fg-pill-active" } else { "fg-pill" },
-                                            min_height: 34.0,
-                                            padding: (10.0, 5.0),
-                                            margin: (0.0, 0.0, 6.0, 6.0),
-                                            font_size: 11.5,
-                                            on_click: move |_| dc_selected.set(dc.dc_id),
-                                            { format!("{} ({})", dc.label, dc.region) }
-                                        }
-                                    }
-                                }
-                                WrapPanel {
-                                    Button {
-                                        class: "fg-accent",
-                                        min_height: 38.0,
-                                        padding: (16.0, 7.0),
-                                        margin: (0.0, 0.0, 8.0, 6.0),
-                                        on_click: {
-                                            let st = state.clone();
-                                            move |_| {
-                                                match validate_api_credentials(&api_id_input.get(), &api_hash_input.get()) {
-                                                    Ok((id, hash)) => {
-                                                        api_validation_err.set(None);
-                                                        st.telegram.save_api_credentials(id, hash, dc_selected.get());
-                                                    }
-                                                    Err(msg) => {
-                                                        api_validation_err.set(Some(msg));
-                                                    }
-                                                }
-                                            }
-                                        },
-                                        "Save & Reconnect DC"
-                                    }
-                                    Button {
-                                        class: "fg-pill",
-                                        min_height: 38.0,
-                                        padding: (14.0, 7.0),
-                                        margin: (0.0, 0.0, 8.0, 6.0),
-                                        on_click: move |_| platform_open_url("https://my.telegram.org/apps"),
-                                        "Open my.telegram.org/apps"
-                                    }
-                                }
-                            }
-                        }
-
-                        // 4. APPEARANCE & WINUI 3 THEME CARD
-                        Border {
-                            background: ThemePalette::color(p.surface_elevated),
-                            border_brush: ThemePalette::color(p.border_subtle),
-                            border_thickness: 1.0,
-                            corner_radius: Radius::SURFACE,
-                            padding: (16.0, 14.0),
-                            StackPanel {
-                                spacing: 12.0,
-                                StackPanel {
-                                    orientation: Orientation::Horizontal,
-                                    spacing: 8.0,
-                                    vertical_alignment: VerticalAlignment::Center,
-                                    { vector_icon(ICON_PALETTE, 18.0, p.accent_light) }
-                                    TextBlock {
-                                        text: "WinUI 3 Theme & Workspace",
-                                        foreground: ThemePalette::color(p.text_primary),
-                                        font_size: 14.5,
-                                        font_weight: FontWeight::SemiBold,
-                                    }
-                                }
-
-                                WrapPanel {
-                                    for preset in ThemePreset::ALL {
-                                        Border {
-                                            key: preset.short_name(),
-                                            margin: (0.0, 0.0, 8.0, 8.0),
-                                            Button {
-                                                class: if preset == theme { "fg-pill-active" } else { "fg-pill" },
-                                                min_height: 36.0,
-                                                padding: (12.0, 5.0),
-                                                on_click: {
-                                                    let st = state.clone();
-                                                    move |_| st.set_theme(preset)
-                                                },
-                                                StackPanel {
-                                                    orientation: Orientation::Horizontal,
-                                                    spacing: 8.0,
-                                                    vertical_alignment: VerticalAlignment::Center,
-                                                    Border {
-                                                        width: 14.0,
-                                                        height: 14.0,
-                                                        corner_radius: 7.0,
-                                                        background: ThemePalette::color(preset.palette().accent),
-                                                        border_brush: ThemePalette::color(p.border_strong),
-                                                        border_thickness: 1.0,
-                                                    }
-                                                    TextBlock {
-                                                        text: preset.label(),
-                                                        font_size: 12.5,
-                                                        font_weight: if preset == theme { FontWeight::SemiBold } else { FontWeight::Normal },
-                                                        foreground: ThemePalette::color(if preset == theme { p.accent_light } else { p.text_primary }),
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // Compact Density WinUI 3 ToggleSwitch
-                                Grid {
-                                    column_definitions: [star(1.0), auto()],
-                                    StackPanel {
-                                        Grid.column: 0,
-                                        spacing: 2.0,
-                                        TextBlock {
-                                            text: "WinUI 3 Compact Density",
-                                            foreground: ThemePalette::color(p.text_primary),
-                                            font_size: 13.0,
-                                            font_weight: FontWeight::SemiBold,
-                                        }
-                                        TextBlock {
-                                            text: "Tighter desktop paddings for high-density multi-pane layouts",
-                                            foreground: ThemePalette::color(p.text_secondary),
-                                            font_size: 11.5,
-                                            text_wrapping: TextWrapping::Wrap,
-                                        }
-                                    }
-                                    ToggleSwitch {
-                                        Grid.column: 1,
-                                        vertical_alignment: VerticalAlignment::Center,
-                                        is_checked: Some(compact),
-                                        on_content: "Compact",
-                                        off_content: "Normal",
-                                        on_is_checked_changed: {
-                                            let st = state.clone();
-                                            move |args| {
-                                                if let Some(ts) = args.source().and_then(|s| s.cast::<ToggleSwitch>()) {
-                                                    let checked = ts.is_checked().unwrap_or(false);
-                                                    if checked != st.compact_density.get() {
-                                                        st.set_compact_density(checked);
-                                                    }
-                                                }
-                                            }
-                                        },
-                                    }
-                                }
-
-                                // Desktop FerroDock Layout Presets
-                                StackPanel {
-                                    spacing: 6.0,
-                                    TextBlock {
-                                        text: "Desktop FerroDock Preset (width ≥ 1140px)",
-                                        foreground: ThemePalette::color(p.text_secondary),
-                                        font_size: 12.0,
-                                        font_weight: FontWeight::SemiBold,
-                                    }
-                                    WrapPanel {
-                                        for layout in WorkspacePreset::ALL {
-                                            Button {
-                                                key: layout.short_label(),
-                                                class: if layout == active_layout { "fg-pill-active" } else { "fg-pill" },
-                                                min_height: 36.0,
-                                                padding: (12.0, 5.0),
-                                                margin: (0.0, 0.0, 6.0, 6.0),
-                                                font_size: 12.0,
-                                                on_click: {
-                                                    let st = state.clone();
-                                                    move |_| st.set_layout_preset(layout)
-                                                },
-                                                { layout.label() }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // 5. DIAGNOSTICS & ENGINE INFO
-                        Border {
-                            background: ThemePalette::color(p.surface_bg),
-                            border_brush: ThemePalette::color(p.border_subtle),
-                            border_thickness: 1.0,
-                            corner_radius: Radius::SURFACE,
-                            padding: (14.0, 10.0),
-                            StackPanel {
-                                spacing: 4.0,
-                                TextBlock {
-                                    text: format!(
-                                        "Engine: {renderer_name} · Viewport: {vp_w}×{vp_h} ({})",
-                                        vp_mode.label()
-                                    ),
-                                    foreground: ThemePalette::color(p.text_secondary),
-                                    font_size: 11.5,
-                                    text_wrapping: TextWrapping::Wrap,
-                                }
-                                TextBlock {
-                                    text: format!(
-                                        "Protocol: Pure-Rust MTProto 2.0 (Layer {TELEGRAM_LAYER}, Obfuscated2, SRP-6a, ISO QR)"
-                                    ),
-                                    foreground: ThemePalette::color(p.text_tertiary),
-                                    font_size: 11.0,
-                                    text_wrapping: TextWrapping::Wrap,
-                                }
+                            width: 26.0,
+                            height: 26.0,
+                            corner_radius: 13.0,
+                            background: color(tint),
+                            if chosen {
+                                Icon { path: icons::CHECK, size: 15.0, color: 0xFFFFFFFF }
                             }
                         }
                     }
                 }
+            }
+        })
+        .collect();
+    let wallpapers: Vec<Element> = (0..WALLPAPERS.len())
+        .map(|index| {
+            let chosen = now.wallpaper == index;
+            rsx! {
+                Button {
+                    key: index as i64,
+                    class: "veil",
+                    corner_radius: Radius::SURFACE,
+                    ToolTip.tip: WALLPAPERS[index].name,
+                    horizontal_alignment: HorizontalAlignment::Stretch,
+                    horizontal_content_alignment: HorizontalAlignment::Stretch,
+                    on_click: move |_| client().set(|settings| settings.wallpaper = index),
+                    Border {
+                        height: 78.0,
+                        corner_radius: Radius::SURFACE,
+                        clip_to_bounds: true,
+                        border_thickness: 2.0,
+                        border_brush: color(if chosen { p.accent } else { p.border_subtle }),
+                        ferrogram_controls::Wallpaper { theme: theme.with_wallpaper(index) }
+                    }
+                }
+            }
+        })
+        .collect();
+    let size = now.text_size;
+    let sample_look = TextLook::bubble(theme, size as f64, false);
+    rsx! {
+        Page {
+            title: "Appearance",
+            back: back(),
+            StackPanel {
+                Card {
+                    title: "Theme",
+                    UniformGrid {
+                        rows: 1,
+                        columns: 3,
+                        column_spacing: 10.0,
+                        margin: 12.0,
+                        ThemeTile { title: "System", dark: None, chosen: now.theme == ThemeChoice::System, press: choose(ThemeChoice::System) }
+                        ThemeTile { title: "Light", dark: Some(false), chosen: now.theme == ThemeChoice::Light, press: choose(ThemeChoice::Light) }
+                        ThemeTile { title: "Dark", dark: Some(true), chosen: now.theme == ThemeChoice::Dark, press: choose(ThemeChoice::Dark) }
+                    }
+                }
+                Card {
+                    title: "Accent color",
+                    StackPanel { orientation: Orientation::Horizontal, spacing: 8.0, margin: 12.0, { in_order(accents) } }
+                }
+                Card {
+                    title: "Chat background",
+                    UniformGrid { columns: 3, column_spacing: 10.0, row_spacing: 10.0, margin: 12.0, { in_order(wallpapers) } }
+                }
+                Card {
+                    title: "Message text size",
+                    StackPanel {
+                        margin: (14.0, 12.0),
+                        spacing: 10.0,
+                        Border {
+                            background: color(p.bubble_in_bg),
+                            border_brush: color(p.border_subtle),
+                            border_thickness: 1.0,
+                            corner_radius: (14.0, 14.0, 14.0, 4.0),
+                            padding: (11.0, 7.0),
+                            horizontal_alignment: HorizontalAlignment::Left,
+                            FormattedText {
+                                body: ferrogram_core::text::parse_markup("This is how messages look. **Bold**, __italic__ and `code`."),
+                                look: sample_look,
+                                find: String::new(),
+                            }
+                        }
+                        Grid {
+                            column_definitions: "Auto,*,Auto",
+                            { line("A", 12.0, p.text_secondary) }
+                            Slider {
+                                Grid.column: 1,
+                                margin: (12.0, 0.0),
+                                minimum: 12.0,
+                                maximum: 20.0,
+                                tick_frequency: 1.0,
+                                is_snap_to_tick_enabled: true,
+                                value: size as f64,
+                                on_value_changed: move |e| {
+                                    let size = e.new_value().round() as i32;
+                                    if client().settings.with_untracked(|settings| settings.text_size) != size {
+                                        client().set(|settings| settings.text_size = size);
+                                    }
+                                },
+                            }
+                            { line("A", 20.0, p.text_secondary).grid_column(2) }
+                        }
+                    }
+                }
+                Card {
+                    title: "Keyboard",
+                    StackPanel {
+                        { device_switch("Send with Enter", "Use Shift+Enter for a new line", |s| s.enter_sends, |s, on| s.enter_sends = on) }
+                    }
+                }
+                Card {
+                    title: "Stickers",
+                    StackPanel {
+                        { device_switch("Play animated stickers", "Otherwise they show their still picture", |s| s.move_stickers, |s, on| s.move_stickers = on) }
+                    }
+                }
+                PanelsCard {}
+            }
+        }
+    }
+}
+
+/// Where the side panels are.
+#[component(rerender)]
+fn PanelsCard() -> Element {
+    let now = client().settings.with(|settings| (settings.chats_panel, settings.info_panel));
+    let target: NodeRef<ferroui_controls::StackPanel> = use_hook(NodeRef::new);
+    let word = |place: PanelPlace| match place {
+        PanelPlace::Pinned => "Pinned",
+        PanelPlace::AutoHide => "Auto-hide",
+        PanelPlace::Hidden => "Hidden",
+    };
+    let choose = move |left: bool, now: PanelPlace| {
+        act(move || {
+            let entries = [PanelPlace::Pinned, PanelPlace::AutoHide, PanelPlace::Hidden]
+                .into_iter()
+                .map(|place| {
+                    check(word(place), place == now, move || if left { ui().place_chats(place) } else { ui().place_info(place) })
+                })
+                .collect();
+            if let Some(target) = target.get() {
+                show_menu(&target.upcast(), true, entries);
+            }
+        })
+    };
+    rsx! {
+        Card {
+            title: "Panels",
+            note: "Pinned panels stay beside the chat. Auto-hide leaves a narrow strip at the edge that opens the panel over the chat. Hidden panels open from the buttons above the chat.",
+            StackPanel {
+                node_ref(target),
+                LinkRow { icon: icons::PANEL_LEFT, title: "Chats", value: word(now.0), press: choose(true, now.0) }
+                LinkRow { icon: icons::PANEL_RIGHT, title: "Information", value: word(now.1), press: choose(false, now.1) }
+            }
+        }
+    }
+}
+
+// ---- Folders --------------------------------------------------------------------------------
+
+#[component(rerender)]
+fn FoldersPage() -> Element {
+    let p = theme().palette();
+    let folders = client().read(Part::ACCOUNT, |store| store.folders.clone());
+    let count = folders.len();
+    let rows: Vec<Element> = folders
+        .into_iter()
+        .enumerate()
+        .map(|(at, folder)| {
+            let id = folder.id;
+            let chats = client().read(Part::CHATS, |store| store.chat_list(id, time::now()).len());
+            rsx! {
+                Grid {
+                    key: id as i64,
+                    column_definitions: "*,Auto,Auto",
+                    LinkRow { icon: icons::FOLDER, title: folder.title.clone(), value: format!("{chats} chats"), press: act(move || ui().push_left(LeftPage::Folder(id))) }
+                    Decorator { Grid.column: 1, IconButton { icon: icons::UP, tip: "Move up", size: 30.0, glyph_size: 15.0, enabled: at > 0, press: act(move || client().move_folder(id, -1)) } }
+                    Decorator { Grid.column: 2, margin: (0.0, 0.0, 8.0, 0.0), IconButton { icon: icons::DOWN, tip: "Move down", size: 30.0, glyph_size: 15.0, enabled: at + 1 < count, press: act(move || client().move_folder(id, 1)) } }
+                }
+            }
+        })
+        .collect();
+    rsx! {
+        Page {
+            title: "Folders",
+            back: back(),
+            StackPanel {
+                if count > 0 {
+                    Card { StackPanel { { in_order(rows) } } }
+                } else {
+                    { words("Create folders for different groups of chats and switch between them from the side bar.", Font::BODY, p.text_secondary).margin((12.0, 0.0, 12.0, 14.0)) }
+                }
+                WordButton { text: "New folder", icon: icons::PLUS, look: "soft", wide: true, press: act(|| ui().push_left(LeftPage::Folder(0))) }
+            }
+        }
+    }
+}
+
+/// One folder: its name, the kinds of chats and the chats it holds.
+#[component(rerender)]
+pub fn FolderPage(id: i32) -> Element {
+    let start = client().store.borrow().folders.iter().find(|folder| folder.id == id).cloned();
+    let fresh = start.is_none();
+    let folder = use_signal(move || start.unwrap_or_default());
+    let title = use_signal(|| folder.with_untracked(|folder| folder.title.clone()));
+    let query = use_signal(String::new);
+    let now = folder.get();
+    type Read = fn(&Folder) -> bool;
+    type Write = fn(&mut Folder, bool);
+    let switch = |title: &'static str, read: Read, write: Write| {
+        rsx! {
+            SwitchRow {
+                title,
+                on: read(&now),
+                change: Rc::new(move |on: bool| folder.update(|folder| write(folder, on))) as Rc<dyn Fn(bool)>,
+            }
+        }
+    };
+    let kinds = vec![
+        switch("Contacts", |f| f.contacts, |f, on| f.contacts = on),
+        switch("Non-contacts", |f| f.non_contacts, |f, on| f.non_contacts = on),
+        switch("Groups", |f| f.groups, |f, on| f.groups = on),
+        switch("Channels", |f| f.channels, |f, on| f.channels = on),
+        switch("Bots", |f| f.bots, |f, on| f.bots = on),
+    ];
+    let without = vec![
+        switch("Muted", |f| f.exclude_muted, |f, on| f.exclude_muted = on),
+        switch("Read", |f| f.exclude_read, |f, on| f.exclude_read = on),
+        switch("Archived chats", |f| f.exclude_archived, |f, on| f.exclude_archived = on),
+    ];
+    let words = query.get();
+    let chats: Vec<PeerId> = client().read(Part::CHATS, |store| match words.trim().is_empty() {
+        true => {
+            let mut list = now.include.clone();
+            list.extend(store.chat_list(0, time::now()).into_iter().filter(|peer| !now.include.contains(peer)).take(30));
+            list
+        }
+        false => store.search_peers(&words).into_iter().take(30).collect(),
+    });
+    let has_any = now.contacts || now.non_contacts || now.groups || now.channels || now.bots || !now.include.is_empty() || !now.pinned.is_empty();
+    let save = act(move || {
+        let mut folder = folder.get_untracked();
+        folder.title = title.get_untracked().trim().to_string();
+        client().save_folder(folder);
+        ui().pop_left();
+    });
+    let remove = act(move || {
+        ui().ask("Delete folder", "The chats in this folder will not be deleted.", "Delete", true, move || {
+            client().delete_folder(id);
+            if ui().folder.get_untracked() == id {
+                ui().folder.set(0);
+            }
+            ui().pop_left();
+        });
+    });
+    rsx! {
+        Page {
+            title: if fresh { "New folder" } else { "Folder" },
+            back: back(),
+            StackPanel {
+                Decorator { margin: (0.0, 0.0, 0.0, 14.0), Field { value: title, label: "Name", focus: fresh, most: 12 } }
+                Card { title: "Included chat types", StackPanel { { in_order(kinds) } } }
+                Card { title: "Excluded chats", StackPanel { { in_order(without) } } }
+                Card {
+                    title: "Included chats",
+                    StackPanel {
+                        Decorator { margin: 10.0, SearchField { value: query, hint: "Search chats" } }
+                        for peer in chats {
+                            PeerRow {
+                                key: peer.0,
+                                peer,
+                                chosen: Some(now.include.contains(&peer) || now.pinned.contains(&peer)),
+                                press: PeerAction(Rc::new(move |peer| folder.update(|folder| {
+                                    if folder.include.contains(&peer) || folder.pinned.contains(&peer) {
+                                        folder.include.retain(|known| *known != peer);
+                                        folder.pinned.retain(|known| *known != peer);
+                                    } else {
+                                        folder.include.push(peer);
+                                    }
+                                }))),
+                            }
+                        }
+                    }
+                }
+                StackPanel {
+                    spacing: 8.0,
+                    WordButton { text: "Save", wide: true, enabled: has_any && title.with(|title| !title.trim().is_empty()), press: save }
+                    if !fresh {
+                        WordButton { text: "Delete folder", look: "danger", wide: true, press: remove }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---- Devices --------------------------------------------------------------------------------
+
+#[component(rerender)]
+fn SessionsPage() -> Element {
+    use_hook(|| client().load_sessions());
+    let p = theme().palette();
+    let now = client().minute.get();
+    let sessions = client().read(Part::ACCOUNT, |store| store.sessions.clone());
+    let others = sessions.iter().filter(|session| !session.current).count();
+    let row = |session: ferrogram_core::Session| {
+        let hash = session.hash;
+        let current = session.current;
+        let name = session.device.clone();
+        rsx! {
+            Button {
+                key: hash,
+                class: "row",
+                corner_radius: 0.0,
+                is_hit_test_visible: !current,
+                focusable: !current,
+                on_click: move |_| {
+                    let text = format!("{name} will be logged out.");
+                    ui().ask("Terminate session", &text, "Terminate", true, move || client().end_session(hash));
+                },
+                Grid {
+                    column_definitions: "Auto,*",
+                    margin: (14.0, 9.0),
+                    Icon { path: icons::DEVICES, size: 22.0, color: p.accent }
+                    StackPanel {
+                        Grid.column: 1,
+                        margin: (14.0, 0.0, 0.0, 0.0),
+                        spacing: 2.0,
+                        { strong(session.device.clone(), Font::BODY, p.text_primary) }
+                        { line(format!("{} \u{00b7} {}", session.app, session.platform), Font::CAPTION, p.text_primary) }
+                        {
+                            line(
+                                format!("{} \u{00b7} {}", session.location, if current { "online".to_string() } else { time::list_time(session.active, now) }),
+                                Font::CAPTION,
+                                p.text_secondary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    };
+    let (mine, rest): (Vec<_>, Vec<_>) = sessions.into_iter().partition(|session| session.current);
+    let waiting = mine.is_empty() && rest.is_empty();
+    let mine: Vec<Element> = mine.into_iter().map(row).collect();
+    let rest: Vec<Element> = rest.into_iter().map(row).collect();
+    rsx! {
+        Page {
+            title: "Devices",
+            back: back(),
+            StackPanel {
+                if waiting {
+                    Spinner {}
+                }
+                if !mine.is_empty() {
+                    Card { title: "This device", StackPanel { { in_order(mine) } } }
+                }
+                if others > 0 {
+                    Card { title: "Other devices", note: "Press a device to log it out.", StackPanel { { in_order(rest) } } }
+                    WordButton {
+                        text: "Terminate all other sessions",
+                        look: "danger",
+                        wide: true,
+                        press: act(|| ui().ask("Terminate all other sessions?", "Only this device will stay logged in.", "Log out", true, || client().end_other_sessions())),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The websites where the account was used to sign in.
+#[component(rerender)]
+fn SitesPage() -> Element {
+    use_hook(|| client().load_sites());
+    let p = theme().palette();
+    let now = client().minute.get();
+    let sites = client().read(Part::ACCOUNT, |store| store.sites.clone());
+    let empty = sites.is_empty();
+    let rows: Vec<Element> = sites
+        .into_iter()
+        .map(|site| {
+            let (hash, domain) = (site.hash, site.domain.clone());
+            let second = [site.bot.clone(), site.browser.clone()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" \u{00b7} ");
+            rsx! {
+                Button {
+                    key: hash,
+                    class: "row",
+                    corner_radius: 0.0,
+                    on_click: move |_| {
+                        let text = format!("You will be logged out of {domain}.");
+                        ui().ask("Disconnect website", &text, "Disconnect", true, move || client().leave_site(Some(hash)));
+                    },
+                    Grid {
+                        column_definitions: "Auto,*",
+                        margin: (14.0, 9.0),
+                        Icon { path: icons::GLOBE, size: 22.0, color: p.accent }
+                        StackPanel {
+                            Grid.column: 1,
+                            margin: (14.0, 0.0, 0.0, 0.0),
+                            spacing: 2.0,
+                            { strong(site.domain.clone(), Font::BODY, p.text_primary) }
+                            { line(second, Font::CAPTION, p.text_primary) }
+                            { line(format!("{} \u{00b7} {}", site.location, time::list_time(site.active, now)), Font::CAPTION, p.text_secondary) }
+                        }
+                    }
+                }
+            }
+        })
+        .collect();
+    rsx! {
+        Page {
+            title: "Connected websites",
+            back: back(),
+            StackPanel {
+                if empty {
+                    Empty { icon: icons::GLOBE, title: "No connected websites", text: "Websites where you log in with Telegram appear here." }
+                } else {
+                    Card { note: "Press a website to log out of it.", StackPanel { { in_order(rows) } } }
+                    WordButton {
+                        text: "Disconnect all websites",
+                        look: "danger",
+                        wide: true,
+                        press: act(|| ui().ask("Disconnect all websites?", "You will be logged out of every website you used with Telegram.", "Disconnect", true, || client().leave_site(None))),
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---- Stickers and about ---------------------------------------------------------------------
+
+#[component(rerender)]
+fn StickersPage() -> Element {
+    use_hook(|| client().load_stickers());
+    let p = theme().palette();
+    let sets = client().read(Part::ACCOUNT, |store| store.sticker_sets.clone());
+    let empty = sets.is_empty();
+    let rows: Vec<Element> = sets
+        .into_iter()
+        .map(|set| {
+            let (id, access_hash) = (set.id, set.access_hash);
+            let first = set.stickers.first().cloned();
+            rsx! {
+                Button {
+                    key: id,
+                    class: "row",
+                    height: 58.0,
+                    corner_radius: 0.0,
+                    on_click: move |_| ui().show(Dialog::Stickers { id, access_hash }),
+                    Grid {
+                        column_definitions: "Auto,*",
+                        margin: (14.0, 0.0),
+                        Border {
+                            width: 40.0,
+                            height: 40.0,
+                            if let Some(first) = first {
+                                crate::media::StickerPart { document: first, size: 38.0 }
+                            } else {
+                                Icon { path: icons::STICKER, size: 24.0, color: p.text_secondary }
+                            }
+                        }
+                        StackPanel {
+                            Grid.column: 1,
+                            margin: (14.0, 0.0, 0.0, 0.0),
+                            spacing: 2.0,
+                            vertical_alignment: VerticalAlignment::Center,
+                            { strong(set.title.clone(), Font::BODY, p.text_primary) }
+                            { line(format!("{} stickers", set.count.max(set.stickers.len() as i32)), Font::CAPTION, p.text_secondary) }
+                        }
+                    }
+                }
+            }
+        })
+        .collect();
+    rsx! {
+        Page {
+            title: "Stickers",
+            back: back(),
+            if empty {
+                Empty { icon: icons::STICKER, title: "No sticker sets", text: "Press a sticker in a chat to add its set." }
+            } else {
+                Card { StackPanel { { in_order(rows) } } }
+            }
+        }
+    }
+}
+
+#[component(rerender)]
+fn AboutPage() -> Element {
+    let p = theme().palette();
+    let link = |icon: &'static str, title: &'static str, url: &'static str| {
+        rsx! { LinkRow { icon, title, press: act(move || host().open_url(url)) } }
+    };
+    let links = vec![
+        link(icons::CODE, "Source code", "https://github.com/FerroUI/FerroGram"),
+        link(icons::WARNING, "Report a problem", "https://github.com/FerroUI/FerroGram/issues"),
+        link(icons::LINK, "FerroUI", "https://ferroui.com"),
+    ];
+    rsx! {
+        Page {
+            title: "About",
+            back: back(),
+            StackPanel {
+                StackPanel {
+                    spacing: 6.0,
+                    margin: (0.0, 8.0, 0.0, 18.0),
+                    Border {
+                        width: 76.0,
+                        height: 76.0,
+                        corner_radius: 22.0,
+                        background: color(p.accent_fill),
+                        horizontal_alignment: HorizontalAlignment::Center,
+                        Icon { path: icons::PLANE, size: 42.0, color: 0xFFFFFFFF }
+                    }
+                    { strong("FerroGram", Font::HEADING, p.text_primary).horizontal_alignment(HorizontalAlignment::Center) }
+                    { line(format!("Version {}", env!("CARGO_PKG_VERSION")), Font::CAPTION, p.text_secondary).horizontal_alignment(HorizontalAlignment::Center) }
+                }
+                {
+                    words(
+                        "An independent client for Telegram, written in Rust with FerroUI. It connects directly to Telegram with no server in between. Your keys and messages stay on this device.",
+                        Font::BODY,
+                        p.text_secondary,
+                    )
+                    .text_alignment(TextAlignment::Center)
+                    .margin((10.0, 0.0, 10.0, 18.0))
+                }
+                Card { StackPanel { { in_order(links) } } }
+                { words("FerroGram is not affiliated with Telegram. It uses the official Telegram API for third-party apps.", Font::CAPTION, p.text_tertiary).margin((12.0, 0.0)) }
             }
         }
     }

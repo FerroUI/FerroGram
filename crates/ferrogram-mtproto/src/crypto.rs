@@ -750,22 +750,6 @@ impl BigUint {
         res
     }
 
-    pub fn from_hex(hex: &str) -> Self {
-        let bytes = hex_decode(hex).expect("valid hex big integer");
-        Self::from_bytes_be(&bytes)
-    }
-
-    pub fn from_decimal(dec: &str) -> Self {
-        let mut acc = Self::zero();
-        for ch in dec.bytes() {
-            if !ch.is_ascii_digit() {
-                continue;
-            }
-            acc = acc.mul_u32(10).add_u32((ch - b'0') as u32);
-        }
-        acc
-    }
-
     pub fn to_bytes_be(&self) -> Vec<u8> {
         if self.limbs.is_empty() {
             return vec![0];
@@ -831,42 +815,6 @@ impl BigUint {
         if carry != 0 {
             self.limbs.push(carry);
         }
-    }
-
-    fn mul_u32(&self, m: u32) -> Self {
-        if m == 0 || self.is_zero() {
-            return Self::zero();
-        }
-        let mut out = Vec::with_capacity(self.limbs.len() + 1);
-        let mut carry = 0u64;
-        for &l in &self.limbs {
-            let prod = (l as u64) * (m as u64) + carry;
-            out.push(prod as u32);
-            carry = prod >> 32;
-        }
-        if carry != 0 {
-            out.push(carry as u32);
-        }
-        Self { limbs: out }
-    }
-
-    fn add_u32(&self, v: u32) -> Self {
-        let mut out = self.limbs.clone();
-        let mut carry = v as u64;
-        for l in &mut out {
-            let sum = (*l as u64) + carry;
-            *l = sum as u32;
-            carry = sum >> 32;
-            if carry == 0 {
-                break;
-            }
-        }
-        if carry != 0 {
-            out.push(carry as u32);
-        }
-        let mut res = Self { limbs: out };
-        res.trim();
-        res
     }
 
     pub fn add(&self, other: &Self) -> Self {
@@ -1255,21 +1203,6 @@ pub fn rsa_key_from_hex(n_hex: &str, e_hex: &str) -> RsaPublicKey {
     }
 }
 
-pub fn rsa_key_from_decimal(n_dec: &str, e_dec: &str) -> RsaPublicKey {
-    let n = BigUint::from_decimal(n_dec);
-    let e = BigUint::from_decimal(e_dec);
-    let mut tl = Vec::new();
-    tl.extend_from_slice(&tl_bytes_for_fingerprint(&n.to_bytes_be()));
-    tl.extend_from_slice(&tl_bytes_for_fingerprint(&e.to_bytes_be()));
-    let digest = sha1(&tl);
-    let fp = i64::from_le_bytes(digest[12..20].try_into().unwrap());
-    RsaPublicKey {
-        fingerprint: fp,
-        n,
-        e,
-    }
-}
-
 /// Returns Telegram's official MTProto 2.0 server RSA-2048 public key matching `fingerprint`.
 pub fn server_rsa_key_for_fingerprint(fingerprint: i64) -> Option<RsaPublicKey> {
     // Official Telegram Production & Test DC RSA-2048 Public Keys (core.telegram.org)
@@ -1431,6 +1364,21 @@ pub fn encrypt_mtproto2_message(auth_key: &[u8; 256], inner_plain: &[u8]) -> Vec
     out
 }
 
+/// Encrypts as the server does, for the tests of what the client receives.
+#[cfg(test)]
+pub(crate) fn encrypt_from_server_for_tests(auth_key: &[u8; 256], inner_plain: &[u8]) -> Vec<u8> {
+    let mut padded = inner_plain.to_vec();
+    padded.resize((inner_plain.len() + 12).next_multiple_of(16), 0);
+    let digest = sha256_slices(&[&auth_key[96..128], &padded]);
+    let msg_key: [u8; 16] = digest[8..24].try_into().unwrap();
+    let (aes_key, aes_iv) = mtproto2_kdf(auth_key, &msg_key, true);
+    aes256_ige_encrypt(&mut padded, &aes_key, &aes_iv);
+    let mut out = compute_auth_key_id(auth_key).to_le_bytes().to_vec();
+    out.extend_from_slice(&msg_key);
+    out.extend_from_slice(&padded);
+    out
+}
+
 /// Decrypts & authenticates a server-to-client MTProto 2.0 encrypted packet.
 pub fn decrypt_mtproto2_message(auth_key: &[u8; 256], packet: &[u8]) -> Result<Vec<u8>, String> {
     if packet.len() < 24 + 32 || (packet.len() - 24) % 16 != 0 {
@@ -1481,6 +1429,13 @@ fn pad_256(bytes: &[u8]) -> [u8; 256] {
     let n = bytes.len().min(256);
     out[256 - n..].copy_from_slice(&bytes[bytes.len() - n..]);
     out
+}
+
+/// What the server keeps to check a new password with: `g^x mod p`.
+pub fn password_verifier(salt1: &[u8], salt2: &[u8], p_bytes: &[u8], g: i32, password: &[u8]) -> Vec<u8> {
+    let prime = BigUint::from_bytes_be(&pad_256(p_bytes));
+    let secret = BigUint::from_bytes_be(&ph2(password, salt1, salt2));
+    BigUint::from_u64(g as u64).modpow(&secret, &prime).to_bytes_be_padded(256)
 }
 
 /// Computes Telegram SRP-6a `(M1, A = g_a)` for `auth.checkPassword`.

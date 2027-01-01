@@ -1,6 +1,6 @@
 [package]
 name = "ferrogram-code"
-description = "Reusable declarative FerroText (ferroui-edit + TextMate) code editor workbench control for FerroUI applications"
+description = "A view of source code with the colours of its grammar"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -3,8 +3,8 @@ resolver = "2"
 members = [
     "crates/ferrogram-mtproto",
     "crates/ferrogram-core",
+    "crates/ferrogram-client",
     "crates/ferrogram-theme",
-    "crates/ferrogram-pdf",
     "crates/ferrogram-code",
     "crates/ferrogram-markdown",
     "crates/ferrogram-controls",
@@ -385,8 +385,8 @@ getrandom = { version = "0.4" }
 # FerroGram workspace crates
 ferrogram-mtproto = { path = "crates/ferrogram-mtproto" }
 ferrogram-core = { path = "crates/ferrogram-core" }
+ferrogram-client = { path = "crates/ferrogram-client" }
 ferrogram-theme = { path = "crates/ferrogram-theme" }
-ferrogram-pdf = { path = "crates/ferrogram-pdf" }
 ferrogram-code = { path = "crates/ferrogram-code" }
 ferrogram-markdown = { path = "crates/ferrogram-markdown" }
 ferrogram-controls = { path = "crates/ferrogram-controls" }

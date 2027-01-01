@@ -1,1546 +1,924 @@
-//! Main declarative `MainShell` uniting:
-//! - Real Telegram Sign-In Gate (`LoginView`) when signed out and Demo Mode is OFF
-//! - Real WinUI 3 `ferroui_controls::NavigationView` with pure-ProGPU `PathIcon` vector items & live `InfoBadge`
-//! - 3 Responsive Viewport Layouts driven live by `on_size_changed` & browser resize events:
-//!   - **Mobile Portrait (`< 760px`, e.g. 390×844)**: `NavigationView` overlay drawer (`LeftMinimal`),
-//!     full-screen Master→Detail stack (zero multi-pane crush!), and authentic 4-tab bottom touch bar
-//!   - **Tablet / Mobile Landscape (`760px..1140px`, e.g. 844×390)**: Compact `NavigationView` icon rail
-//!     (`LeftCompact`) + clean 2-pane split (Chats + Active Conversation / Studio)
-//!   - **Desktop Wide (`>= 1140px`, e.g. 1440×900)**: `NavigationView` rail + full `FerroDock` power
-//!     workspace (`5 TreeDataGrid` views, `FerroText`, `PDF Viewer`, `Markdown Studio`, `Voice Stage`)
+//! The window: the rail with the folders, the panels, the documents, and what lies above them.
 
-use crate::icons::{
-    make_nav_icon, vector_icon, ICON_BACK, ICON_CHATS, ICON_CLOSE, ICON_CODE, ICON_CONTACTS,
-    ICON_MARKDOWN, ICON_PALETTE, ICON_PDF, ICON_PLUS, ICON_SEARCH, ICON_SETTINGS, ICON_STUDIO,
-    ICON_TELEGRAM, ICON_TELEMETRY, ICON_VOICE,
-};
-use crate::login::LoginView;
-use crate::modals::ModalLayer;
-use crate::settings::SettingsView;
-use crate::state::{AppState, MobileDetail, ModalKind, NavDestination, ViewportMode};
-use ferrogram_code::{CodeActionCallback, CodeWorkbenchView};
-use ferrogram_controls::search_tree_grid::SearchQueryProvider;
-use ferrogram_controls::{
-    ActivityTelemetryGrid, ChatSelectCallback, ChatThreadView, ChatToggleCallback, ChatTreeGrid,
-    ComposerSubmitCallback, ContactSelectCallback, ContactsTreeGrid, DraftChangedCallback,
-    FolderSelectCallback, GlobalSearchTreeGrid, MessageActionCallback, OpenArtifactCallback,
-    SearchQueryChangedCallback, SharedFilesTreeGrid, VoiceControlCallback, VoiceStagePanel,
-};
-use ferrogram_core::ChatId;
-use ferrogram_dock::{
-    FerroGramDockController, WorkspacePreset, PANE_CHATS, PANE_CONTACTS, PANE_SEARCH,
-    PANE_SHARED_FILES, PANE_TELEMETRY, PANE_VOICE_STAGE,
-};
-use ferrogram_markdown::{MarkdownPublishCallback, MarkdownStudioView};
-use ferrogram_pdf::{PdfDocumentViewer, PdfExtractCallback};
-use ferrogram_theme::{Radius, ThemePalette};
-use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
-use ferroui_base::media::FontWeight;
-use ferroui_base::{BoxedValue, Ref};
-use ferroui_controls::{
-    InfoBadge, NavigationView, NavigationViewBackButtonVisible, NavigationViewItem,
-    NavigationViewItemSeparator, NavigationViewPaneDisplayMode,
-};
-use ferroui_view::prelude::*;
-use std::rc::Rc;
+use crate::chat_list::{ArchivePage, ChatsPage};
+use crate::chat_view::ChatView;
+use crate::common::*;
+use crate::dialogs::Dialogs;
+use crate::info::InfoPanel;
+use crate::login::LoginPage;
+use crate::people::{ContactsPage, NewChannelPage, NewGroupPage};
+use crate::settings::{FolderPage, SettingsPage};
+use crate::swipe::SwipeArea;
+use crate::ui::{parse_chat_id, Playing, PHONE};
+use crate::viewer::{FilePreview, Stories, Viewer};
+use ferrogram_client::host::host;
+use ferrogram_controls::Seek;
+use ferrogram_core::{FOLDER_ALL, FOLDER_ARCHIVE};
+use ferrogram_dock::{Documents, Dragged, Panel, Panels, Place, MAIN};
+use ferroui_base::input::KeyModifiers;
+use ferroui_base::interactivity::RoutingStrategies;
+use ferroui_controls::TopLevel;
+use std::cell::{Cell, RefCell};
 
-/// Renders a single FerroDock pane reactively inside a `ComponentHost` (Desktop Wide mode).
-#[component(rerender)]
-fn DockPaneView(state: Rc<AppState>, pane_id: String) -> Element {
-    let _rev = state.revision.get();
-    let theme = state.theme_preset.get();
-    let p = theme.palette();
+const RAIL: f64 = 68.0;
 
-    match pane_id.as_str() {
-        PANE_CHATS => render_chats_grid(&state, false),
-        PANE_CONTACTS => render_contacts_grid(&state),
-        PANE_SHARED_FILES => render_shared_files(&state, None),
-        PANE_SEARCH => render_search_grid(&state),
-        PANE_TELEMETRY => render_telemetry_grid(&state),
-        PANE_VOICE_STAGE => render_voice_stage(&state),
-        id if id.starts_with("chat:") => {
-            let raw_id = id.trim_start_matches("chat:").parse::<u64>().unwrap_or(1001);
-            render_chat_thread(&state, ChatId(raw_id), false, false)
-        }
-        id if id.starts_with("code:") => {
-            let key = id.trim_start_matches("code:");
-            render_code_workbench(&state, Some(key), false)
-        }
-        id if id.starts_with("pdf:") => {
-            let key = id.trim_start_matches("pdf:");
-            render_pdf_viewer(&state, Some(key), false)
-        }
-        id if id.starts_with("md:") => {
-            let key = id.trim_start_matches("md:");
-            render_markdown_studio(&state, Some(key), false)
-        }
-        other => rsx! {
-            Border { padding: 16.0,
-                TextBlock {
-                    text: format!("Unknown dock pane: {other}"),
-                    foreground: ThemePalette::color(p.text_secondary),
-                }
-            }
-        },
-    }
+ferroui_base::ferro_thread_local! {
+    static MAIN_WINDOW: RefCell<Option<Ref<TopLevel>>> = const { RefCell::new(None) };
 }
 
-fn render_chats_grid(state: &Rc<AppState>, touch_friendly: bool) -> Element {
-    let theme = state.theme_preset.get();
-    let (folders, active_folder, chats, active_chat_id) = {
-        let ws = state.workspace.borrow();
-        let list = ws
-            .filtered_chats(ws.active_folder_id, "")
-            .into_iter()
-            .cloned()
-            .collect::<Vec<_>>();
-        (ws.folders.clone(), ws.active_folder_id, list, ws.active_chat_id)
-    };
-    let st_f = state.clone();
-    let st_c = state.clone();
+/// Whether a window is the one that holds the chats, and not a floating document.
+pub fn is_main_window(window: &Ref<TopLevel>) -> bool {
+    MAIN_WINDOW.with(|slot| slot.borrow().as_ref().is_some_and(|main| Ref::ptr_eq(main, window)))
+}
+
+/// Everything in the window.
+#[component]
+pub fn Shell() -> Element {
+    let size = ui().size;
+    let mode = client().mode;
+    let accounts = client().accounts;
+    // Another account is another window: nothing of the one before is kept.
+    let account = memo(move |_| (mode.get() != Mode::Login).then(|| accounts.with(|accounts| accounts.active)));
     rsx! {
-        ChatTreeGrid {
-            folders: folders,
-            active_folder: active_folder,
-            chats: chats,
-            active_chat_id: active_chat_id,
-            theme: theme,
-            touch_friendly: touch_friendly,
-            on_select_folder: FolderSelectCallback::new(move |fid| st_f.select_folder(fid)),
-            on_select_chat: ChatSelectCallback::new(move |cid, tid| st_c.open_chat(cid, tid)),
+        Grid {
+            background: move || color(ui().theme.get().palette().window_bg),
+            on_holding: |e| note_hold(e),
+            on_size_changed: move |e| {
+                let new = e.new_size();
+                // A phone shows one page: the chat stays in front, not the details beside it.
+                if new.width < PHONE && size.get_untracked().0 >= PHONE {
+                    ui().right.set(Vec::new());
+                }
+                let grown = new.width >= PHONE && size.get_untracked().0 < PHONE;
+                size.set_if_changed((new.width, new.height));
+                if grown && untrack(|| ui().info_place()) == PanelPlace::Pinned {
+                    ui().fill_info();
+                }
+            },
+            with(|root| {
+                let weak = root.downgrade();
+                root.attached_to_visual_tree(move |_| {
+                    let top = weak.upgrade().and_then(|root| TopLevel::get_top_level(Some(&root)));
+                    MAIN_WINDOW.with(|slot| *slot.borrow_mut() = top);
+                })
+                .detach();
+                let _ = root.add_handler_with(ferroui_base::input::InputElement::key_down_event(), |_, e| keys(e), RoutingStrategies::BUBBLE, false);
+            }),
+            { dynamic(move || match account.get() {
+                Some(slot) => rsx! { Main { key: slot as i64 } },
+                None => rsx! { LoginPage { key: -1 } },
+            }) }
+            Dialogs {}
+            Notices {}
         }
     }
 }
 
-fn render_contacts_grid(state: &Rc<AppState>) -> Element {
-    let theme = state.theme_preset.get();
-    let users = state.workspace.borrow().users.clone();
-    let st = state.clone();
+/// The keys that work everywhere.
+fn keys(e: &ferroui_base::input::KeyEventArgs) {
+    if client().mode.get_untracked() == Mode::Login {
+        return;
+    }
+    let command = e.key_modifiers.contains(KeyModifiers::CONTROL) || e.key_modifiers.contains(KeyModifiers::META);
+    let ui = ui();
+    match e.key {
+        KeyName::Escape => {
+            if ui.back() {
+                e.set_handled(true);
+            }
+        }
+        KeyName::F if command => {
+            if let Some(key) = untrack(|| ui.current()) {
+                e.set_handled(true);
+                ui.searching.set(Some(key));
+            }
+        }
+        KeyName::K if command => {
+            e.set_handled(true);
+            ui.left.set(vec![LeftPage::Chats]);
+            if untrack(|| ui.chats_place()) != PanelPlace::Pinned {
+                ui.left_open.set(true);
+            }
+            ui.searches.update(|count| *count += 1);
+        }
+        KeyName::OemComma if command => {
+            e.set_handled(true);
+            ui.push_left(LeftPage::Settings(Section::Main));
+        }
+        KeyName::Down | KeyName::Up if e.key_modifiers.contains(KeyModifiers::ALT) => {
+            e.set_handled(true);
+            next_chat(if e.key == KeyName::Down { 1 } else { -1 });
+        }
+        _ => {}
+    }
+}
+
+/// Opens the chat below or above the one in front.
+fn next_chat(by: isize) {
+    let ui = ui();
+    let folder = ui.folder.get_untracked();
+    let list = client().store.borrow().chat_list(folder, time::now());
+    let at = untrack(|| ui.current()).and_then(|key| list.iter().position(|peer| *peer == key.peer));
+    let to = at.map_or(0, |at| at as isize + by);
+    if let Some(peer) = usize::try_from(to).ok().and_then(|to| list.get(to)) {
+        ui.open_chat(ThreadKey::chat(*peer));
+    }
+}
+
+/// The chats of somebody who is signed in.
+#[component]
+fn Main() -> Element {
+    let documents = Documents::new(Rc::new(document_view));
+    *ui().documents.borrow_mut() = Some(documents.clone());
+    on_cleanup(|| {
+        ui().documents.borrow_mut().take();
+    });
+    // The tab of the main document carries the name of its chat.
+    {
+        let documents = documents.clone();
+        effect(move || {
+            let chat = ui().chat.get();
+            let title = chat.map_or("Chat".to_string(), crate::ui::title_of);
+            documents.set_title(MAIN, &title);
+        });
+    }
+    let phone = memo(|_| ui().is_phone());
     rsx! {
-        ContactsTreeGrid {
-            users: users,
-            theme: theme,
-            on_open_contact: ContactSelectCallback::new(move |uid| st.open_contact(uid)),
-        }
-    }
-}
-
-fn render_shared_files(state: &Rc<AppState>, override_chat: Option<ChatId>) -> Element {
-    let theme = state.theme_preset.get();
-    let p = theme.palette();
-    let (chat_opt, artifacts) = {
-        let ws = state.workspace.borrow();
-        let cid = override_chat.unwrap_or(ws.active_chat_id);
-        (ws.chat(cid).cloned(), ws.collect_shared_artifacts(cid))
-    };
-    if let Some(chat) = chat_opt {
-        let st_art = state.clone();
-        let st_contact = state.clone();
-        let st_jump = state.clone();
-        rsx! {
-            SharedFilesTreeGrid {
-                chat: chat,
-                artifacts: artifacts,
-                theme: theme,
-                on_open_artifact: OpenArtifactCallback::new(move |req| st_art.open_artifact(req)),
-                on_open_contact: Some(ContactSelectCallback::new(move |uid| st_contact.open_contact(uid))),
-                on_jump_to_chat: Some(ChatSelectCallback::new(move |cid, tid| st_jump.open_chat(cid, tid))),
-            }
-        }
-    } else {
-        rsx! {
-            Border {
-                padding: 16.0,
-                TextBlock {
-                    text: "Select a conversation to inspect shared files & members.",
-                    foreground: ThemePalette::color(p.text_secondary),
-                }
-            }
-        }
-    }
-}
-
-fn render_search_grid(state: &Rc<AppState>) -> Element {
-    let theme = state.theme_preset.get();
-    let st_provider = state.clone();
-    let st_query = state.clone();
-    let st_jump = state.clone();
-    rsx! {
-        GlobalSearchTreeGrid {
-            initial_query: String::new(),
-            theme: theme,
-            search_provider: SearchQueryProvider(Rc::new(move |q| st_provider.search_merged(q))),
-            on_jump_to_chat: ChatSelectCallback::new(move |cid, tid| st_jump.open_chat(cid, tid)),
-            on_query_changed: Some(SearchQueryChangedCallback::new(move |q| {
-                if !st_query.demo_mode.get() && st_query.telegram.is_authorized() {
-                    st_query.telegram.search_global_debounced(&q);
-                }
-            })),
-        }
-    }
-}
-
-fn render_telemetry_grid(state: &Rc<AppState>) -> Element {
-    let theme = state.theme_preset.get();
-    let (events, conn) = {
-        let ws = state.workspace.borrow();
-        (ws.activity_log.clone(), ws.connection_mode.clone())
-    };
-    rsx! {
-        ActivityTelemetryGrid {
-            events: events,
-            connection: conn,
-            theme: theme,
-        }
-    }
-}
-
-fn render_voice_stage(state: &Rc<AppState>) -> Element {
-    let theme = state.theme_preset.get();
-    let call = state.workspace.borrow().voice_call.clone();
-    let st = state.clone();
-    rsx! {
-        VoiceStagePanel {
-            call: call,
-            theme: theme,
-            on_control: VoiceControlCallback::new(move |act| st.handle_voice_control(act)),
-        }
-    }
-}
-
-fn render_chat_thread(
-    state: &Rc<AppState>,
-    chat_id: ChatId,
-    show_back_button: bool,
-    compact_mode: bool,
-) -> Element {
-    let theme = state.theme_preset.get();
-    let p = theme.palette();
-    let chat_opt = {
-        let ws = state.workspace.borrow();
-        ws.chat(chat_id)
-            .or_else(|| ws.chats.first())
-            .cloned()
-    };
-    if let Some(chat) = chat_opt {
-        let st_topic = state.clone();
-        let st_msg = state.clone();
-        let st_comp = state.clone();
-        let st_art = state.clone();
-        let st_tog = state.clone();
-        let st_draft = state.clone();
-        rsx! {
-            ChatThreadView {
-                chat: chat,
-                theme: theme,
-                show_back_button: show_back_button,
-                compact_mode: compact_mode,
-                on_select_topic: ChatSelectCallback::new(move |cid, tid| st_topic.open_chat(cid, tid)),
-                on_message_action: MessageActionCallback::new(move |cid, act| st_msg.handle_message_action(cid, act)),
-                on_composer_submit: ComposerSubmitCallback::new(move |cid, sub| st_comp.handle_composer_submit(cid, sub)),
-                on_open_artifact: OpenArtifactCallback::new(move |req| st_art.open_artifact(req)),
-                on_chat_toggle: ChatToggleCallback::new(move |cid, act| st_tog.handle_chat_toggle(cid, act)),
-                on_draft_changed: Some(DraftChangedCallback::new(move |cid, text| st_draft.set_chat_draft(cid, text))),
-            }
-        }
-    } else {
-        rsx! {
-            Border {
-                background: ThemePalette::color(p.window_bg),
-                padding: 24.0,
-                StackPanel {
-                    horizontal_alignment: HorizontalAlignment::Center,
-                    vertical_alignment: VerticalAlignment::Center,
-                    spacing: 8.0,
-                    { vector_icon(ICON_CHATS, 36.0, p.text_tertiary) }
-                    TextBlock {
-                        text: "Select a conversation",
-                        foreground: ThemePalette::color(p.text_primary),
-                        font_size: 15.0,
-                        font_weight: FontWeight::SemiBold,
-                    }
-                    TextBlock {
-                        text: "Choose a chat from the sidebar or start a new one.",
-                        foreground: ThemePalette::color(p.text_secondary),
-                        font_size: 12.0,
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn render_code_workbench(
-    state: &Rc<AppState>,
-    key_override: Option<&str>,
-    show_doc_switcher: bool,
-) -> Element {
-    let theme = state.theme_preset.get();
-    let p = theme.palette();
-    let key = key_override
-        .map(str::to_string)
-        .unwrap_or_else(|| state.active_code_id.get());
-    let (doc_opt, all_docs): (Option<_>, Vec<(String, String)>) = {
-        let map = state.code_docs.borrow();
-        let chosen = map.get(&key).or_else(|| map.values().next()).cloned();
-        let list = map
-            .values()
-            .map(|d| (d.id.clone(), d.filename.clone()))
-            .collect();
-        (chosen, list)
-    };
-    let active_id = doc_opt.as_ref().map(|d| d.id.clone()).unwrap_or_default();
-    let body: Element = if let Some(doc) = doc_opt {
-        let st = state.clone();
-        rsx! {
-            CodeWorkbenchView {
-                doc_id: doc.id,
-                filename: doc.filename,
-                initial_language: doc.language,
-                initial_code: doc.code,
-                theme: theme,
-                on_send_to_chat: Some(CodeActionCallback(Rc::new(move |fname, lang, code| {
-                    st.send_code_from_workbench(fname, lang, code);
-                }))),
-            }
-        }
-    } else {
-        let st = state.clone();
-        rsx! {
-            CodeWorkbenchView {
-                doc_id: "scratch-rs".to_string(),
-                filename: "scratch.rs".to_string(),
-                initial_language: "rust".to_string(),
-                initial_code: "// Write or paste Rust, TypeScript, JSON, WGSL, or Python code here\nfn main() {\n    println!(\"Hello from FerroGram FerroText!\");\n}\n".to_string(),
-                theme: theme,
-                on_send_to_chat: Some(CodeActionCallback(Rc::new(move |fname, lang, code| {
-                    st.send_code_from_workbench(fname, lang, code);
-                }))),
-            }
-        }
-    };
-
-    if show_doc_switcher && all_docs.len() > 1 {
-        rsx! {
-            Grid {
-                row_definitions: [auto(), star(1.0)],
-                Border {
-                    Grid.row: 0,
-                    background: ThemePalette::color(p.sidebar_bg),
-                    border_brush: ThemePalette::color(p.divider),
-                    border_thickness: (0.0, 0.0, 0.0, 1.0),
-                    padding: (10.0, 5.0),
-                    WrapPanel {
-                        orientation: Orientation::Horizontal,
-                        for entry in all_docs {
-                            Button {
-                                key: entry.0.clone(),
-                                class: if entry.0 == active_id { "fg-pill-active" } else { "fg-ghost" },
-                                min_height: 28.0,
-                                padding: (9.0, 3.0),
-                                margin: (0.0, 0.0, 5.0, 2.0),
-                                font_size: 11.0,
-                                on_click: {
-                                    let st = state.clone();
-                                    let did = entry.0.clone();
-                                    move |_| st.select_code_doc(did.clone())
-                                },
-                                TextBlock {
-                                    text: entry.1,
-                                    foreground: ThemePalette::color(p.text_primary),
-                                    font_size: 11.0,
-                                }
-                            }
-                        }
-                    }
-                }
-                Border { Grid.row: 1, { body } }
-            }
-        }
-    } else {
-        body
-    }
-}
-
-fn render_pdf_viewer(
-    state: &Rc<AppState>,
-    key_override: Option<&str>,
-    show_doc_switcher: bool,
-) -> Element {
-    let theme = state.theme_preset.get();
-    let p = theme.palette();
-    let key = key_override
-        .map(str::to_string)
-        .unwrap_or_else(|| state.active_pdf_id.get());
-    let (doc_opt, all_docs): (Option<_>, Vec<(String, String)>) = {
-        let map = state.pdf_docs.borrow();
-        let chosen = map.get(&key).or_else(|| map.values().next()).cloned();
-        let list = map
-            .values()
-            .map(|d| (d.id.clone(), d.title.clone()))
-            .collect();
-        (chosen, list)
-    };
-    let active_id = doc_opt.as_ref().map(|d| d.id.clone()).unwrap_or_default();
-    let body: Element = if let Some(doc) = doc_opt {
-        let st_ext = state.clone();
-        rsx! {
-            PdfDocumentViewer {
-                doc_id: doc.id,
-                title: doc.title,
-                filename: doc.filename,
-                bytes: doc.bytes,
-                theme: theme,
-                on_extract_text: Some(PdfExtractCallback(Rc::new(move |text, page| {
-                    st_ext.handle_pdf_extract(text, page);
-                }))),
-            }
-        }
-    } else {
-        rsx! {
-            Border {
-                padding: 24.0,
-                StackPanel {
-                    spacing: 8.0,
-                    horizontal_alignment: HorizontalAlignment::Center,
-                    vertical_alignment: VerticalAlignment::Center,
-                    { vector_icon(ICON_PDF, 36.0, p.text_tertiary) }
-                    TextBlock {
-                        text: "No PDF document open",
-                        foreground: ThemePalette::color(p.text_primary),
-                        font_size: 15.0,
-                        font_weight: FontWeight::SemiBold,
-                    }
-                    TextBlock {
-                        text: "Tap any PDF attachment inside a Telegram conversation to view it with the pure-Rust ProGPU PDF renderer.",
-                        foreground: ThemePalette::color(p.text_secondary),
-                        font_size: 12.0,
-                    }
-                }
-            }
-        }
-    };
-
-    if show_doc_switcher && all_docs.len() > 1 {
-        rsx! {
-            Grid {
-                row_definitions: [auto(), star(1.0)],
-                Border {
-                    Grid.row: 0,
-                    background: ThemePalette::color(p.sidebar_bg),
-                    border_brush: ThemePalette::color(p.divider),
-                    border_thickness: (0.0, 0.0, 0.0, 1.0),
-                    padding: (10.0, 5.0),
-                    WrapPanel {
-                        orientation: Orientation::Horizontal,
-                        for entry in all_docs {
-                            Button {
-                                key: entry.0.clone(),
-                                class: if entry.0 == active_id { "fg-pill-active" } else { "fg-ghost" },
-                                min_height: 28.0,
-                                padding: (9.0, 3.0),
-                                margin: (0.0, 0.0, 5.0, 2.0),
-                                font_size: 11.0,
-                                on_click: {
-                                    let st = state.clone();
-                                    let did = entry.0.clone();
-                                    move |_| st.select_pdf_doc(did.clone())
-                                },
-                                TextBlock {
-                                    text: entry.1,
-                                    foreground: ThemePalette::color(p.text_primary),
-                                    font_size: 11.0,
-                                }
-                            }
-                        }
-                    }
-                }
-                Border { Grid.row: 1, { body } }
-            }
-        }
-    } else {
-        body
-    }
-}
-
-fn render_markdown_studio(
-    state: &Rc<AppState>,
-    key_override: Option<&str>,
-    show_doc_switcher: bool,
-) -> Element {
-    let theme = state.theme_preset.get();
-    let p = theme.palette();
-    let key = key_override
-        .map(str::to_string)
-        .unwrap_or_else(|| state.active_md_id.get());
-    let (doc_opt, all_docs): (Option<_>, Vec<(String, String)>) = {
-        let map = state.md_docs.borrow();
-        let chosen = map.get(&key).or_else(|| map.values().next()).cloned();
-        let list = map
-            .values()
-            .map(|d| (d.id.clone(), d.title.clone()))
-            .collect();
-        (chosen, list)
-    };
-    let active_id = doc_opt.as_ref().map(|d| d.id.clone()).unwrap_or_default();
-    let st = state.clone();
-    let body: Element = if let Some(doc) = doc_opt {
-        rsx! {
-            MarkdownStudioView {
-                doc_id: doc.id,
-                title: doc.title,
-                initial_markdown: doc.markdown,
-                theme: theme,
-                on_publish_to_chat: Some(MarkdownPublishCallback(Rc::new(move |title, md| {
-                    st.publish_markdown_from_studio(title, md);
-                }))),
-            }
-        }
-    } else {
-        rsx! {
-            MarkdownStudioView {
-                doc_id: "note-new".to_string(),
-                title: "Telegram Note".to_string(),
-                initial_markdown: "# FerroGram Note\n\nWrite formatted **Markdown** notes and publish directly into your active Telegram chat.\n".to_string(),
-                theme: theme,
-                on_publish_to_chat: Some(MarkdownPublishCallback(Rc::new(move |title, md| {
-                    st.publish_markdown_from_studio(title, md);
-                }))),
-            }
-        }
-    };
-
-    if show_doc_switcher && all_docs.len() > 1 {
-        rsx! {
-            Grid {
-                row_definitions: [auto(), star(1.0)],
-                Border {
-                    Grid.row: 0,
-                    background: ThemePalette::color(p.sidebar_bg),
-                    border_brush: ThemePalette::color(p.divider),
-                    border_thickness: (0.0, 0.0, 0.0, 1.0),
-                    padding: (10.0, 5.0),
-                    WrapPanel {
-                        orientation: Orientation::Horizontal,
-                        for entry in all_docs {
-                            Button {
-                                key: entry.0.clone(),
-                                class: if entry.0 == active_id { "fg-pill-active" } else { "fg-ghost" },
-                                min_height: 28.0,
-                                padding: (9.0, 3.0),
-                                margin: (0.0, 0.0, 5.0, 2.0),
-                                font_size: 11.0,
-                                on_click: {
-                                    let st = state.clone();
-                                    let did = entry.0.clone();
-                                    move |_| st.select_md_doc(did.clone())
-                                },
-                                TextBlock {
-                                    text: entry.1,
-                                    foreground: ThemePalette::color(p.text_primary),
-                                    font_size: 11.0,
-                                }
-                            }
-                        }
-                    }
-                }
-                Border { Grid.row: 1, { body } }
-            }
-        }
-    } else {
-        body
-    }
-}
-
-/// Mobile detail top bar with crisp Back arrow & title.
-#[component(rerender)]
-fn MobileDetailHeader(state: Rc<AppState>, title: String) -> Element {
-    let theme = state.theme_preset.get();
-    let p = theme.palette();
-    rsx! {
-        Border {
-            background: ThemePalette::color(p.header_bg),
-            border_brush: ThemePalette::color(p.divider),
-            border_thickness: (0.0, 0.0, 0.0, 1.0),
-            padding: (8.0, 6.0),
-            StackPanel {
-                orientation: Orientation::Horizontal,
-                spacing: 8.0,
-                vertical_alignment: VerticalAlignment::Center,
-                Button {
-                    class: "fg-ghost",
-                    min_width: 40.0,
-                    min_height: 40.0,
-                    padding: (8.0, 6.0),
-                    on_click: {
-                        let st = state.clone();
-                        move |_| st.navigate_back()
+        Grid {
+            {
+                show_else(
+                    move || phone.get(),
+                    || rsx! { Phone {} },
+                    move || {
+                        let documents = documents.clone();
+                        rsx! { Wide { documents } }
                     },
-                    { vector_icon(ICON_BACK, 18.0, p.text_primary) }
+                )
+            }
+            Drawer {}
+            Viewer {}
+            Stories {}
+        }
+    }
+}
+
+fn document_view(id: &str) -> Element {
+    if id == MAIN {
+        return rsx! { MainDocument {} };
+    }
+    match parse_chat_id(id) {
+        Some(thread) => rsx! { ChatView { thread } },
+        None => rsx! { FilePreview { id: id.to_string() } },
+    }
+}
+
+#[component(rerender)]
+fn MainDocument() -> Element {
+    match ui().chat.get() {
+        Some(thread) => rsx! { ChatView { key: crate::ui::chat_id(thread), thread } },
+        None => rsx! { NoChat {} },
+    }
+}
+
+/// What the middle shows before a chat is chosen.
+#[component(rerender)]
+fn NoChat() -> Element {
+    let theme = theme();
+    let p = theme.palette();
+    let hidden = ui().chats_place() == PanelPlace::Hidden;
+    rsx! {
+        Grid {
+            ferrogram_controls::Wallpaper { theme, sparse: true }
+            StackPanel {
+                horizontal_alignment: HorizontalAlignment::Center,
+                vertical_alignment: VerticalAlignment::Center,
+                spacing: 12.0,
+                Border {
+                    background: color(p.service_bg),
+                    corner_radius: 15.0,
+                    padding: (14.0, 6.0),
+                    { line("Select a chat to start messaging", Font::BODY, p.service_text) }
                 }
-                TextBlock {
-                    text: title,
-                    foreground: ThemePalette::color(p.text_primary),
-                    font_size: 15.0,
-                    font_weight: FontWeight::SemiBold,
-                    vertical_alignment: VerticalAlignment::Center,
+                if hidden {
+                    Decorator { horizontal_alignment: HorizontalAlignment::Center, WordButton { text: "Show chats", icon: icons::PANEL_LEFT, press: act(|| ui().place_chats(PanelPlace::Pinned)) } }
                 }
             }
         }
     }
 }
 
-/// Authentic mobile Telegram 4-tab bottom touch navigation bar (`Chats`, `Contacts`, `Studio`, `Settings`).
+// ---- A wide window --------------------------------------------------------------------------
+
+fn place_of(place: PanelPlace) -> Place {
+    match place {
+        PanelPlace::Pinned => Place::Pinned,
+        PanelPlace::AutoHide => Place::Edge,
+        PanelPlace::Hidden => Place::Hidden,
+    }
+}
+
+#[component]
+fn Wide(documents: Rc<Documents>) -> Element {
+    let settings = client().settings;
+    let left = Panel {
+        place: memo(|_| place_of(ui().chats_place())),
+        width: memo(move |_| settings.with(|settings| settings.chats_width)),
+        least: 260.0,
+        most: 520.0,
+        open: ui().left_open,
+        resized: Rc::new(|width| client().set(|settings| settings.chats_width = width)),
+        view: Rc::new(|| rsx! { LeftPanel {} }),
+        strip: Rc::new(|| rsx! { LeftStrip {} }),
+    };
+    let right = Panel {
+        place: memo(|_| if ui().has_info() { place_of(ui().info_place()) } else { Place::Hidden }),
+        width: memo(move |_| settings.with(|settings| settings.info_width)),
+        least: 280.0,
+        most: 460.0,
+        open: ui().right_open,
+        resized: Rc::new(|width| client().set(|settings| settings.info_width = width)),
+        view: Rc::new(|| rsx! { InfoPanel {} }),
+        strip: Rc::new(|| rsx! { RightStrip {} }),
+    };
+    // A pinned panel never stands empty.
+    effect(|| {
+        if ui().info_place() != PanelPlace::Hidden && ui().current().is_some() && ui().right.with(Vec::is_empty) {
+            untrack(|| ui().fill_info());
+        }
+    });
+    let (control, dragged) = (documents.control(), documents.dragged);
+    let tabs = documents.clone();
+    effect(move || tabs.set_accent(ui().theme.get().palette().accent));
+    // What the host draws over the window would hide the places for the tab.
+    let dragging = memo(move |_| dragged.with(Option::is_some));
+    let counted = Cell::new(false);
+    effect(move || {
+        let now = dragging.get();
+        if counted.replace(now) != now {
+            ui().covered.update(|count| *count = if now { *count + 1 } else { count.saturating_sub(1) });
+        }
+    });
+    let middle: Rc<dyn Fn() -> Element> = Rc::new(move || {
+        let documents = Element::Existing(control.clone().upcast());
+        rsx! {
+            Grid {
+                row_definitions: "Auto,*",
+                PlayerBar {}
+                Decorator { Grid.row: 1, { documents } }
+                Decorator { Grid.row: 1, is_hit_test_visible: false, DraggedTab { dragged } }
+            }
+        }
+    });
+    rsx! {
+        Grid {
+            column_definitions: "Auto,*",
+            Rail {}
+            Decorator { Grid.column: 1, Panels { theme: ui().theme, left, right, middle } }
+        }
+    }
+}
+
+/// The name of the tab that is dragged, beside the pointer.
 #[component(rerender)]
-fn MobileBottomTabBar(state: Rc<AppState>, unread_total: u32) -> Element {
-    let theme = state.theme_preset.get();
-    let p = theme.palette();
-    let nav = state.active_nav.get();
-
-    let is_studio = matches!(
-        nav,
-        NavDestination::FerroText
-            | NavDestination::PdfViewer
-            | NavDestination::MarkdownStudio
-            | NavDestination::VoiceStage
-            | NavDestination::Telemetry
-    );
-
-    let tabs: [(&'static str, &'static str, bool, NavDestination); 4] = [
-        ("Chats", ICON_CHATS, nav == NavDestination::Chats, NavDestination::Chats),
-        (
-            "Contacts",
-            ICON_CONTACTS,
-            nav == NavDestination::Contacts,
-            NavDestination::Contacts,
-        ),
-        ("Studio", ICON_STUDIO, is_studio, NavDestination::FerroText),
-        (
-            "Settings",
-            ICON_SETTINGS,
-            nav == NavDestination::Settings,
-            NavDestination::Settings,
-        ),
-    ];
-
+fn DraggedTab(dragged: Signal<Option<Dragged>>) -> Element {
+    // On the desktop a window of its own shows it.
+    let Some(Dragged { title, at, room }) = dragged.get().filter(|_| cfg!(target_family = "wasm")) else { return rsx! { Border {} } };
+    let p = theme().palette();
+    // At the far edges it is on the other side of the pointer.
+    let (left, above) = (at.x > room.width - 260.0, at.y > room.height - 60.0);
+    let (x, right) = if left { (0.0, (room.width - at.x).max(0.0) + 12.0) } else { (at.x + 14.0, 0.0) };
+    let (y, bottom) = if above { (0.0, (room.height - at.y).max(0.0) + 12.0) } else { (at.y + 16.0, 0.0) };
     rsx! {
         Border {
-            background: ThemePalette::color(p.header_bg),
-            border_brush: ThemePalette::color(p.divider),
-            border_thickness: (0.0, 1.0, 0.0, 0.0),
-            padding: (6.0, 5.0, 6.0, 6.0),
+            horizontal_alignment: if left { HorizontalAlignment::Right } else { HorizontalAlignment::Left },
+            vertical_alignment: if above { VerticalAlignment::Bottom } else { VerticalAlignment::Top },
+            margin: (x, y, right, bottom),
+            padding: (12.0, 7.0),
+            corner_radius: Radius::CONTROL,
+            background: color(p.surface_elevated),
+            border_brush: color(p.accent),
+            border_thickness: 1.0,
+            { strong(title, Font::CAPTION, p.text_primary).max_width(220.0) }
+        }
+    }
+}
+
+/// The pages on the left: the chats, and what opens over them.
+#[component(rerender)]
+fn LeftPanel() -> Element {
+    let p = theme().palette();
+    let page = ui().left.with(|pages| pages.last().copied()).unwrap_or(LeftPage::Chats);
+    let content = match page {
+        LeftPage::Chats => rsx! { ChatsPage { key: "chats" } },
+        LeftPage::Archive => rsx! { ArchivePage { key: "archive" } },
+        LeftPage::Contacts => rsx! { ContactsPage { key: "contacts" } },
+        LeftPage::NewGroup => rsx! { NewGroupPage { key: "group" } },
+        LeftPage::NewChannel { broadcast } => rsx! { NewChannelPage { key: format!("channel{broadcast}"), broadcast } },
+        LeftPage::Settings(section) => rsx! { SettingsPage { key: format!("{section:?}"), section } },
+        LeftPage::Folder(id) => rsx! { FolderPage { key: format!("folder{id}"), id } },
+    };
+    rsx! { Border { background: color(p.sidebar_bg), { content } } }
+}
+
+/// The chats as faces, at the edge.
+#[component(rerender)]
+fn LeftStrip() -> Element {
+    let now = client().minute.get();
+    let folder = ui().folder.get();
+    let chats: Vec<(PeerId, i32, bool)> = client().read(Part::CHATS.and(Part::ACCOUNT), |store| {
+        store
+            .chat_list(folder, now)
+            .into_iter()
+            .take(30)
+            .filter_map(|peer| store.chats.get(&peer).map(|chat| (peer, chat.unread, chat.is_muted(now))))
+            .collect()
+    });
+    let front = ui().current().map(|key| key.peer);
+    let p = theme().palette();
+    let faces: Vec<Element> = chats
+        .into_iter()
+        .map(|(peer, unread, muted)| {
+            let chosen = front == Some(peer);
+            rsx! {
+                Button {
+                    key: peer.0,
+                    class: "plain",
+                    width: 42.0,
+                    height: 42.0,
+                    corner_radius: Radius::SURFACE,
+                    background: color(if chosen { p.accent_subtle } else { 0 }),
+                    ToolTip.tip: client().chat_title(peer),
+                    on_click: move |_| ui().open_chat(ThreadKey::chat(peer)),
+                    Grid {
+                        PeerFace { peer, size: 32.0, behind: p.sidebar_bg }
+                        if unread > 0 {
+                            Decorator {
+                                horizontal_alignment: HorizontalAlignment::Right,
+                                vertical_alignment: VerticalAlignment::Top,
+                                margin: (0.0, -3.0, -5.0, 0.0),
+                                Badge { text: if unread > 99 { "99+".to_string() } else { unread.to_string() }, muted }
+                            }
+                        }
+                    }
+                }
+            }
+        })
+        .collect();
+    rsx! {
+        Grid {
+            row_definitions: "Auto,*",
+            Decorator { margin: (4.0, 9.0, 4.0, 6.0), IconButton { icon: icons::PANEL_LEFT, tip: "Open chats", press: act(|| ui().toggle_chats()) } }
+            ScrollViewer {
+                Grid.row: 1,
+                vertical_scroll_bar_visibility: ScrollBarVisibility::Hidden,
+                StackPanel { horizontal_alignment: HorizontalAlignment::Center, spacing: 2.0, { in_order(faces) } }
+            }
+        }
+    }
+}
+
+/// The pages of the information, at the edge.
+#[component(rerender)]
+fn RightStrip() -> Element {
+    // A file in front has no chat: the panel keeps showing the one it was opened from.
+    let shown = ui().current().or(ui().chat.get()).map(|key| key.peer);
+    let Some(peer) = shown.or_else(|| ui().right.with(|pages| pages.first().map(|page| page.peer()))) else {
+        return border().into_element();
+    };
+    let group = client().read(Part::CHATS, |store| store.chats.get(&peer).is_some_and(Chat::is_group));
+    let show = move |page: RightPage| {
+        act(move || ui().show_right(if page == RightPage::Info(peer) { vec![page] } else { vec![RightPage::Info(peer), page] }))
+    };
+    use ferrogram_client::MediaKind;
+    rsx! {
+        StackPanel {
+            margin: (4.0, 9.0),
+            spacing: 2.0,
+            IconButton { icon: icons::INFO, tip: "Information", press: show(RightPage::Info(peer)) }
+            IconButton { icon: icons::PICTURE, tip: "Photos and videos", press: show(RightPage::Shared(peer, MediaKind::Media)) }
+            IconButton { icon: icons::FILE, tip: "Files", press: show(RightPage::Shared(peer, MediaKind::Files)) }
+            IconButton { icon: icons::LINK, tip: "Links", press: show(RightPage::Shared(peer, MediaKind::Links)) }
+            if group {
+                IconButton { icon: icons::PEOPLE, tip: "Members", press: show(RightPage::Members(peer)) }
+            }
+        }
+    }
+}
+
+// ---- The rail -------------------------------------------------------------------------------
+
+/// What the rail and the drawer list: all chats, the folders and the archive.
+fn folders() -> Vec<(i32, &'static str, String, usize, bool)> {
+    let now = client().minute.get();
+    client().read(Part::CHATS.and(Part::ACCOUNT), |store| {
+        let mut list = vec![(FOLDER_ALL, icons::CHAT, "All chats".to_string())];
+        for folder in &store.folders {
+            let icon = match () {
+                _ if folder.channels && !folder.groups => icons::CHANNEL,
+                _ if folder.bots && !folder.groups && !folder.contacts => icons::CODE,
+                _ if folder.groups && !folder.contacts => icons::GROUP,
+                _ if folder.contacts && !folder.groups => icons::PERSON,
+                _ => icons::FOLDER,
+            };
+            list.push((folder.id, icon, folder.title.clone()));
+        }
+        if store.chats.values().any(|chat| chat.archived) {
+            list.push((FOLDER_ARCHIVE, icons::ARCHIVE, "Archive".to_string()));
+        }
+        list.into_iter()
+            .map(|(id, icon, title)| {
+                let (count, loud) = store.folder_unread(id, now);
+                (id, icon, title, count, loud)
+            })
+            .collect()
+    })
+}
+
+pub fn open_folder(id: i32) {
+    batch(|| {
+        let ui = ui();
+        ui.folder.set(id);
+        ui.query.set(String::new());
+        ui.left.set(vec![LeftPage::Chats]);
+        ui.menu.set_if_changed(false);
+        if untrack(|| ui.chats_place()) != PanelPlace::Pinned {
+            ui.left_open.set_if_changed(true);
+        }
+    });
+}
+
+fn folder_menu(id: i32) -> Vec<Entry> {
+    let mut entries = vec![entry(icons::CHECK_TWICE, "Mark all as read", move || {
+        let list = client().store.borrow().chat_list(id, time::now());
+        for peer in list {
+            let unread = client().store.borrow().chats.get(&peer).is_some_and(|chat| chat.unread > 0 || chat.unread_mark);
+            if unread {
+                client().mark_unread(peer, false);
+            }
+        }
+    })];
+    if id > 0 {
+        entries.push(entry(icons::EDIT, "Edit folder", move || ui().push_left(LeftPage::Folder(id))));
+    }
+    entries.push(entry(icons::PLUS, "New folder", || ui().push_left(LeftPage::Folder(0))));
+    entries
+}
+
+/// The folder before or after the one that is shown.
+pub fn folder_beside(step: isize) -> Option<i32> {
+    let list: Vec<i32> = client().store.borrow().folders.iter().map(|folder| folder.id).collect();
+    let now = ui().folder.get_untracked();
+    let all: Vec<i32> = std::iter::once(FOLDER_ALL).chain(list).collect();
+    let at = all.iter().position(|id| *id == now)?;
+    all.get(at.checked_add_signed(step)?).copied()
+}
+
+/// The folders above the chats, on a phone: there is no rail for them.
+#[component(rerender)]
+pub fn FolderTabs() -> Element {
+    let now = ui().folder.get();
+    let tabs: Vec<Element> = folders()
+        .into_iter()
+        .filter(|(id, ..)| *id != FOLDER_ARCHIVE)
+        .map(|(id, _, title, count, loud)| rsx! { FolderTab { key: id as i64, id, title: if id == FOLDER_ALL { "All".to_string() } else { title }, chosen: now == id, count, loud } })
+        .collect();
+    if tabs.len() < 2 {
+        return border().into_element();
+    }
+    rsx! {
+        ScrollViewer {
+            horizontal_scroll_bar_visibility: ScrollBarVisibility::Hidden,
+            vertical_scroll_bar_visibility: ScrollBarVisibility::Disabled,
+            StackPanel { orientation: Orientation::Horizontal, margin: (8.0, 0.0), { in_order(tabs) } }
+        }
+    }
+}
+
+#[component(rerender)]
+fn FolderTab(id: i32, title: String, chosen: bool, count: usize, loud: bool) -> Element {
+    let p = theme().palette();
+    let target: NodeRef<ferroui_controls::Button> = use_hook(NodeRef::new);
+    let shown = use_signal(|| ());
+    use_effect_with(chosen, move |chosen: &bool| {
+        if *chosen {
+            // After the row was laid out.
+            ferrogram_client::host::after(std::time::Duration::from_millis(30), move || {
+                if let Some(target) = Some(target).filter(|_| shown.is_alive()).and_then(|target| target.get()) {
+                    target.bring_into_view();
+                }
+            });
+        }
+    });
+    rsx! {
+        Button {
+            node_ref(target),
+            class: "plain",
+            height: 42.0,
+            padding: (12.0, 0.0),
+            corner_radius: Radius::SURFACE,
+            on_click: move |_| open_folder(id),
+            on_context_requested: move |e| {
+                if let Some(target) = target.get() {
+                    e.set_handled(true);
+                    show_menu(&target.upcast(), true, folder_menu(id));
+                }
+            },
             Grid {
-                column_definitions: [star(1.0), star(1.0), star(1.0), star(1.0)],
-                for entry in tabs.into_iter().enumerate() {
-                    Button {
-                        key: entry.1.0,
-                        Grid.column: entry.0 as i32,
-                        class: "fg-ghost",
-                        min_height: 50.0,
-                        padding: (4.0, 3.0),
-                        horizontal_alignment: HorizontalAlignment::Stretch,
-                        on_click: {
-                            let st = state.clone();
-                            let dest = entry.1.3;
-                            move |_| st.navigate(dest)
-                        },
+                StackPanel {
+                    orientation: Orientation::Horizontal,
+                    spacing: 6.0,
+                    vertical_alignment: VerticalAlignment::Center,
+                    { strong(title, Font::BODY, if chosen { p.accent_light } else { p.text_secondary }).max_width(180.0) }
+                    if count > 0 {
+                        Badge { text: if count > 99 { "99+".to_string() } else { count.to_string() }, muted: !loud && !chosen }
+                    }
+                }
+                if chosen {
+                    Border { height: 3.0, corner_radius: 1.5, vertical_alignment: VerticalAlignment::Bottom, background: color(p.accent_light) }
+                }
+            }
+        }
+    }
+}
+
+#[component(rerender)]
+fn Rail() -> Element {
+    let p = theme().palette();
+    let now = ui().folder.get();
+    let page = ui().left.with(|pages| pages.last().copied());
+    let in_chats = page == Some(LeftPage::Chats);
+    let items: Vec<Element> = folders()
+        .into_iter()
+        .map(|(id, icon, title, count, loud)| rsx! { RailItem { key: id as i64, icon, title, chosen: in_chats && now == id, count, loud, press: act(move || open_folder(id)), folder: Some(id) } })
+        .collect();
+    rsx! {
+        Border {
+            width: RAIL,
+            background: color(p.rail_bg),
+            Grid {
+                row_definitions: "Auto,*,Auto",
+                Decorator { margin: (0.0, 10.0, 0.0, 8.0), horizontal_alignment: HorizontalAlignment::Center, Account {} }
+                ScrollViewer {
+                    Grid.row: 1,
+                    vertical_scroll_bar_visibility: ScrollBarVisibility::Hidden,
+                    horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
+                    StackPanel { spacing: 2.0, { in_order(items) } }
+                }
+                StackPanel {
+                    Grid.row: 2,
+                    spacing: 2.0,
+                    margin: (0.0, 6.0, 0.0, 10.0),
+                    RailItem { icon: icons::PEOPLE, title: "Contacts", chosen: page == Some(LeftPage::Contacts), press: act(|| ui().push_left(LeftPage::Contacts)) }
+                    RailItem { icon: icons::SETTINGS, title: "Settings", chosen: matches!(page, Some(LeftPage::Settings(_))), press: act(|| ui().push_left(LeftPage::Settings(Section::Main))) }
+                }
+            }
+        }
+    }
+}
+
+#[component(rerender)]
+fn RailItem(
+    icon: &'static str,
+    title: String,
+    chosen: bool,
+    press: Act,
+    #[prop(default = 0)] count: usize,
+    #[prop(default = false)] loud: bool,
+    #[prop(default = None)] folder: Option<i32>,
+) -> Element {
+    let p = theme().palette();
+    let ink = if chosen { p.accent_light } else { p.text_secondary };
+    let target: NodeRef<ferroui_controls::Button> = use_hook(NodeRef::new);
+    rsx! {
+        Button {
+            node_ref(target),
+            class: "plain",
+            width: RAIL - 8.0,
+            height: 54.0,
+            corner_radius: Radius::SURFACE,
+            horizontal_alignment: HorizontalAlignment::Center,
+            background: color(if chosen { p.accent_subtle } else { 0 }),
+            ToolTip.tip: title.clone(),
+            on_click: move |_| press(),
+            on_context_requested: move |e| {
+                if let (Some(folder), Some(target)) = (folder, target.get()) {
+                    e.set_handled(true);
+                    show_menu(&target.upcast(), true, folder_menu(folder));
+                }
+            },
+            StackPanel {
+                spacing: 3.0,
+                Grid {
+                    horizontal_alignment: HorizontalAlignment::Center,
+                    Icon { path: icon, size: 22.0, color: ink }
+                    if count > 0 {
+                        Decorator {
+                            horizontal_alignment: HorizontalAlignment::Center,
+                            vertical_alignment: VerticalAlignment::Top,
+                            margin: (26.0, -7.0, 0.0, 0.0),
+                            Badge { text: if count > 99 { "99+".to_string() } else { count.to_string() }, muted: !loud }
+                        }
+                    }
+                }
+                { line(title, 10.5, ink).max_width(RAIL - 14.0).horizontal_alignment(HorizontalAlignment::Center) }
+            }
+        }
+    }
+}
+
+/// The own picture, with the menu of the account.
+#[component(rerender)]
+fn Account() -> Element {
+    let target: NodeRef<ferroui_controls::Button> = use_hook(NodeRef::new);
+    let me = PeerId::user(client().me());
+    rsx! {
+        Button {
+            node_ref(target),
+            class: "veil",
+            corner_radius: 22.0,
+            ToolTip.tip: "Your account",
+            on_click: move |_| {
+                if let Some(target) = target.get() {
+                    show_menu(&target.upcast(), true, account_menu());
+                }
+            },
+            PeerFace { peer: me, size: 40.0, own: true }
+        }
+    }
+}
+
+fn panel_menu(left: bool) -> Vec<Entry> {
+    let now = client().settings.with_untracked(|settings| if left { settings.chats_panel } else { settings.info_panel });
+    [(PanelPlace::Pinned, "Pinned"), (PanelPlace::AutoHide, "Auto-hide"), (PanelPlace::Hidden, "Hidden")]
+        .into_iter()
+        .map(|(place, title)| check(title, now == place, move || if left { ui().place_chats(place) } else { ui().place_info(place) }))
+        .collect()
+}
+
+/// The accounts of this device, when there is more than the one that is open.
+fn accounts() -> Vec<(u32, String, bool)> {
+    client().accounts.with(|accounts| {
+        let all = accounts.list.iter().map(|one| (one.slot, one.name.clone(), one.slot == accounts.active));
+        if accounts.list.len() > 1 { all.collect() } else { Vec::new() }
+    })
+}
+
+fn can_add_account() -> bool {
+    client().accounts.with(|accounts| accounts.list.len() < ferrogram_client::MOST_ACCOUNTS)
+}
+
+fn account_menu() -> Vec<Entry> {
+    let me = PeerId::user(client().me());
+    let dark = ui().theme.get_untracked().dark;
+    let mut entries: Vec<Entry> = untrack(accounts)
+        .into_iter()
+        .map(|(slot, name, open)| check(name, open, move || client().switch_account(slot)))
+        .collect();
+    if untrack(can_add_account) {
+        let text = if client().is_demo() { "Log in to your account" } else { "Add account" };
+        entries.push(entry(icons::PLUS, text, || client().add_account()));
+    }
+    entries.push(Entry::Line);
+    entries.extend([
+        entry(icons::BOOKMARK, "Saved Messages", move || ui().open_peer(me)),
+        entry(icons::PERSON, "My profile", || ui().push_left(LeftPage::Settings(Section::Profile))),
+        entry(icons::PEOPLE, "Contacts", || ui().push_left(LeftPage::Contacts)),
+        Entry::Line,
+        entry(icons::GROUP, "New group", || ui().push_left(LeftPage::NewGroup)),
+        entry(icons::CHANNEL, "New channel", || ui().push_left(LeftPage::NewChannel { broadcast: true })),
+        Entry::Line,
+        Entry::More { icon: icons::PANEL_LEFT, text: "Chats panel".into(), entries: panel_menu(true) },
+        Entry::More { icon: icons::PANEL_RIGHT, text: "Information panel".into(), entries: panel_menu(false) },
+        entry(if dark { icons::SUN } else { icons::MOON }, if dark { "Light theme" } else { "Dark theme" }, move || {
+            client().set(|settings| settings.theme = if dark { ferrogram_client::ThemeChoice::Light } else { ferrogram_client::ThemeChoice::Dark });
+        }),
+        entry(icons::SETTINGS, "Settings", || ui().push_left(LeftPage::Settings(Section::Main))),
+    ]);
+    entries
+}
+
+// ---- A phone --------------------------------------------------------------------------------
+
+/// One page fills the window: the file, the information, the chat or the list.
+#[component(rerender)]
+fn Phone() -> Element {
+    let p = theme().palette();
+    let (file, chat) = (ui().file.get(), ui().chat.get());
+    let info = ui().right.with(|pages| !pages.is_empty());
+    let page = match (file, info, chat) {
+        (Some(id), ..) => rsx! { FilePreview { key: id.clone(), id } },
+        (_, true, _) => rsx! { Border { key: "info", background: color(p.sidebar_bg), InfoPanel {} } },
+        // Its messages take swipes themselves.
+        (_, _, Some(thread)) => rsx! { ChatView { key: crate::ui::chat_id(thread), thread } },
+        _ => rsx! { LeftPanel { key: "left" } },
+    };
+    let in_chat = ui().file.get().is_none() && !info && chat.is_some();
+    rsx! {
+        Grid {
+            row_definitions: "Auto,*",
+            PlayerBar {}
+            Decorator { Grid.row: 1, if in_chat { { page } } else { SwipeArea { { page } } } }
+        }
+    }
+}
+
+/// The menu that slides in from the side on a phone.
+#[component(rerender)]
+fn Drawer() -> Element {
+    let p = theme().palette();
+    let open = ui().menu.get() && ui().is_phone();
+    if !open {
+        return border().is_visible(false).into_element();
+    }
+    let (name, phone) = client().read(Part::CHATS, |store| {
+        let user = store.self_user();
+        (user.map(User::name).unwrap_or_default(), user.map(|user| format!("+{}", user.phone)).unwrap_or_default())
+    });
+    let me = PeerId::user(client().me());
+    let now = ui().folder.get();
+    let close = || ui().menu.set_if_changed(false);
+    let lists: Vec<Element> = folders()
+        .into_iter()
+        .map(|(id, icon, title, count, _)| {
+            rsx! { LinkRow { key: id as i64, icon, title, value: if count > 0 { count.to_string() } else if id == now { "\u{2713}".to_string() } else { String::new() }, press: act(move || open_folder(id)) } }
+        })
+        .collect();
+    let known: Vec<Element> = accounts()
+        .into_iter()
+        .filter(|(.., open)| !open)
+        .map(|(slot, name, _)| rsx! { LinkRow { key: slot as i64, icon: icons::PERSON, title: name, press: act(move || client().switch_account(slot)) } })
+        .collect();
+    let more = can_add_account();
+    let dark = theme().dark;
+    rsx! {
+        Grid {
+            Border { background: color(p.scrim), on_pointer_pressed: move |e| { e.set_handled(true); close(); } }
+            Border {
+                width: 288.0,
+                horizontal_alignment: HorizontalAlignment::Left,
+                background: color(p.sidebar_bg),
+                box_shadow: shadow(8.0, 0.0, 30.0, color(0x44000000)),
+                Grid {
+                    row_definitions: "Auto,*",
+                    Border {
+                        background: color(p.accent_fill),
+                        padding: (18.0, 22.0, 18.0, 14.0),
                         StackPanel {
                             spacing: 3.0,
-                            horizontal_alignment: HorizontalAlignment::Center,
-                            vertical_alignment: VerticalAlignment::Center,
-                            Border {
-                                background: if entry.1.2 {
-                                    ThemePalette::color(p.accent_subtle)
-                                } else {
-                                    ThemePalette::color(0x00000000)
-                                },
-                                corner_radius: Radius::CONTROL,
-                                padding: (14.0, 4.0),
-                                horizontal_alignment: HorizontalAlignment::Center,
-                                StackPanel {
-                                    orientation: Orientation::Horizontal,
-                                    spacing: 4.0,
-                                    horizontal_alignment: HorizontalAlignment::Center,
-                                    { vector_icon(entry.1.1, 18.5, if entry.1.2 { p.accent_light } else { p.text_secondary }) }
-                                    if entry.1.3 == NavDestination::Chats && unread_total > 0 {
-                                        Border {
-                                            background: ThemePalette::color(p.badge_unread_bg),
-                                            corner_radius: Radius::MICRO,
-                                            padding: (5.0, 1.0),
-                                            vertical_alignment: VerticalAlignment::Center,
-                                            TextBlock {
-                                                text: unread_total.to_string(),
-                                                foreground: ThemePalette::color(p.text_on_accent),
-                                                font_size: 9.5,
-                                                font_weight: FontWeight::Bold,
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            TextBlock {
-                                text: entry.1.0,
-                                foreground: ThemePalette::color(if entry.1.2 { p.accent_light } else { p.text_secondary }),
-                                font_size: 10.5,
-                                font_weight: if entry.1.2 { FontWeight::SemiBold } else { FontWeight::Medium },
-                                horizontal_alignment: HorizontalAlignment::Center,
-                            }
+                            Decorator { horizontal_alignment: HorizontalAlignment::Left, margin: (0.0, 0.0, 0.0, 8.0), PeerFace { peer: me, size: 58.0, own: true, behind: p.accent_fill } }
+                            { strong(name, Font::TITLE, 0xFFFFFFFF).horizontal_alignment(HorizontalAlignment::Left) }
+                            { line(phone, Font::CAPTION, 0xDDFFFFFF).horizontal_alignment(HorizontalAlignment::Left) }
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-/// Reactive content area hosted INSIDE the WinUI 3 `NavigationView` so the `NavigationView`
-/// stays mounted with smooth WinUI drawer transitions while adapting to Mobile / Tablet / Desktop!
-#[component(rerender)]
-fn NavigationContentHost(
-    state: Rc<AppState>,
-    dock_controller: Rc<FerroGramDockController>,
-) -> Element {
-    let _rev = state.revision.get();
-    let theme = state.theme_preset.get();
-    let p = theme.palette();
-    let vp_mode = state.viewport_mode();
-    let nav = state.active_nav.get();
-    let detail = state.mobile_detail.get();
-    let compact = state.compact_density.get();
-    let active_layout = state.layout_preset.get();
-    let demo_on = state.demo_mode.get();
-
-    let (unread_total, active_chat_id, conn_label) = {
-        let ws = state.workspace.borrow();
-        (
-            ws.total_unread(),
-            ws.active_chat_id,
-            ws.connection_mode.short_label(),
-        )
-    };
-
-    let inner: Element = match vp_mode {
-        // ══════════════════════════════════════════════════════════════════════════════════
-        // 1. MOBILE PORTRAIT (< 760px, e.g. iPhone 390×844) — Master→Detail Stack + Tab Bar
-        // ══════════════════════════════════════════════════════════════════════════════════
-        ViewportMode::Mobile => {
-            if detail != MobileDetail::None {
-                match detail {
-                    MobileDetail::Chat(cid) => render_chat_thread(&state, cid, true, true),
-                    MobileDetail::SharedFiles(cid) => rsx! {
-                        Grid {
-                            row_definitions: [auto(), star(1.0)],
-                            Border { Grid.row: 0, MobileDetailHeader { state: state.clone(), title: "Shared Files & Media".to_string() } }
-                            Border { Grid.row: 1, { render_shared_files(&state, Some(cid)) } }
-                        }
-                    },
-                    MobileDetail::Code(id) => rsx! {
-                        Grid {
-                            row_definitions: [auto(), star(1.0)],
-                            Border { Grid.row: 0, MobileDetailHeader { state: state.clone(), title: "FerroText Code IDE".to_string() } }
-                            Border { Grid.row: 1, { render_code_workbench(&state, Some(&id), false) } }
-                        }
-                    },
-                    MobileDetail::Pdf(id) => rsx! {
-                        Grid {
-                            row_definitions: [auto(), star(1.0)],
-                            Border { Grid.row: 0, MobileDetailHeader { state: state.clone(), title: "ProGPU PDF Viewer".to_string() } }
-                            Border { Grid.row: 1, { render_pdf_viewer(&state, Some(&id), false) } }
-                        }
-                    },
-                    MobileDetail::Markdown(id) => rsx! {
-                        Grid {
-                            row_definitions: [auto(), star(1.0)],
-                            Border { Grid.row: 0, MobileDetailHeader { state: state.clone(), title: "Markdown Studio".to_string() } }
-                            Border { Grid.row: 1, { render_markdown_studio(&state, Some(&id), false) } }
-                        }
-                    },
-                    MobileDetail::None => Element::Empty,
-                }
-            } else {
-
-            // Root mobile screen: Top bar (padded 48px left to clear NavigationView hamburger) + Page + Bottom Tab Bar
-            let is_studio_tab = matches!(
-                nav,
-                NavDestination::FerroText
-                    | NavDestination::PdfViewer
-                    | NavDestination::MarkdownStudio
-                    | NavDestination::VoiceStage
-                    | NavDestination::Telemetry
-            );
-
-            let body: Element = match nav {
-                NavDestination::Chats => render_chats_grid(&state, true),
-                NavDestination::Contacts => render_contacts_grid(&state),
-                NavDestination::Search => render_search_grid(&state),
-                NavDestination::FerroText => render_code_workbench(&state, None, true),
-                NavDestination::PdfViewer => render_pdf_viewer(&state, None, true),
-                NavDestination::MarkdownStudio => render_markdown_studio(&state, None, true),
-                NavDestination::VoiceStage => render_voice_stage(&state),
-                NavDestination::Telemetry => render_telemetry_grid(&state),
-                NavDestination::Settings => rsx! { SettingsView { state: state.clone(), show_back_to_login: false, show_header: false } },
-            };
-
-            rsx! {
-                Grid {
-                    row_definitions: [auto(), auto(), star(1.0), auto()],
-                    background: ThemePalette::color(p.window_bg),
-
-                    // Mobile Top Header (48px left margin clears NavigationView LeftMinimal hamburger!)
-                    Border {
-                        Grid.row: 0,
-                        background: ThemePalette::color(p.header_bg),
-                        border_brush: ThemePalette::color(p.divider),
-                        border_thickness: (0.0, 0.0, 0.0, 1.0),
-                        padding: (50.0, 7.0, 10.0, 7.0),
-                        min_height: 46.0,
-                        Grid {
-                            column_definitions: [star(1.0), auto()],
-                            StackPanel {
-                                Grid.column: 0,
-                                orientation: Orientation::Horizontal,
-                                spacing: 7.0,
-                                vertical_alignment: VerticalAlignment::Center,
-                                TextBlock {
-                                    text: if nav == NavDestination::Chats { "FerroGram" } else { nav.title() },
-                                    foreground: ThemePalette::color(p.text_primary),
-                                    font_size: 16.5,
-                                    font_weight: FontWeight::Bold,
-                                }
-                                if demo_on {
-                                    Border {
-                                        background: ThemePalette::color(p.accent_subtle),
-                                        corner_radius: Radius::MICRO,
-                                        padding: (6.0, 2.0),
-                                        vertical_alignment: VerticalAlignment::Center,
-                                        TextBlock {
-                                            text: "DEMO",
-                                            foreground: ThemePalette::color(p.accent_light),
-                                            font_size: 9.5,
-                                            font_weight: FontWeight::Bold,
-                                        }
-                                    }
-                                }
-                            }
-                            StackPanel {
-                                Grid.column: 1,
-                                orientation: Orientation::Horizontal,
-                                spacing: 4.0,
-                                vertical_alignment: VerticalAlignment::Center,
-                                Button {
-                                    class: "fg-ghost",
-                                    min_width: 34.0,
-                                    min_height: 34.0,
-                                    padding: (7.0, 6.0),
-                                    on_click: {
-                                        let st = state.clone();
-                                        move |_| st.navigate(NavDestination::Search)
-                                    },
-                                    { vector_icon(ICON_SEARCH, 16.5, p.text_primary) }
-                                }
-                                Button {
-                                    class: "fg-ghost",
-                                    min_width: 34.0,
-                                    min_height: 34.0,
-                                    padding: (7.0, 6.0),
-                                    on_click: {
-                                        let st = state.clone();
-                                        move |_| st.set_theme(theme.next())
-                                    },
-                                    { vector_icon(ICON_PALETTE, 16.5, p.accent_light) }
-                                }
-                                Button {
-                                    class: "fg-accent",
-                                    width: 32.0,
-                                    height: 32.0,
-                                    min_width: 32.0,
-                                    min_height: 32.0,
-                                    corner_radius: Radius::CONTROL,
-                                    padding: 0.0,
-                                    on_click: {
-                                        let st = state.clone();
-                                        move |_| st.active_modal.set(ModalKind::NewChat)
-                                    },
-                                    { vector_icon(ICON_PLUS, 16.0, p.text_on_accent) }
-                                }
-                            }
-                        }
-                    }
-
-                    // Studio tool switcher strip when on Studio tab (FerroText / PDF / Markdown / Voice / Telemetry)
-                    if is_studio_tab {
-                        Border {
-                            Grid.row: 1,
-                            background: ThemePalette::color(p.sidebar_bg),
-                            border_brush: ThemePalette::color(p.divider),
-                            border_thickness: (0.0, 0.0, 0.0, 1.0),
-                            padding: (10.0, 6.0),
-                            WrapPanel {
-                                orientation: Orientation::Horizontal,
-                                for entry in [
-                                    ("FerroText", NavDestination::FerroText),
-                                    ("PDF", NavDestination::PdfViewer),
-                                    ("Markdown", NavDestination::MarkdownStudio),
-                                    ("Voice", NavDestination::VoiceStage),
-                                    ("Telemetry", NavDestination::Telemetry),
-                                ] {
-                                    Button {
-                                        key: entry.0,
-                                        class: if nav == entry.1 { "fg-pill-active" } else { "fg-pill" },
-                                        min_height: 30.0,
-                                        padding: (10.0, 3.5),
-                                        margin: (0.0, 0.0, 5.0, 3.0),
-                                        font_size: 11.5,
-                                        on_click: {
-                                            let st = state.clone();
-                                            let dest = entry.1;
-                                            move |_| st.navigate(dest)
-                                        },
-                                        { entry.0 }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Main full-width content
-                    Border {
-                        Grid.row: 2,
-                        { body }
-                    }
-
-                    // Touch Bottom Tab Bar
-                    Border {
-                        Grid.row: 3,
-                        MobileBottomTabBar { state: state.clone(), unread_total: unread_total }
-                    }
-                }
-            }
-            }
-        }
-
-        // ══════════════════════════════════════════════════════════════════════════════════
-        // 2. TABLET / MOBILE LANDSCAPE (760..1140px, e.g. iPhone 844×390) — Clean 2-Pane Split
-        // ══════════════════════════════════════════════════════════════════════════════════
-        ViewportMode::Tablet => {
-            let show_inspector = state.tablet_show_inspector.get();
-            let main_body: Element = match nav {
-                NavDestination::Chats => {
-                    if show_inspector {
-                        rsx! {
-                            Grid {
-                                column_definitions: [px(250.0), star(1.0), px(230.0)],
-                                Border {
-                                    Grid.column: 0,
-                                    border_brush: ThemePalette::color(p.divider),
-                                    border_thickness: (0.0, 0.0, 1.0, 0.0),
-                                    { render_chats_grid(&state, false) }
-                                }
-                                Border {
-                                    Grid.column: 1,
-                                    { render_chat_thread(&state, active_chat_id, false, true) }
-                                }
-                                Border {
-                                    Grid.column: 2,
-                                    border_brush: ThemePalette::color(p.divider),
-                                    border_thickness: (1.0, 0.0, 0.0, 0.0),
-                                    { render_shared_files(&state, None) }
-                                }
-                            }
-                        }
-                    } else {
-                        rsx! {
-                            Grid {
-                                column_definitions: [px(305.0), star(1.0)],
-                                Border {
-                                    Grid.column: 0,
-                                    border_brush: ThemePalette::color(p.divider),
-                                    border_thickness: (0.0, 0.0, 1.0, 0.0),
-                                    { render_chats_grid(&state, false) }
-                                }
-                                Border {
-                                    Grid.column: 1,
-                                    { render_chat_thread(&state, active_chat_id, false, true) }
-                                }
-                            }
-                        }
-                    }
-                }
-                NavDestination::Contacts => render_contacts_grid(&state),
-                NavDestination::Search => render_search_grid(&state),
-                NavDestination::FerroText => render_code_workbench(&state, None, true),
-                NavDestination::PdfViewer => render_pdf_viewer(&state, None, true),
-                NavDestination::MarkdownStudio => render_markdown_studio(&state, None, true),
-                NavDestination::VoiceStage => render_voice_stage(&state),
-                NavDestination::Telemetry => render_telemetry_grid(&state),
-                NavDestination::Settings => rsx! { SettingsView { state: state.clone(), show_back_to_login: false, show_header: false } },
-            };
-
-            rsx! {
-                Grid {
-                    row_definitions: [auto(), star(1.0)],
-                    background: ThemePalette::color(p.window_bg),
-
-                    // Compact height-conscious Landscape / Tablet Top Bar (ZERO overlapping controls!)
-                    Border {
-                        Grid.row: 0,
-                        background: ThemePalette::color(p.header_bg),
-                        border_brush: ThemePalette::color(p.divider),
-                        border_thickness: (0.0, 0.0, 0.0, 1.0),
-                        padding: (12.0, 6.0),
-                        Grid {
-                            column_definitions: [star(1.0), auto()],
-                            StackPanel {
-                                Grid.column: 0,
-                                orientation: Orientation::Horizontal,
-                                spacing: 8.0,
-                                vertical_alignment: VerticalAlignment::Center,
-                                Border {
-                                    width: 24.0,
-                                    height: 24.0,
-                                    corner_radius: Radius::CONTROL,
-                                    background: ThemePalette::color(p.accent),
-                                    Grid {
-                                        Border {
-                                            horizontal_alignment: HorizontalAlignment::Center,
-                                            vertical_alignment: VerticalAlignment::Center,
-                                            { vector_icon(ICON_TELEGRAM, 13.5, p.text_on_accent) }
-                                        }
-                                    }
-                                }
-                                TextBlock {
-                                    text: format!("FerroGram · {}", nav.title()),
-                                    foreground: ThemePalette::color(p.text_primary),
-                                    font_weight: FontWeight::SemiBold,
-                                    font_size: 13.5,
-                                    vertical_alignment: VerticalAlignment::Center,
-                                }
-                                Border {
-                                    background: ThemePalette::color(p.accent_subtle),
-                                    corner_radius: Radius::MICRO,
-                                    padding: (7.0, 2.0),
-                                    vertical_alignment: VerticalAlignment::Center,
-                                    TextBlock {
-                                        text: if demo_on { "Demo".to_string() } else { conn_label },
-                                        foreground: ThemePalette::color(p.accent_light),
-                                        font_size: 10.5,
-                                        font_weight: FontWeight::SemiBold,
-                                    }
-                                }
-                            }
-                            StackPanel {
-                                Grid.column: 1,
-                                orientation: Orientation::Horizontal,
-                                spacing: 6.0,
-                                vertical_alignment: VerticalAlignment::Center,
-                                Button {
-                                    class: "fg-pill",
-                                    min_height: 28.0,
-                                    padding: (10.0, 4.0),
-                                    font_size: 11.5,
-                                    on_click: {
-                                        let st = state.clone();
-                                        move |_| st.set_theme(theme.next())
-                                    },
-                                    StackPanel {
-                                        orientation: Orientation::Horizontal,
-                                        spacing: 6.0,
-                                        vertical_alignment: VerticalAlignment::Center,
-                                        Border {
-                                            width: 8.0,
-                                            height: 8.0,
-                                            corner_radius: 4.0,
-                                            background: ThemePalette::color(p.accent),
-                                        }
-                                        TextBlock {
-                                            text: theme.short_name(),
-                                            font_size: 11.5,
-                                            font_weight: FontWeight::Medium,
-                                            foreground: ThemePalette::color(p.text_primary),
-                                        }
-                                    }
-                                }
-                                Button {
-                                    class: "fg-accent",
-                                    min_height: 28.0,
-                                    padding: (11.0, 4.0),
-                                    font_size: 11.5,
-                                    font_weight: FontWeight::SemiBold,
-                                    on_click: {
-                                        let st = state.clone();
-                                        move |_| st.active_modal.set(ModalKind::NewChat)
-                                    },
-                                    "+ Chat"
-                                }
-                            }
-                        }
-                    }
-
-                    Border {
+                    ScrollViewer {
                         Grid.row: 1,
-                        { main_body }
-                    }
-                }
-            }
-        }
-
-        // ══════════════════════════════════════════════════════════════════════════════════
-        // 3. DESKTOP WIDE (>= 1140px) — WinUI 3 NavigationView Rail + Spacious FerroDock
-        // ══════════════════════════════════════════════════════════════════════════════════
-        ViewportMode::Desktop => {
-            if nav == NavDestination::Settings {
-                rsx! { SettingsView { state: state.clone(), show_back_to_login: false } }
-            } else {
-                let brand_grad = linear_gradient(&[
-                    (0.0, ThemePalette::color(p.accent_light)),
-                    (1.0, ThemePalette::color(p.accent_dark)),
-                ]);
-                rsx! {
-                    Grid {
-                        row_definitions: [auto(), star(1.0)],
-                        background: ThemePalette::color(p.window_bg),
-
-                        // 1. Sleek Minimal Telegram × WinUI 3 Top Bar
-                        Border {
-                            Grid.row: 0,
-                            background: ThemePalette::color(p.header_bg),
-                            border_brush: ThemePalette::color(p.divider),
-                            border_thickness: (0.0, 0.0, 0.0, 1.0),
-                            padding: if compact { (14.0, 5.0) } else { (16.0, 7.0) },
-                            Grid {
-                                column_definitions: [star(1.0), auto()],
-                                StackPanel {
-                                    Grid.column: 0,
-                                    orientation: Orientation::Horizontal,
-                                    spacing: 12.0,
-                                    vertical_alignment: VerticalAlignment::Center,
-
-                                    // Brand emblem + title + subtle status tag
-                                    StackPanel {
-                                        orientation: Orientation::Horizontal,
-                                        spacing: 9.0,
-                                        vertical_alignment: VerticalAlignment::Center,
-                                        Border {
-                                            width: 26.0,
-                                            height: 26.0,
-                                            corner_radius: Radius::CONTROL,
-                                            background: brand_grad,
-                                            Grid {
-                                                Border {
-                                                    horizontal_alignment: HorizontalAlignment::Center,
-                                                    vertical_alignment: VerticalAlignment::Center,
-                                                    margin: (0.0, 0.0, 1.0, 0.0),
-                                                    { vector_icon(ICON_TELEGRAM, 14.5, 0xFFFFFFFF) }
-                                                }
-                                            }
-                                        }
-                                        TextBlock {
-                                            text: "FerroGram",
-                                            foreground: ThemePalette::color(p.text_primary),
-                                            font_weight: FontWeight::Bold,
-                                            font_size: 14.5,
-                                            vertical_alignment: VerticalAlignment::Center,
-                                        }
-                                        Border {
-                                            background: ThemePalette::color(if demo_on { p.accent_subtle } else { p.card_bg }),
-                                            corner_radius: Radius::MICRO,
-                                            padding: (7.0, 2.5),
-                                            vertical_alignment: VerticalAlignment::Center,
-                                            StackPanel {
-                                                orientation: Orientation::Horizontal,
-                                                spacing: 5.0,
-                                                vertical_alignment: VerticalAlignment::Center,
-                                                Border {
-                                                    width: 6.0,
-                                                    height: 6.0,
-                                                    corner_radius: 3.0,
-                                                    background: ThemePalette::color(if demo_on { p.accent_light } else { p.online_green }),
-                                                    vertical_alignment: VerticalAlignment::Center,
-                                                }
-                                                TextBlock {
-                                                    text: if demo_on { "Demo".to_string() } else { conn_label },
-                                                    foreground: ThemePalette::color(if demo_on { p.accent_light } else { p.text_secondary }),
-                                                    font_weight: FontWeight::SemiBold,
-                                                    font_size: 10.5,
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // Concentric WinUI 3 Segmented Layout Strip (8px outer / 2px pad / 6px inner)
-                                    Border {
-                                        background: ThemePalette::color(p.surface_bg),
-                                        border_brush: ThemePalette::color(p.divider),
-                                        border_thickness: 1.0,
-                                        corner_radius: Radius::SURFACE,
-                                        padding: (2.0, 2.0),
-                                        vertical_alignment: VerticalAlignment::Center,
-                                        StackPanel {
-                                            orientation: Orientation::Horizontal,
-                                            spacing: 2.0,
-                                            for preset in WorkspacePreset::ALL {
-                                                Button {
-                                                    key: preset.short_label(),
-                                                    class: if preset == active_layout { "fg-pill-active" } else { "fg-ghost" },
-                                                    min_height: 26.0,
-                                                    corner_radius: Radius::CONTROL,
-                                                    padding: (10.0, 3.0),
-                                                    font_size: 11.5,
-                                                    font_weight: if preset == active_layout {
-                                                        FontWeight::SemiBold
-                                                    } else {
-                                                        FontWeight::Medium
-                                                    },
-                                                    on_click: {
-                                                        let st = state.clone();
-                                                        move |_| st.set_layout_preset(preset)
-                                                    },
-                                                    { preset.short_label() }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // Right Minimal Quick Actions (Theme Swatch + Crisp WinUI 3 New Chat)
-                                StackPanel {
-                                    Grid.column: 1,
-                                    orientation: Orientation::Horizontal,
-                                    spacing: 7.0,
-                                    margin: (10.0, 0.0, 0.0, 0.0),
-                                    vertical_alignment: VerticalAlignment::Center,
-
-                                    Button {
-                                        class: "fg-pill",
-                                        min_height: 30.0,
-                                        padding: (10.0, 4.0),
-                                        font_size: 11.5,
-                                        on_click: {
-                                            let st = state.clone();
-                                            move |_| st.set_theme(theme.next())
-                                        },
-                                        StackPanel {
-                                            orientation: Orientation::Horizontal,
-                                            spacing: 6.0,
-                                            vertical_alignment: VerticalAlignment::Center,
-                                            Border {
-                                                width: 9.0,
-                                                height: 9.0,
-                                                corner_radius: 4.5,
-                                                background: ThemePalette::color(p.accent),
-                                            }
-                                            TextBlock {
-                                                text: theme.short_name(),
-                                                font_size: 11.5,
-                                                font_weight: FontWeight::Medium,
-                                                foreground: ThemePalette::color(p.text_primary),
-                                            }
-                                        }
-                                    }
-                                    Button {
-                                        class: "fg-accent",
-                                        min_height: 30.0,
-                                        padding: (12.0, 4.0),
-                                        font_size: 11.5,
-                                        font_weight: FontWeight::SemiBold,
-                                        on_click: {
-                                            let st = state.clone();
-                                            move |_| st.active_modal.set(ModalKind::NewChat)
-                                        },
-                                        StackPanel {
-                                            orientation: Orientation::Horizontal,
-                                            spacing: 5.0,
-                                            vertical_alignment: VerticalAlignment::Center,
-                                            { vector_icon(ICON_PLUS, 13.0, p.text_on_accent) }
-                                            TextBlock {
-                                                text: "New Chat",
-                                                foreground: ThemePalette::color(p.text_on_accent),
-                                                font_size: 11.5,
-                                                font_weight: FontWeight::SemiBold,
-                                            }
-                                        }
-                                    }
-                                }
+                        horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
+                        StackPanel {
+                            margin: (0.0, 6.0),
+                            { in_order(known) }
+                            if more {
+                                LinkRow { icon: icons::PLUS, title: if client().is_demo() { "Log in to your account" } else { "Add account" }, press: act(|| client().add_account()) }
+                            }
+                            Border { height: 1.0, margin: (0.0, 6.0), background: color(p.divider) }
+                            { in_order(lists) }
+                            Border { height: 1.0, margin: (0.0, 6.0), background: color(p.divider) }
+                            LinkRow { icon: icons::BOOKMARK, title: "Saved Messages", press: act(move || { close(); ui().open_peer(me); }) }
+                            LinkRow { icon: icons::PEOPLE, title: "Contacts", press: act(|| ui().push_left(LeftPage::Contacts)) }
+                            LinkRow { icon: icons::GROUP, title: "New group", press: act(|| ui().push_left(LeftPage::NewGroup)) }
+                            LinkRow { icon: icons::CHANNEL, title: "New channel", press: act(|| ui().push_left(LeftPage::NewChannel { broadcast: true })) }
+                            LinkRow { icon: icons::SETTINGS, title: "Settings", press: act(|| ui().push_left(LeftPage::Settings(Section::Main))) }
+                            SwitchRow {
+                                title: "Dark theme",
+                                icon: icons::MOON,
+                                on: dark,
+                                change: Rc::new(|on| client().set(|settings| settings.theme = if on { ferrogram_client::ThemeChoice::Dark } else { ferrogram_client::ThemeChoice::Light })) as Rc<dyn Fn(bool)>,
                             }
                         }
-
-                        // 2. Full-Height Spacious FerroDock Workspace (zero overlapping overlays!)
-                        Border {
-                            Grid.row: 1,
-                            background: ThemePalette::color(p.window_bg),
-                            { Element::Existing(dock_controller.dock_control().upcast()) }
-                        }
                     }
                 }
             }
         }
+    }
+}
+
+// ---- Above everything -----------------------------------------------------------------------
+
+/// What plays now, above the chats.
+#[component(rerender)]
+fn PlayerBar() -> Element {
+    let p = theme().palette();
+    let Some(Playing { message, state }) = ui().playing.get() else { return border().is_visible(false).into_element() };
+    let Some(document) = message.document().cloned() else { return border().is_visible(false).into_element() };
+    let voice = matches!(document.kind, DocumentKind::Voice { .. });
+    let (title, second) = match &document.kind {
+        DocumentKind::Audio { title, performer } => (if title.is_empty() { document.name.clone() } else { title.clone() }, performer.clone()),
+        _ => (client().read(Part::CHATS, |store| store.sender_name(&message)), time::full(message.date)),
     };
-
+    let rate = client().settings.with(|settings| settings.voice_rate);
+    let length = if state.duration > 0.0 { state.duration } else { document.duration };
+    let part = if length > 0.0 { (state.position / length).clamp(0.0, 1.0) } else { 0.0 };
+    let (again, shown) = (message.clone(), message.clone());
     rsx! {
-        Grid {
-            background: ThemePalette::color(p.window_bg),
-            { inner }
-        }
-    }
-}
-
-struct NavShellHandles {
-    nav_view: Ref<NavigationView>,
-    chats_item: Ref<NavigationViewItem>,
-    unread_badge: Ref<InfoBadge>,
-    items_by_dest: Vec<(NavDestination, Ref<NavigationViewItem>)>,
-    last_mode: std::cell::Cell<ViewportMode>,
-}
-
-fn bv<T: ferroui_base::AnyValue + 'static>(val: T) -> BoxedValue {
-    Rc::new(val) as BoxedValue
-}
-
-fn make_nav_item(dest: NavDestination, label: &str, icon_svg: &str) -> Ref<NavigationViewItem> {
-    let item = NavigationViewItem::new();
-    item.set_content(Some(bv(label.to_string())));
-    item.set_tag(Some(bv(dest.tag().to_string())));
-    item.set_icon(make_nav_icon(icon_svg));
-    item
-}
-
-/// Authenticated / Demo workspace wrapped in a genuine WinUI 3 `NavigationView` control.
-#[component(rerender)]
-fn NavigationWorkspaceShell(state: Rc<AppState>) -> Element {
-    let _rev = state.revision.get();
-    let vp_mode = state.viewport_mode();
-    let active_nav = state.active_nav.get();
-    let detail = state.mobile_detail.get();
-    let unread_total = state.workspace.borrow().total_unread();
-
-    // Instantiate FerroDock once (retained across viewport mode transitions!)
-    let dock_controller: Rc<FerroGramDockController> = use_hook(|| {
-        let st_for_pane = state.clone();
-        let ctrl = FerroGramDockController::new(
-            state.layout_preset.get(),
-            Rc::new(move |pane_id: &str| {
-                rsx! {
-                    DockPaneView {
-                        state: st_for_pane.clone(),
-                        pane_id: pane_id.to_string(),
-                    }
-                }
-            }),
-        );
-        *state.dock.borrow_mut() = Some(ctrl.clone());
-        ctrl
-    });
-
-    // Instantiate native WinUI 3 NavigationView once and populate crisp PathIcon vector items
-    let nav_handles: Rc<NavShellHandles> = use_hook(|| {
-        let nav = NavigationView::new();
-        nav.set_is_settings_visible(false); // Custom crisp PathIcon Settings item in footer!
-        nav.set_always_show_header(false);
-        nav.set_is_back_button_visible(NavigationViewBackButtonVisible::Collapsed);
-        nav.set_compact_pane_length(48.0);
-        nav.set_open_pane_length(250.0);
-        nav.set_pane_title("FerroGram".to_string());
-        nav.set_is_pane_open(false);
-
-        let badge = InfoBadge::new();
-        let chats_item = make_nav_item(NavDestination::Chats, "Chats", ICON_CHATS);
-        let contacts_item = make_nav_item(NavDestination::Contacts, "Contacts", ICON_CONTACTS);
-        let search_item = make_nav_item(NavDestination::Search, "Search", ICON_SEARCH);
-        let code_item = make_nav_item(NavDestination::FerroText, "FerroText IDE", ICON_CODE);
-        let pdf_item = make_nav_item(NavDestination::PdfViewer, "PDF Viewer", ICON_PDF);
-        let md_item = make_nav_item(NavDestination::MarkdownStudio, "Markdown", ICON_MARKDOWN);
-        let voice_item = make_nav_item(NavDestination::VoiceStage, "Voice Stage", ICON_VOICE);
-        let telem_item = make_nav_item(NavDestination::Telemetry, "Telemetry", ICON_TELEMETRY);
-        let settings_item = make_nav_item(NavDestination::Settings, "Settings", ICON_SETTINGS);
-
-        let menu = nav.menu_items();
-        menu.add(Some(bv(chats_item.clone())));
-        menu.add(Some(bv(contacts_item.clone())));
-        menu.add(Some(bv(search_item.clone())));
-        menu.add(Some(bv(NavigationViewItemSeparator::new())));
-        menu.add(Some(bv(code_item.clone())));
-        menu.add(Some(bv(pdf_item.clone())));
-        menu.add(Some(bv(md_item.clone())));
-        menu.add(Some(bv(voice_item.clone())));
-        menu.add(Some(bv(telem_item.clone())));
-
-        nav.footer_menu_items()
-            .add(Some(bv(settings_item.clone())));
-
-        // Mount reactive WorkspaceContent ONCE inside NavigationView
-        let content_ctrl = rsx! {
-            NavigationContentHost {
-                state: state.clone(),
-                dock_controller: dock_controller.clone(),
-            }
-        }
-        .mount();
-        nav.set_content(Some(bv(content_ctrl)));
-
-        // Wire NavigationView item invocation -> AppState::navigate (auto-closes drawer on Mobile/Compact)
-        let st_nav = state.clone();
-        let nav_for_close = nav.clone();
-        nav.item_invoked(move |args| {
-            if let Some(container) = args.invoked_item_container() {
-                if let Some(tag) = container
-                    .tag()
-                    .and_then(|b| b.downcast_ref::<String>().cloned())
-                {
-                    if let Some(dest) = NavDestination::from_tag(&tag) {
-                        st_nav.navigate(dest);
-                        if nav_for_close.is_pane_open() {
-                            nav_for_close.set_is_pane_open(false);
+        Border {
+            height: 48.0,
+            background: color(p.header_bg),
+            border_brush: color(p.divider),
+            border_thickness: (0.0, 0.0, 0.0, 1.0),
+            Grid {
+                row_definitions: "*,3",
+                Grid {
+                    column_definitions: "Auto,*,Auto",
+                    margin: (8.0, 0.0),
+                    IconButton { icon: if state.playing { icons::PAUSE } else { icons::PLAY }, tip: if state.playing { "Pause" } else { "Play" }, tint: p.accent, press: act(move || ui().play(&again)) }
+                    Button {
+                        Grid.column: 1,
+                        class: "plain",
+                        horizontal_alignment: HorizontalAlignment::Stretch,
+                        horizontal_content_alignment: HorizontalAlignment::Left,
+                        ToolTip.tip: "Show in chat",
+                        on_click: move |_| ui().open_message(shown.key(), shown.id),
+                        StackPanel {
+                            orientation: Orientation::Horizontal,
+                            spacing: 8.0,
+                            { strong(title, Font::BODY - 0.5, p.text_primary).max_width(240.0) }
+                            { line(second, Font::CAPTION, p.text_secondary).max_width(200.0) }
                         }
                     }
-                }
-            }
-        })
-        .detach();
-
-        let st_back = state.clone();
-        nav.back_requested(move |_| {
-            st_back.navigate_back();
-        })
-        .detach();
-
-        let items_by_dest = vec![
-            (NavDestination::Chats, chats_item.clone()),
-            (NavDestination::Contacts, contacts_item),
-            (NavDestination::Search, search_item),
-            (NavDestination::FerroText, code_item),
-            (NavDestination::PdfViewer, pdf_item),
-            (NavDestination::MarkdownStudio, md_item),
-            (NavDestination::VoiceStage, voice_item),
-            (NavDestination::Telemetry, telem_item),
-            (NavDestination::Settings, settings_item),
-        ];
-
-        let initial_mode = state.viewport_mode();
-        apply_nav_viewport_mode(&nav, initial_mode, state.mobile_detail.get() != MobileDetail::None);
-
-        Rc::new(NavShellHandles {
-            nav_view: nav,
-            chats_item,
-            unread_badge: badge,
-            items_by_dest,
-            last_mode: std::cell::Cell::new(initial_mode),
-        })
-    });
-
-    // Keep NavigationView mode, pane toggle visibility, InfoBadge, and selected item in sync!
-    let in_mobile_detail = vp_mode == ViewportMode::Mobile && detail != MobileDetail::None;
-    if nav_handles.last_mode.get() != vp_mode {
-        nav_handles.last_mode.set(vp_mode);
-        nav_handles.nav_view.set_is_pane_open(false);
-    }
-    apply_nav_viewport_mode(&nav_handles.nav_view, vp_mode, in_mobile_detail);
-
-    if unread_total > 0 {
-        nav_handles.unread_badge.set_numeric_value(unread_total as i32);
-        nav_handles
-            .chats_item
-            .set_info_badge(Some(nav_handles.unread_badge.clone()));
-    } else {
-        nav_handles.chats_item.set_info_badge(None);
-    }
-
-    if let Some((_, active_item)) = nav_handles
-        .items_by_dest
-        .iter()
-        .find(|(d, _)| *d == active_nav)
-    {
-        nav_handles
-            .nav_view
-            .set_selected_item(Some(bv(active_item.clone())));
-    }
-
-    Element::Existing(nav_handles.nav_view.clone().upcast())
-}
-
-fn apply_nav_viewport_mode(nav: &NavigationView, mode: ViewportMode, in_mobile_detail: bool) {
-    match mode {
-        ViewportMode::Mobile => {
-            nav.set_pane_display_mode(NavigationViewPaneDisplayMode::LeftMinimal);
-            // Hide NavigationView hamburger on pushed full-screen detail pages so Back arrow sits cleanly top-left!
-            nav.set_is_pane_toggle_button_visible(!in_mobile_detail);
-        }
-        ViewportMode::Tablet | ViewportMode::Desktop => {
-            nav.set_pane_display_mode(NavigationViewPaneDisplayMode::LeftCompact);
-            nav.set_is_pane_toggle_button_visible(true);
-        }
-    }
-}
-
-/// Top-level FerroGram shell mounted inside the desktop `Window` or browser `MainView`.
-#[component(rerender)]
-pub fn MainShell(state: Rc<AppState>) -> Element {
-    let _rev = state.revision.get();
-    let theme = state.theme_preset.get();
-    let p = theme.palette();
-    let unlocked = state.is_workspace_unlocked();
-    let show_login_settings = state.show_settings_on_login.get();
-    let toast_msg = state.toast.get();
-    let is_mobile = state.viewport_mode() == ViewportMode::Mobile;
-
-    let st_resize = state.clone();
-
-    rsx! {
-        Grid {
-            background: ThemePalette::color(p.window_bg),
-            on_size_changed: move |args| {
-                let sz = args.new_size();
-                st_resize.update_viewport(sz.width, sz.height);
-            },
-
-            if !unlocked {
-                if show_login_settings {
-                    SettingsView { state: state.clone(), show_back_to_login: true }
-                } else {
-                    LoginView { state: state.clone() }
-                }
-            } else {
-                NavigationWorkspaceShell { state: state.clone() }
-            }
-
-            // Unified Fluent 2 Floating Toast Pill anchored top-center clear of composer & nav bars
-            if let Some(msg) = toast_msg {
-                Border {
-                    horizontal_alignment: HorizontalAlignment::Center,
-                    vertical_alignment: VerticalAlignment::Top,
-                    margin: (16.0, if !unlocked { 64.0 } else if is_mobile { 60.0 } else { 54.0 }, 16.0, 0.0),
-                    background: ThemePalette::color(p.surface_elevated),
-                    border_brush: ThemePalette::color(p.accent),
-                    border_thickness: 1.0,
-                    corner_radius: Radius::SURFACE,
-                    padding: (14.0, 7.0),
                     StackPanel {
+                        Grid.column: 2,
                         orientation: Orientation::Horizontal,
-                        spacing: 10.0,
-                        vertical_alignment: VerticalAlignment::Center,
-                        TextBlock {
-                            text: msg,
-                            foreground: ThemePalette::color(p.text_primary),
-                            font_size: 12.0,
-                            font_weight: FontWeight::Medium,
-                            vertical_alignment: VerticalAlignment::Center,
+                        { line(format!("{} / {}", time::duration(state.position), time::duration(length)), Font::CAPTION, p.text_secondary).margin((0.0, 0.0, 6.0, 0.0)) }
+                        if voice {
+                            Button {
+                                class: "plain",
+                                height: 32.0,
+                                corner_radius: 16.0,
+                                padding: (10.0, 0.0),
+                                ToolTip.tip: "Speed",
+                                on_click: move |_| {
+                                    let next = match rate {
+                                        rate if rate < 1.25 => 1.5,
+                                        rate if rate < 1.75 => 2.0,
+                                        _ => 1.0,
+                                    };
+                                    client().set(|settings| settings.voice_rate = next);
+                                    host().audio_rate(next);
+                                },
+                                { strong(format!("{rate}x"), Font::CAPTION, if rate > 1.0 { p.accent_light } else { p.text_secondary }) }
+                            }
                         }
-                        Button {
-                            class: "fg-ghost",
-                            min_width: 24.0,
-                            min_height: 24.0,
-                            padding: (3.0, 3.0),
-                            on_click: {
-                                let st = state.clone();
-                                move |_| st.clear_toast()
-                            },
-                            { vector_icon(ICON_CLOSE, 13.0, p.text_secondary) }
-                        }
+                        IconButton { icon: icons::CLOSE, tip: "Stop", glyph_size: 16.0, press: act(|| ui().stop_playing()) }
                     }
                 }
+                Decorator {
+                    Grid.row: 1,
+                    crate::media::ProgressLine { part, ink: p.accent, rest: p.divider, seek: Seek(Rc::new(move |part| host().audio_seek(part * length))) }
+                }
             }
-
-            // Responsive Modal Overlay (New Chat dialog)
-            ModalLayer { state: state }
         }
     }
+}
+
+/// A short message at the bottom, which goes by itself.
+#[component(rerender)]
+fn Notices() -> Element {
+    let p = theme().palette();
+    let notice = client().notice.get();
+    let shown = use_signal(|| false);
+    use_effect_with(notice.as_ref().map(|notice| notice.id), move |id: &Option<u64>| {
+        shown.set(false);
+        if id.is_some() {
+            ferrogram_client::host::after(std::time::Duration::from_millis(20), move || {
+                if shown.is_alive() {
+                    shown.set(true);
+                }
+            });
+        }
+    });
+    let Some(notice) = notice else { return border().is_visible(false).into_element() };
+    let (icon, tint) = if notice.error { (icons::WARNING, p.warning) } else { (icons::INFO, p.accent_light) };
+    border()
+        .horizontal_alignment(HorizontalAlignment::Center)
+        .vertical_alignment(VerticalAlignment::Bottom)
+        .margin((16.0, 0.0, 16.0, if shown.get() { 84.0 } else { 64.0 }))
+        .opacity(if shown.get() { 1.0 } else { 0.0 })
+        .transitions(transitions([
+            transition(ferroui_base::Visual::opacity_property(), ms(160)),
+            transition(ferroui_base::layout::Layoutable::margin_property(), ms(200)),
+        ]))
+        .max_width(520.0)
+        .padding((16.0, 11.0))
+        .corner_radius(Radius::SURFACE)
+        .background(color(p.surface_elevated))
+        .border_brush(color(p.border_strong))
+        .border_thickness(1.0)
+        .box_shadow(shadow(0.0, 8.0, 26.0, color(0x44000000)))
+        .child(rsx! {
+            Grid {
+                column_definitions: "Auto,*",
+                Icon { path: icon, size: 19.0, color: tint }
+                { words(notice.text, Font::BODY, p.text_primary).grid_column(1).margin((11.0, 0.0, 0.0, 0.0)) }
+            }
+        })
+        .into_element()
 }

@@ -1,0 +1,1020 @@
+//! What opens over the chats: pictures and videos, stories, and the previews of files.
+
+use crate::activity::new_story;
+use crate::common::*;
+use crate::media::{save_document, TransferMark};
+use crate::ui::LoosePhoto;
+use ferrogram_client::host::VideoSource;
+use ferrogram_client::FileState;
+use ferrogram_code::CodeView;
+use ferrogram_core::{code_language, FileSource, PreviewKind, Story};
+use ferrogram_markdown::MarkdownView;
+use ferroui_base::reactive::Subscription;
+use ferroui_base::{Point, Visual};
+use ferroui_controls::TopLevel;
+use std::cell::{Cell, RefCell};
+use std::time::Duration;
+
+// ---- A place for the host -------------------------------------------------------------------
+
+/// What the host draws over a part of the window.
+#[derive(Clone)]
+struct Overlay {
+    show: Rc<dyn Fn([f64; 4])>,
+    moved: Rc<dyn Fn([f64; 4])>,
+    hide: Rc<dyn Fn()>,
+}
+
+/// Something is open that has to lie above what the host draws.
+fn is_covered(viewer: bool) -> bool {
+    let ui = ui();
+    ui.covered.get() > 0
+        || ui.dialog.with(Option::is_some)
+        || (!viewer
+            && (ui.viewing.with(Option::is_some)
+                || ui.story.with(Option::is_some)
+                || ui.menu.get()
+                || ui.left_open.get()
+                || ui.right_open.get()))
+}
+
+/// Keeps what the host draws at the place of this element, and hides it while something lies above.
+#[component]
+fn HostPlace(surface: Rc<dyn Fn() -> Overlay>, viewer: bool) -> Element {
+    let surface = surface();
+    let node: NodeRef<Border> = NodeRef::new();
+    let shown: Rc<Cell<Option<[f64; 4]>>> = Rc::default();
+    let sync = {
+        let (shown, surface) = (shown.clone(), surface.clone());
+        move || {
+            let wanted = if untrack(|| is_covered(viewer)) { None } else { node.get().and_then(|node| bounds_in_window(&node.upcast())) };
+            if shown.replace(wanted) == wanted {
+                return;
+            }
+            match (shown.get(), wanted) {
+                (_, None) => (surface.hide)(),
+                _ => (surface.show)(wanted.unwrap_or_default()),
+            }
+        }
+    };
+    // The first place shows it, every other one moves it.
+    let follow = {
+        let (shown, surface, sync) = (shown.clone(), surface.clone(), sync.clone());
+        move || {
+            let before = shown.get();
+            let now = if untrack(|| is_covered(viewer)) { None } else { node.get().and_then(|node| bounds_in_window(&node.upcast())) };
+            match (before, now) {
+                (Some(before), Some(now)) => {
+                    if before != now {
+                        shown.set(Some(now));
+                        (surface.moved)(now);
+                    }
+                }
+                _ => sync(),
+            }
+        }
+    };
+    effect({
+        let follow = follow.clone();
+        move || {
+            is_covered(viewer);
+            follow();
+        }
+    });
+    let kept: Rc<RefCell<Vec<Subscription>>> = Rc::default();
+    on_cleanup({
+        let (shown, surface, kept) = (shown.clone(), surface.clone(), kept.clone());
+        move || {
+            kept.borrow_mut().clear();
+            if shown.take().is_some() {
+                (surface.hide)();
+            }
+        }
+    });
+    border()
+        .node_ref(node)
+        .background(color(0))
+        .with(move |place| {
+            let (one, two) = (follow.clone(), (shown.clone(), surface.clone()));
+            let mut kept = kept.borrow_mut();
+            kept.push(place.layout_updated(one));
+            kept.push(place.detached_from_visual_tree(move |_| {
+                if two.0.take().is_some() {
+                    (two.1.hide)();
+                }
+            }));
+        })
+        .into_element()
+}
+
+/// Where a control is in the main window, in units of the window.
+fn bounds_in_window(control: &Ref<Control>) -> Option<[f64; 4]> {
+    let visual: &Visual = control;
+    let top = TopLevel::get_top_level(Some(visual))?;
+    if !crate::shell::is_main_window(&top) {
+        return None;
+    }
+    let size = control.bounds().size();
+    let at = visual.translate_point(Point::new(0.0, 0.0), &top)?;
+    (size.width > 1.0 && size.height > 1.0).then(|| [at.x.round(), at.y.round(), size.width.round(), size.height.round()])
+}
+
+fn video_source(document: &Document) -> Option<VideoSource> {
+    if let FileSource::Url(url) = &document.file.source {
+        return Some(VideoSource::Url(url.to_string()));
+    }
+    client()
+        .file(&document.file)
+        .with(|state| state.blob().map(|blob| VideoSource::Bytes { bytes: blob.0.clone(), mime: document.mime.clone() }))
+}
+
+fn video_place(source: VideoSource, looped: bool) -> Element {
+    let surface: Rc<dyn Fn() -> Overlay> = Rc::new(move || {
+        let source = source.clone();
+        Overlay {
+            show: Rc::new(move |bounds| host().video_show(source.clone(), bounds, looped)),
+            moved: Rc::new(|bounds| host().video_move(bounds)),
+            hide: Rc::new(|| host().video_hide()),
+        }
+    });
+    rsx! { HostPlace { surface, viewer: true } }
+}
+
+// ---- Pictures and videos --------------------------------------------------------------------
+
+const VEIL: u32 = 0xFA0A0E13;
+const LIGHT: u32 = 0xFFF3F6F9;
+const SOFT: u32 = 0xFFB3BEC9;
+
+/// A round button on the dark veil.
+#[component(rerender)]
+fn VeilButton(icon: &'static str, tip: &'static str, press: Act, #[prop(default = 44.0)] size: f64) -> Element {
+    rsx! {
+        Button {
+            class: "dim",
+            width: size,
+            height: size,
+            corner_radius: size / 2.0,
+            ToolTip.tip: tip,
+            on_click: move |_| press(),
+            Icon { path: icon, size: size * 0.46, color: LIGHT }
+        }
+    }
+}
+
+#[component(rerender)]
+pub fn Viewer() -> Element {
+    let node: NodeRef<Grid> = use_hook(NodeRef::new);
+    let Some(viewing) = ui().viewing.get() else { return border().is_visible(false).into_element() };
+    let (width, height) = ui().size.get();
+    let message = viewing.items.get(viewing.at).cloned();
+    let loose = viewing.photos.get(viewing.at).cloned();
+    let (title, second) = match (&message, &loose) {
+        (Some(message), _) => {
+            let name = client().read(Part::CHATS, |store| store.sender_name(message));
+            (name, time::full(message.date))
+        }
+        (None, Some(photo)) => (photo.title.clone(), if photo.date > 0 { time::full(photo.date) } else { String::new() }),
+        _ => (String::new(), String::new()),
+    };
+    let count = viewing.count();
+    let at = viewing.at;
+    let step = move |by: isize| {
+        ui().viewing.update(|viewing| {
+            if let Some(viewing) = viewing {
+                let to = viewing.at as isize + by;
+                if (0..viewing.count() as isize).contains(&to) {
+                    viewing.at = to as usize;
+                }
+            }
+        });
+    };
+    let document = match (&message, &loose) {
+        (Some(message), _) => match &message.media {
+            Some(Media::Photo(photo)) => Some(Document::of_photo(photo, format!("photo_{}.jpg", message.id.0))),
+            Some(Media::Document(document)) => Some(document.clone()),
+            _ => None,
+        },
+        (None, Some(LoosePhoto { file, title, .. })) => {
+            let name = if title.contains('.') { title.clone() } else { format!("{title}.jpg") };
+            let full = ferrogram_core::Picture { file: file.clone(), width: 0, height: 0, tiny: None };
+            Some(Document::of_photo(&ferrogram_core::Photo { id: 0, preview: full.clone(), full, spoiler: false }, name))
+        }
+        _ => None,
+    };
+    let protected = message.as_ref().is_some_and(|message| message.protected);
+    let caption = message.as_ref().map(|message| message.body.clone()).filter(|body| !body.is_empty());
+    let video = message.as_ref().and_then(|message| message.document()).cloned();
+    let origin = message.as_ref().map(|message| (message.peer, message.id));
+    let room = (width, (height - 64.0 - if caption.is_some() { 84.0 } else { 20.0 }).max(80.0));
+    let key = message.as_ref().map_or_else(|| format!("photo {at}"), |message| message.id.0.to_string());
+    let content = match video {
+        Some(document) => rsx! { VideoPage { key, document, origin } },
+        None => {
+            let file = document.as_ref().map(|document| document.file.clone());
+            let tiny = message.as_ref().and_then(|message| match &message.media {
+                Some(Media::Photo(photo)) => ready(&photo.preview.file, 800).or_else(|| photo.preview.tiny.as_ref().map(|tiny| PictureKey::new(tiny, 0))),
+                _ => None,
+            });
+            let size = document.as_ref().map_or((0, 0), |document| (document.width, document.height));
+            rsx! { PhotoPage { key, file, small: tiny, size, room } }
+        }
+    };
+    let phone = ui().is_phone();
+    let show = message.clone();
+    let forwarded = message.clone();
+    let saved = document.clone();
+    rsx! {
+        Grid {
+            node_ref(node),
+            focusable: true,
+            background: color(VEIL),
+            row_definitions: "64,*,Auto",
+            on_key_down: move |e| match e.key {
+                KeyName::Left => { e.set_handled(true); step(-1); }
+                KeyName::Right => { e.set_handled(true); step(1); }
+                _ => {}
+            },
+            with(|grid| {
+                let grid = grid.downgrade();
+                ferrogram_client::host::after(Duration::from_millis(40), move || {
+                    if let Some(grid) = grid.upgrade() {
+                        grid.focus();
+                    }
+                });
+            }),
+            Decorator { Grid.row: 1, { content } }
+            Grid {
+                column_definitions: "*,Auto",
+                margin: (20.0, 0.0, 12.0, 0.0),
+                StackPanel {
+                    vertical_alignment: VerticalAlignment::Center,
+                    spacing: 2.0,
+                    { strong(title, Font::BODY + 0.5, LIGHT).horizontal_alignment(HorizontalAlignment::Left) }
+                    if !second.is_empty() {
+                        {
+                            line(if count > 1 { format!("{second} \u{00b7} {} of {count}", at + 1) } else { second }, Font::CAPTION, SOFT)
+                                .horizontal_alignment(HorizontalAlignment::Left)
+                        }
+                    }
+                }
+                StackPanel {
+                    Grid.column: 1,
+                    orientation: Orientation::Horizontal,
+                    vertical_alignment: VerticalAlignment::Center,
+                    spacing: 6.0,
+                    if let Some(message) = show {
+                        VeilButton {
+                            icon: icons::CHAT,
+                            tip: "Show in chat",
+                            size: 40.0,
+                            press: act(move || {
+                                ui().viewing.set(None);
+                                ui().open_message(message.key(), message.id);
+                            }),
+                        }
+                    }
+                    if !protected {
+                        if let Some(message) = forwarded {
+                            VeilButton {
+                                icon: icons::FORWARD,
+                                tip: "Forward",
+                                size: 40.0,
+                                press: act(move || {
+                                    ui().viewing.set(None);
+                                    ui().show(Dialog::Forward { from: message.peer, messages: vec![message.id] });
+                                }),
+                            }
+                        }
+                        if let Some(document) = saved {
+                            VeilButton { icon: icons::DOWNLOAD, tip: "Save", size: 40.0, press: act(move || save_document(&document, origin)) }
+                        }
+                    }
+                    VeilButton { icon: icons::CLOSE, tip: "Close", size: 40.0, press: act(|| ui().viewing.set(None)) }
+                }
+            }
+            if at > 0 {
+                Decorator {
+                    Grid.row: 1,
+                    horizontal_alignment: HorizontalAlignment::Left,
+                    vertical_alignment: VerticalAlignment::Center,
+                    margin: (if phone { 6.0 } else { 18.0 }, 0.0),
+                    VeilButton { icon: icons::LEFT, tip: "Previous", press: act(move || step(-1)) }
+                }
+            }
+            if at + 1 < count {
+                Decorator {
+                    Grid.row: 1,
+                    horizontal_alignment: HorizontalAlignment::Right,
+                    vertical_alignment: VerticalAlignment::Center,
+                    margin: (if phone { 6.0 } else { 18.0 }, 0.0),
+                    VeilButton { icon: icons::RIGHT, tip: "Next", press: act(move || step(1)) }
+                }
+            }
+            if let Some(caption) = caption {
+                ScrollViewer {
+                    Grid.row: 2,
+                    max_height: 110.0,
+                    max_width: 720.0,
+                    horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
+                    Decorator {
+                        margin: (20.0, 12.0, 20.0, 18.0),
+                        FormattedText { body: caption, look: TextLook::plain(Theme { dark: true, ..theme() }, Font::BODY + 0.5), find: String::new() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// How a picture lies in the room it has: its size before the zoom.
+fn fitted(size: (i32, i32), room: (f64, f64)) -> (f64, f64) {
+    let (width, height) = (size.0 as f64, size.1 as f64);
+    if width < 1.0 || height < 1.0 {
+        return room;
+    }
+    // Small pictures grow to no more than twice their size.
+    let part = (room.0 / width).min(room.1 / height).min(2.0);
+    (width * part, height * part)
+}
+
+/// Keeps a picture that is larger than the room from being pushed out of it.
+fn held(offset: f64, size: f64, room: f64) -> f64 {
+    let most = ((size - room) / 2.0).max(0.0);
+    offset.clamp(-most, most)
+}
+
+#[component(rerender)]
+fn PhotoPage(file: Option<FileRef>, small: Option<PictureKey>, size: (i32, i32), room: (f64, f64)) -> Element {
+    let zoom = use_signal(|| 1.0_f64);
+    let offset = use_signal(|| (0.0_f64, 0.0_f64));
+    let drag = use_hook(|| Rc::new(Cell::new(None::<(Point, (f64, f64), bool)>)));
+    let pinch = use_hook(|| Rc::new(Cell::new(None::<f64>)));
+    let node: NodeRef<ferroui_controls::Canvas> = use_hook(NodeRef::new);
+    let source = file.as_ref().and_then(|file| ready(file, 0));
+    // A photo of a profile does not tell its size before it is here.
+    let size = match (size, source.as_ref().and_then(ferrogram_controls::decoded)) {
+        ((0, _) | (_, 0), Some(bitmap)) => (bitmap.pixel_size().width, bitmap.pixel_size().height),
+        (size, _) => size,
+    };
+    let base = fitted(size, room);
+    let scale = zoom.get();
+    let (width, height) = (base.0 * scale, base.1 * scale);
+    let (x, y) = offset.get();
+    let (x, y) = (held(x, width, room.0), held(y, height, room.1));
+    // Zooms so that the point below the pointer stays where it is.
+    let zoom_to = move |to: f64, at: Point| {
+        let before = zoom.get_untracked();
+        let to = to.clamp(1.0, 8.0);
+        let (x, y) = offset.get_untracked();
+        let (px, py) = (at.x - room.0 / 2.0, at.y - room.1 / 2.0);
+        let part = to / before;
+        batch(|| {
+            zoom.set(to);
+            offset.set((held(px - (px - x) * part, base.0 * to, room.0), held(py - (py - y) * part, base.1 * to, room.1)));
+        });
+    };
+    let (pressed, moved, released) = (drag.clone(), drag.clone(), drag);
+    let (pinched, pinch_end) = (pinch.clone(), pinch);
+    rsx! {
+        Grid {
+            Canvas {
+                node_ref(node),
+                background: color(0),
+                clip_to_bounds: true,
+                on_pointer_wheel_changed: move |e| {
+                    e.set_handled(true);
+                    if let Some(canvas) = node.get() {
+                        zoom_to(zoom.get_untracked() * (1.0 + e.delta().y * 0.18).clamp(0.5, 1.6), e.get_position(Some(&canvas)));
+                    }
+                },
+                on_double_tapped: move |e| {
+                    e.set_handled(true);
+                    if let Some(canvas) = node.get() {
+                        zoom_to(if zoom.get_untracked() > 1.01 { 1.0 } else { 2.5 }, e.get_position(Some(&canvas)));
+                    }
+                },
+                on_pinch: move |e| {
+                    let start = pinched.get().unwrap_or_else(|| {
+                        let now = zoom.get_untracked();
+                        pinched.set(Some(now));
+                        now
+                    });
+                    zoom_to(start * e.scale(), Point::new(room.0 / 2.0, room.1 / 2.0));
+                },
+                on_pinch_ended: move |_| pinch_end.set(None),
+                on_pointer_pressed: move |e| {
+                    if let Some(canvas) = node.get() {
+                        pressed.set(Some((e.get_position(Some(&canvas)), offset.get_untracked(), false)));
+                    }
+                },
+                on_pointer_moved: move |e| {
+                    let (Some((start, from, _)), Some(canvas)) = (moved.get(), node.get()) else { return };
+                    let now = e.get_position(Some(&canvas));
+                    let (dx, dy) = (now.x - start.x, now.y - start.y);
+                    if dx.abs() + dy.abs() > 4.0 {
+                        moved.set(Some((start, from, true)));
+                        let scale = zoom.get_untracked();
+                        offset.set((held(from.0 + dx, base.0 * scale, room.0), held(from.1 + dy, base.1 * scale, room.1)));
+                    }
+                },
+                on_pointer_released: move |e| {
+                    let (Some((start, _, dragged)), Some(canvas)) = (released.take(), node.get()) else { return };
+                    let end = e.get_position(Some(&canvas));
+                    let scale = zoom.get_untracked();
+                    if dragged {
+                        // A swipe over a picture that is not enlarged goes to the next one.
+                        let moved = end.x - start.x;
+                        if scale <= 1.01 && moved.abs() > 70.0 {
+                            ui().viewing.update(|viewing| {
+                                if let Some(viewing) = viewing {
+                                    match moved > 0.0 {
+                                        true => viewing.at = viewing.at.saturating_sub(1),
+                                        false if viewing.at + 1 < viewing.items.len() => viewing.at += 1,
+                                        false => {}
+                                    }
+                                }
+                            });
+                        }
+                        return;
+                    }
+                    let inside = (end.x - room.0 / 2.0).abs() <= base.0 * scale / 2.0 && (end.y - room.1 / 2.0).abs() <= base.1 * scale / 2.0;
+                    if !inside {
+                        ui().viewing.set(None);
+                    }
+                },
+                Decorator {
+                    canvas_left: (room.0 - width) / 2.0 + x,
+                    canvas_top: (room.1 - height) / 2.0 + y,
+                    width,
+                    height,
+                    Picture { source, small, fit: Fit::Contain }
+                }
+            }
+            if let Some(file) = file {
+                Waiting { file, origin: None, size: 54.0 }
+            }
+        }
+    }
+}
+
+#[component(rerender)]
+fn VideoPage(document: Document, origin: Option<(PeerId, MessageId)>) -> Element {
+    let url = matches!(document.file.source, FileSource::Url(_));
+    use_hook(|| {
+        if !url && host().has_video() {
+            client().load_file(&document.file, origin);
+        }
+    });
+    let small = document.thumb.as_ref().and_then(|thumb| ready(&thumb.file, 800).or_else(|| thumb.tiny.as_ref().map(|tiny| PictureKey::new(tiny, 0))));
+    if !host().has_video() {
+        let saved = document.clone();
+        return rsx! {
+            Grid {
+                Picture { source: small, fit: Fit::Contain }
+                StackPanel {
+                    horizontal_alignment: HorizontalAlignment::Center,
+                    vertical_alignment: VerticalAlignment::Center,
+                    spacing: 12.0,
+                    Border {
+                        padding: (18.0, 12.0),
+                        corner_radius: Radius::SURFACE,
+                        background: color(0xCC10161D),
+                        { words("This video opens in your system's player.", Font::BODY, LIGHT).max_width(300.0).text_alignment(TextAlignment::Center) }
+                    }
+                    Decorator { horizontal_alignment: HorizontalAlignment::Center, WordButton { text: "Save video", icon: icons::DOWNLOAD, press: act(move || save_document(&saved, origin)) } }
+                }
+            }
+        };
+    }
+    if let Some(source) = video_source(&document) {
+        return video_place(source, matches!(document.kind, DocumentKind::Gif));
+    }
+    let file = document.file.clone();
+    rsx! {
+        Grid {
+            Picture { source: small, fit: Fit::Contain }
+            Waiting { file, origin, size: 58.0 }
+        }
+    }
+}
+
+// ---- Stories --------------------------------------------------------------------------------
+
+/// How long a picture stays.
+const STORY_SECONDS: f64 = 6.0;
+
+fn story_step(by: isize) {
+    let Some((peer, at)) = ui().story.get_untracked() else { return };
+    let client = client();
+    let next = {
+        let store = client.store.borrow();
+        let whose = store.stories.iter().position(|entry| entry.peer == peer);
+        whose.and_then(|whose| {
+            let count = store.stories[whose].stories.len() as isize;
+            let to = at as isize + by;
+            if (0..count).contains(&to) {
+                return Some((peer, to as usize));
+            }
+            let other = whose as isize + by.signum();
+            let entry = usize::try_from(other).ok().and_then(|other| store.stories.get(other))?;
+            Some((entry.peer, if by > 0 { 0 } else { entry.stories.len().saturating_sub(1) }))
+        })
+    };
+    ui().story.set(next);
+}
+
+#[component(rerender)]
+pub fn Stories() -> Element {
+    let Some((peer, at)) = ui().story.get() else { return border().is_visible(false).into_element() };
+    let found = client().read(Part::ACCOUNT, |store| {
+        let entry = store.stories.iter().find(|entry| entry.peer == peer)?;
+        entry.stories.get(at).cloned().map(|story| (story, entry.stories.len()))
+    });
+    let Some((story, count)) = found else {
+        ferrogram_client::host::after(Duration::from_millis(1), || ui().story.set(None));
+        return border().is_visible(false).into_element();
+    };
+    if !story.loaded {
+        client().complete_stories(peer);
+    }
+    rsx! { StoryPage { key: format!("{}:{}:{}", peer.0, story.id, story.loaded), peer, story, at, count } }
+}
+
+#[component(rerender)]
+fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize) -> Element {
+    let (width, height) = ui().size.get();
+    let phone = ui().is_phone();
+    let part = use_signal(|| 0.0_f64);
+    let held = use_hook(|| Rc::new(Cell::new(false)));
+    let id = story.id;
+    use_hook(move || client().saw_story(peer, id));
+    let document = match &story.media {
+        Some(Media::Document(document)) => Some(document.clone()),
+        _ => None,
+    };
+    let length = document.as_ref().map_or(STORY_SECONDS, |document| document.duration.max(2.0));
+    use_hook(|| {
+        fn tick(part: Signal<f64>, held: Rc<Cell<bool>>, waits: Rc<dyn Fn() -> bool>, length: f64) {
+            ferrogram_client::host::after(Duration::from_millis(50), move || {
+                if !part.is_alive() {
+                    return;
+                }
+                let covered = untrack(|| is_covered(true));
+                if !held.get() && !covered && !waits() {
+                    part.update(|part| *part += 0.05 / length);
+                }
+                if part.get_untracked() >= 1.0 {
+                    return story_step(1);
+                }
+                tick(part, held, waits, length);
+            });
+        }
+        // The time runs once the picture is here.
+        let file = match &story.media {
+            Some(Media::Photo(photo)) => Some(photo.full.file.clone()),
+            Some(Media::Document(document)) if !matches!(document.file.source, FileSource::Url(_)) => Some(document.file.clone()),
+            _ => None,
+        };
+        let waits: Rc<dyn Fn() -> bool> = Rc::new(move || {
+            file.as_ref().is_some_and(|file| client().file(file).with_untracked(|state| matches!(state, FileState::Away | FileState::Loading { .. })))
+        });
+        tick(part, held.clone(), waits, length);
+    });
+    let room = (width - if phone { 0.0 } else { 160.0 }, height - if phone { 0.0 } else { 48.0 });
+    let tall = room.1.min(room.0 * 16.0 / 9.0);
+    let (card_width, card_height) = if phone { (width, height) } else { (tall * 9.0 / 16.0, tall) };
+    let content = match &story.media {
+        Some(Media::Photo(photo)) => {
+            let source = ready(&photo.full.file, 0);
+            let small = ready(&photo.preview.file, 800).or_else(|| photo.preview.tiny.as_ref().map(|tiny| PictureKey::new(tiny, 0)));
+            rsx! { Picture { source, small, fit: if phone { Fit::Contain } else { Fit::Cover }, radius: CornerRadius::uniform(if phone { 0.0 } else { 12.0 }) } }
+        }
+        Some(Media::Document(document)) => rsx! { Decorator { margin: (0.0, 64.0, 0.0, 74.0), VideoPage { document: document.clone(), origin: None } } },
+        _ if !story.loaded => rsx! { Spinner {} },
+        _ => rsx! { Empty { icon: icons::PICTURE, title: "This story is not available" } },
+    };
+    let bars: Vec<Element> = (0..count)
+        .map(|index| {
+            let done = match index.cmp(&at) {
+                std::cmp::Ordering::Less => 1.0,
+                std::cmp::Ordering::Equal => part.get().clamp(0.0, 1.0),
+                std::cmp::Ordering::Greater => 0.0,
+            };
+            let each = ((card_width - 24.0) / count as f64 - 4.0).max(2.0);
+            rsx! {
+                Border {
+                    key: index as i64,
+                    height: 3.0,
+                    width: each,
+                    corner_radius: 1.5,
+                    background: color(0x66FFFFFF),
+                    Border { height: 3.0, width: (each * done).max(0.0), corner_radius: 1.5, background: color(LIGHT), horizontal_alignment: HorizontalAlignment::Left }
+                }
+            }
+        })
+        .collect();
+    let (name, mine) = client().read(Part::CHATS, |store| (store.peer_name(peer), peer.bare() == store.me && peer.is_user()));
+    let date = time::list_time(story.date, client().minute.get());
+    let caption = Some(story.caption.clone()).filter(|caption| !caption.is_empty());
+    let can_write = peer.is_user() && !mine;
+    let seen_by = match (story.views, story.reactions) {
+        (0, _) => "No views yet".to_string(),
+        (1, _) => "1 view".to_string(),
+        (views, 0) => format!("{} views", time::grouped(views)),
+        (views, 1) => format!("{} views, 1 reaction", time::grouped(views)),
+        (views, reactions) => format!("{} views, {} reactions", time::grouped(views), time::grouped(reactions)),
+    };
+    let reactions: Vec<Element> = ["\u{2764}", "\u{1F525}", "\u{1F44D}", "\u{1F602}", "\u{1F62E}", "\u{1F44F}"]
+        .into_iter()
+        .map(|emoji| {
+            rsx! {
+                Button {
+                    key: emoji,
+                    class: "veil",
+                    width: 42.0,
+                    height: 42.0,
+                    corner_radius: 21.0,
+                    on_click: move |_| {
+                        client().react_to_story(peer, id, emoji);
+                        client().say("Your reaction was sent.");
+                    },
+                    { line(emoji, 23.0, LIGHT) }
+                }
+            }
+        })
+        .collect();
+    let (down, up, out) = (held.clone(), held.clone(), held);
+    rsx! {
+        Grid {
+            background: color(VEIL),
+            on_pointer_pressed: |e| {
+                if !e.handled() {
+                    ui().story.set(None);
+                }
+            },
+            Border {
+                width: card_width,
+                height: card_height,
+                horizontal_alignment: HorizontalAlignment::Center,
+                vertical_alignment: VerticalAlignment::Center,
+                corner_radius: if phone { 0.0 } else { 12.0 },
+                clip_to_bounds: true,
+                background: color(0xFF161D26),
+                on_pointer_pressed: move |e| {
+                    e.set_handled(true);
+                    down.set(true);
+                },
+                on_pointer_released: move |_| up.set(false),
+                on_pointer_exited: move |_| out.set(false),
+                Grid {
+                    row_definitions: "Auto,*,Auto",
+                    Decorator { Grid.row_span: 3, { content } }
+                    Grid {
+                        Grid.row_span: 3,
+                        column_definitions: "*,2*",
+                        Button { class: "veil", background: color(0), opacity: 0.0, horizontal_alignment: HorizontalAlignment::Stretch, vertical_alignment: VerticalAlignment::Stretch, ToolTip.tip: "Previous", on_click: |_| story_step(-1) }
+                        Button { Grid.column: 1, class: "veil", background: color(0), opacity: 0.0, horizontal_alignment: HorizontalAlignment::Stretch, vertical_alignment: VerticalAlignment::Stretch, ToolTip.tip: "Next", on_click: |_| story_step(1) }
+                    }
+                    Border {
+                        padding: (12.0, 10.0, 8.0, 18.0),
+                        background: fade(0x99000000, 0),
+                        StackPanel {
+                            spacing: 9.0,
+                            StackPanel { orientation: Orientation::Horizontal, spacing: 4.0, { in_order(bars) } }
+                            Grid {
+                                column_definitions: "Auto,*,Auto",
+                                // The clip keeps the face above the fade: gradients are grouped, whatever their order is.
+                                Border { width: 36.0, height: 36.0, corner_radius: 18.0, clip_to_bounds: true, PeerFace { peer, size: 36.0, own: mine } }
+                                StackPanel {
+                                    Grid.column: 1,
+                                    margin: (10.0, 0.0),
+                                    vertical_alignment: VerticalAlignment::Center,
+                                    { strong(name, Font::BODY, LIGHT).horizontal_alignment(HorizontalAlignment::Left) }
+                                    { line(date, Font::CAPTION, SOFT).horizontal_alignment(HorizontalAlignment::Left) }
+                                }
+                                Decorator { Grid.column: 2, VeilButton { icon: icons::CLOSE, tip: "Close", size: 36.0, press: act(|| ui().story.set(None)) } }
+                            }
+                        }
+                    }
+                    Border {
+                        Grid.row: 2,
+                        padding: (14.0, 26.0, 14.0, 12.0),
+                        background: fade(0, 0xB3000000),
+                        StackPanel {
+                            spacing: 8.0,
+                            if let Some(caption) = caption {
+                                FormattedText { body: caption, look: TextLook::plain(Theme { dark: true, ..theme() }, Font::BODY + 0.5), find: String::new() }
+                            }
+                            if can_write {
+                                StackPanel { orientation: Orientation::Horizontal, horizontal_alignment: HorizontalAlignment::Center, { in_order(reactions) } }
+                            }
+                            if mine {
+                                Grid {
+                                    column_definitions: "*,Auto,Auto",
+                                    Button {
+                                        class: "veil",
+                                        horizontal_alignment: HorizontalAlignment::Left,
+                                        corner_radius: Radius::CONTROL,
+                                        ToolTip.tip: "Who has seen it",
+                                        on_click: move |_| ui().show(Dialog::StoryViewers(id)),
+                                        StackPanel {
+                                            orientation: Orientation::Horizontal,
+                                            spacing: 7.0,
+                                            height: 36.0,
+                                            Icon { path: icons::EYE, size: 18.0, color: LIGHT }
+                                            { line(seen_by, Font::BODY - 0.5, LIGHT) }
+                                        }
+                                    }
+                                    Decorator { Grid.column: 1, VeilButton { icon: icons::PLUS, tip: "New story", size: 36.0, press: act(new_story) } }
+                                    Decorator {
+                                        Grid.column: 2,
+                                        margin: (8.0, 0.0, 0.0, 0.0),
+                                        VeilButton {
+                                            icon: icons::TRASH,
+                                            tip: "Delete",
+                                            size: 36.0,
+                                            press: act(move || ui().ask("Delete this story?", "It will disappear for everyone.", "Delete", true, move || client().delete_story(id))),
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !phone {
+                Decorator { horizontal_alignment: HorizontalAlignment::Left, vertical_alignment: VerticalAlignment::Center, margin: (18.0, 0.0), StoryArrow { by: -1 } }
+                Decorator { horizontal_alignment: HorizontalAlignment::Right, vertical_alignment: VerticalAlignment::Center, margin: (18.0, 0.0), StoryArrow { by: 1 } }
+            }
+        }
+    }
+}
+
+#[component(rerender)]
+fn StoryArrow(by: isize) -> Element {
+    rsx! {
+        VeilButton {
+            icon: if by < 0 { icons::LEFT } else { icons::RIGHT },
+            tip: if by < 0 { "Previous" } else { "Next" },
+            press: act(move || story_step(by)),
+        }
+    }
+}
+
+/// A fade from one colour above to another one below.
+fn fade(top: u32, bottom: u32) -> ferroui_view::LinearGradient {
+    linear_gradient(&[(0.0, color(top)), (1.0, color(bottom))]).vertical()
+}
+
+/// What a file waits for, as a round button: a press loads it again or stops it.
+#[component(rerender)]
+fn Waiting(file: FileRef, origin: Option<(PeerId, MessageId)>, #[prop(default = 56.0)] size: f64, #[prop(default = 0x99000000)] surface: u32) -> Element {
+    let state = client().file(&file).get();
+    let (progress, icon) = match &state {
+        FileState::Ready(_) => return border().is_visible(false).into_element(),
+        FileState::Loading { .. } => (state.progress(), icons::CLOSE),
+        FileState::Failed(_) => (None, icons::REFRESH),
+        FileState::Away => (None, icons::DOWNLOAD),
+    };
+    rsx! {
+        Button {
+            class: "veil",
+            corner_radius: size / 2.0,
+            horizontal_alignment: HorizontalAlignment::Center,
+            vertical_alignment: VerticalAlignment::Center,
+            ToolTip.tip: if progress.is_some() { "Stop" } else { "Load" },
+            on_click: move |_| match client().file(&file).get_untracked() {
+                FileState::Loading { .. } => client().cancel_file(&file),
+                _ => client().load_file(&file, origin),
+            },
+            TransferMark { progress, icon, size, surface }
+        }
+    }
+}
+
+// ---- Files ----------------------------------------------------------------------------------
+
+/// The longest text that is shown.
+const LONGEST_TEXT: usize = 3 * 1024 * 1024;
+
+/// Reads a file as text, unless it is something else.
+fn read_text(bytes: &[u8]) -> Option<(String, bool)> {
+    let cut = bytes.len() > LONGEST_TEXT;
+    let bytes = &bytes[..bytes.len().min(LONGEST_TEXT)];
+    if bytes.iter().take(4096).any(|byte| *byte == 0) {
+        return None;
+    }
+    Some((String::from_utf8_lossy(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes)).into_owned(), cut))
+}
+
+/// The preview of a file, in a tab or over the window of a phone.
+#[component(rerender)]
+pub fn FilePreview(id: String) -> Element {
+    let theme = theme();
+    let p = theme.palette();
+    let known = use_hook(|| ui().document(&id));
+    let source = use_signal(|| false);
+    let wrap = use_signal(|| false);
+    let size = use_signal(|| 13.0_f64);
+    let text = use_signal(|| None::<Rc<(String, bool)>>);
+    let Some((document, origin)) = known else {
+        return rsx! { Empty { icon: icons::FILE, title: "This file is no longer open" } };
+    };
+    let kind = document.preview_kind();
+    let state = client().file(&document.file).get();
+    let blob = state.blob().cloned();
+    if text.with_untracked(Option::is_none) && matches!(kind, PreviewKind::Code | PreviewKind::Markdown) {
+        if let Some(read) = blob.as_ref().and_then(|blob| read_text(&blob.0)) {
+            text.set(Some(Rc::new(read)));
+        }
+    }
+    let read = text.get();
+    let as_document = kind == PreviewKind::Markdown && !source.get();
+    let content = match (&blob, kind, &read) {
+        (Some(_), PreviewKind::Markdown, Some(read)) if as_document => rsx! {
+            ScrollViewer {
+                horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
+                Border { max_width: 860.0, padding: (24.0, 18.0, 24.0, 40.0), MarkdownView { markdown: read.0.clone(), theme, font_size: size.get() + 1.5 } }
+            }
+        },
+        (Some(_), PreviewKind::Code | PreviewKind::Markdown, Some(read)) => {
+            let language = match kind {
+                PreviewKind::Markdown => "markdown",
+                _ => code_language(&document.name).unwrap_or("plaintext"),
+            };
+            rsx! { CodeView { code: read.0.clone(), language: language.to_string(), theme, word_wrap: wrap.get(), font_size: size.get() } }
+        }
+        (Some(blob), PreviewKind::Pdf, _) if host().has_documents() => {
+            let bytes = blob.0.clone();
+            let surface: Rc<dyn Fn() -> Overlay> = Rc::new(move || {
+                let bytes = bytes.clone();
+                Overlay {
+                    show: Rc::new(move |bounds| host().document_show(bytes.clone(), "application/pdf", bounds)),
+                    moved: Rc::new(|bounds| host().document_move(bounds)),
+                    hide: Rc::new(|| host().document_hide()),
+                }
+            });
+            let phone = ui().is_phone();
+            rsx! { HostPlace { surface, viewer: phone } }
+        }
+        (Some(blob), ..) => {
+            let saved = document.clone();
+            let (opened, bytes) = (document.clone(), blob.0.clone());
+            rsx! {
+                StackPanel {
+                    vertical_alignment: VerticalAlignment::Center,
+                    spacing: 14.0,
+                    Empty { icon: icons::FILE, title: document.name.clone(), text: "No preview is available for this file." }
+                    StackPanel {
+                        orientation: Orientation::Horizontal,
+                        horizontal_alignment: HorizontalAlignment::Center,
+                        spacing: 8.0,
+                        WordButton {
+                            text: "Open",
+                            icon: icons::OPEN,
+                            press: act(move || {
+                                if !host().open_file(&opened.name, &opened.mime, bytes.clone()) {
+                                    save_document(&opened, origin);
+                                }
+                            }),
+                        }
+                        WordButton { text: "Save", icon: icons::DOWNLOAD, look: "soft", press: act(move || save_document(&saved, origin)) }
+                    }
+                }
+            }
+        }
+        (None, ..) => {
+            let file = document.file.clone();
+            rsx! {
+                StackPanel {
+                    vertical_alignment: VerticalAlignment::Center,
+                    spacing: 14.0,
+                    Waiting { file, origin, size: 56.0, surface: p.accent_fill }
+                    { line(time::file_size(document.file.size), Font::CAPTION, p.text_secondary).horizontal_alignment(HorizontalAlignment::Center) }
+                }
+            }
+        }
+    };
+    let texts = read.is_some();
+    let phone = ui().is_phone();
+    let (copied, saved, closed) = (read.clone(), document.clone(), id.clone());
+    let cut = read.as_ref().is_some_and(|read| read.1);
+    let detail = match document.file.size {
+        0 => String::new(),
+        size => time::file_size(size),
+    };
+    rsx! {
+        Grid {
+            background: color(p.surface_bg),
+            row_definitions: "Auto,Auto,*",
+            Border {
+                height: 52.0,
+                background: color(p.header_bg),
+                border_brush: color(p.divider),
+                border_thickness: (0.0, 0.0, 0.0, 1.0),
+                padding: (if phone { 6.0 } else { 16.0 }, 0.0, 8.0, 0.0),
+                Grid {
+                    column_definitions: "Auto,*,Auto",
+                    if phone {
+                        IconButton { icon: icons::BACK, tip: "Back", press: act(move || ui().close_document(&closed)) }
+                    }
+                    StackPanel {
+                        Grid.column: 1,
+                        vertical_alignment: VerticalAlignment::Center,
+                        margin: (if phone { 6.0 } else { 0.0 }, 0.0, 8.0, 0.0),
+                        { strong(document.name.clone(), Font::BODY, p.text_primary).horizontal_alignment(HorizontalAlignment::Left) }
+                        { line(detail, Font::CAPTION, p.text_secondary).horizontal_alignment(HorizontalAlignment::Left) }
+                    }
+                    StackPanel {
+                        Grid.column: 2,
+                        orientation: Orientation::Horizontal,
+                        vertical_alignment: VerticalAlignment::Center,
+                        if kind == PreviewKind::Markdown && texts {
+                            IconButton { icon: if source.get() { icons::EYE } else { icons::CODE }, tip: if source.get() { "Show preview" } else { "Show source" }, press: act(move || source.update(|on| *on = !*on)) }
+                        }
+                        if texts {
+                            if !as_document {
+                                IconButton { icon: icons::KEYBOARD, tip: "Word wrap", active: wrap.get(), press: act(move || wrap.update(|on| *on = !*on)) }
+                            }
+                            if !phone {
+                                TextSize { size }
+                            }
+                            IconButton {
+                                icon: icons::COPY,
+                                tip: "Copy all",
+                                press: act(move || {
+                                    if let Some(read) = &copied {
+                                        client().copy(&read.0, "The text");
+                                    }
+                                }),
+                            }
+                        }
+                        IconButton { icon: icons::DOWNLOAD, tip: "Save", press: act(move || save_document(&saved, origin)) }
+                        if let Some((peer, message)) = origin {
+                            IconButton {
+                                icon: icons::CHAT,
+                                tip: "Show in chat",
+                                press: act(move || {
+                                    if ui().is_phone() {
+                                        ui().file.set(None);
+                                    }
+                                    ui().open_message(ThreadKey::chat(peer), message);
+                                }),
+                            }
+                        }
+                    }
+                }
+            }
+            if cut {
+                Border {
+                    Grid.row: 1,
+                    background: color(p.accent_subtle),
+                    padding: (16.0, 6.0),
+                    { line(format!("Only the first {} are shown.", time::file_size(LONGEST_TEXT as i64)), Font::CAPTION, p.text_primary) }
+                }
+            }
+            Decorator { Grid.row: 2, { content } }
+        }
+    }
+}
+
+/// Makes the text of a preview smaller and larger.
+#[component(rerender)]
+fn TextSize(size: Signal<f64>) -> Element {
+    let p = theme().palette();
+    let sign = |sign: &'static str, tip: &'static str, by: f64| {
+        rsx! {
+            Button {
+                class: "plain",
+                width: 36.0,
+                height: 36.0,
+                corner_radius: 18.0,
+                ToolTip.tip: tip,
+                on_click: move |_| size.update(|size| *size = (*size + by).clamp(10.0, 22.0)),
+                { strong(sign, if by < 0.0 { 12.5 } else { 16.5 }, p.text_secondary) }
+            }
+        }
+    };
+    let buttons = vec![sign("A", "Smaller text", -1.0), sign("A", "Larger text", 1.0)];
+    rsx! { StackPanel { orientation: Orientation::Horizontal, { in_order(buttons) } } }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_fit_the_room_and_stay_in_it() {
+        assert_eq!(fitted((1000, 500), (500.0, 500.0)), (500.0, 250.0));
+        assert_eq!(fitted((100, 100), (1000.0, 1000.0)), (200.0, 200.0));
+        assert_eq!(held(80.0, 100.0, 200.0), 0.0);
+        assert_eq!(held(80.0, 300.0, 200.0), 50.0);
+    }
+
+    #[test]
+    fn text_is_told_from_other_files() {
+        assert_eq!(read_text(b"fn main() {}"), Some(("fn main() {}".into(), false)));
+        assert_eq!(read_text(b"PK\x03\x04\x00\x00"), None);
+    }
+}

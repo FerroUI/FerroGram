@@ -2,17 +2,32 @@
 <html lang="en">
 
 <head>
-    <title>FerroGram — Telegram Client for FerroUI ProGPU</title>
+    <title>FerroGram</title>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-title" content="FerroGram">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <meta name="theme-color" content="#111620">
-    <meta name="description" content="Full-featured mobile & desktop Telegram client built with FerroUI declarative Rust, pure-Rust MTProto 2.0, ProGPU WebGPU, WinUI 3 NavigationView, FerroDock, TreeDataGrid, FerroText, Markdown, and PDF Viewer.">
+    <meta name="color-scheme" content="light dark">
+    <meta name="theme-color" content="#e9edf0" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#0f161e" media="(prefers-color-scheme: dark)">
+    <meta name="referrer" content="no-referrer">
+    <meta name="description" content="A Telegram client written in Rust. It runs in the browser, talks to Telegram directly and draws with WebGPU.">
+    <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <link rel="stylesheet" href="./app.css" />
+    <script>
+        // The splash has the colours of the chosen theme, when it is not the one of the system.
+        try {
+            const saved = JSON.parse(localStorage.getItem("ferrogram_settings_v1"))?.theme;
+            const theme = (new URLSearchParams(location.search).get("theme") ?? saved ?? "").toLowerCase();
+            if (theme === "light" || theme === "dark") { document.documentElement.dataset.theme = theme; }
+        } catch { }
+    </script>
     <link rel="modulepreload" href="./main.js" />
+    <link rel="modulepreload" href="./host.js" />
+    <link rel="modulepreload" href="./glyphs.js" />
     <link rel="modulepreload" href="./ferrogram-browser.js" />
     <link rel="modulepreload" href="./ferroui.js" />
     <link rel="modulepreload" href="./ferroui-loader.js" />
@@ -21,25 +36,24 @@
 
 <body>
 <div id="out">
-    <div class="ferroui-splash">
-        <div class="ferroui-splash-inner">
-            <svg width="56" height="56" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-                <defs>
-                    <linearGradient id="fg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-                        <stop offset="0%" stop-color="#38BDF8" />
-                        <stop offset="100%" stop-color="#0088CC" />
-                    </linearGradient>
-                </defs>
-                <rect width="64" height="64" rx="16" fill="url(#fg-grad)" />
-                <path d="M16 32.5L47.5 19.5L41.5 46L30.5 37.5L24.5 43L25.5 34.5L42 23.5L23.5 33.5L16 32.5Z" fill="#FFFFFF" />
-            </svg>
-            <div>
-                <h2>FerroGram</h2>
-                <p>Booting MTProto 2.0 · ProGPU WebGPU · WinUI 3&hellip;</p>
-            </div>
-        </div>
+    <div class="ferroui-splash" role="status">
+        <svg width="88" height="88" viewBox="0 0 64 64" aria-hidden="true">
+            <defs>
+                <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0" stop-color="#38bdf8" />
+                    <stop offset="1" stop-color="#0088cc" />
+                </linearGradient>
+            </defs>
+            <rect width="64" height="64" rx="16" fill="url(#sky)" />
+            <path d="M16 32.5L47.5 19.5L41.5 46L30.5 37.5L24.5 43L25.5 34.5L42 23.5L23.5 33.5L16 32.5Z" fill="#fff" />
+        </svg>
+        <h1>FerroGram</h1>
+        <div class="bar"><i></i></div>
+        <p id="progress" hidden></p>
+        <noscript><p>FerroGram needs JavaScript and WebAssembly.</p></noscript>
     </div>
 </div>
+<div class="drop" aria-hidden="true"><span>Drop the files to send them</span></div>
 <script type="module" src="./main.js"></script>
 </body>
 

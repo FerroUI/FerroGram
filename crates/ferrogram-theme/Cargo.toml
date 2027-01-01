@@ -1,6 +1,6 @@
 [package]
 name = "ferrogram-theme"
-description = "Custom WinUI 3-based modern design system and unified FerroDock/TreeDataGrid/Markdown/PDF theme bridge for FerroGram"
+description = "The colours, sizes and style classes of FerroGram on the WinUI 3 theme"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,8 +12,6 @@ publish = false
 ferroui-base = { workspace = true }
 ferroui-controls = { workspace = true }
 ferroui-controls-markdown = { workspace = true }
-ferroui-controls-pdf = { workspace = true }
-ferroui-controls-treedatagrid = { workspace = true }
 ferroui-themes-winui = { path = "../../FerroUI/src/FerroUI.Themes.WinUI", default-features = false }
 ferroui-view = { workspace = true }
 ferrodock = { workspace = true, features = ["fluent"] }

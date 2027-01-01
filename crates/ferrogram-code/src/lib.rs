@@ -1,10 +1,7 @@
-//! Declarative FerroText (`ferroui-edit::TextEditor` + `ferroui-textmate`) reusable code editor
-//! control and interactive workbench for FerroGram.
+//! A view of source code: line numbers, folding and the colours of a grammar.
 
-use ferrogram_theme::{Radius, ThemePalette, ThemePreset};
-use ferroui_base::interactivity::RoutingStrategies;
-use ferroui_base::layout::{Orientation, VerticalAlignment};
-use ferroui_base::media::{FontFamily, FontWeight};
+use ferrogram_theme::{Palette, Theme};
+use ferroui_base::media::FontFamily;
 use ferroui_base::{ferro_thread_local, Ref};
 use ferroui_edit::{TextDocument, TextEditor};
 use ferroui_textmate::{BundledCatalog, Registry, ThemeName};
@@ -12,24 +9,6 @@ use ferroui_view::prelude::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-
-/// Supported curated languages exposed in the FerroText toolbar selector.
-pub const FEATURED_LANGUAGES: &[(&str, &str)] = &[
-    ("rust", "Rust"),
-    ("typescript", "TypeScript"),
-    ("javascript", "JavaScript"),
-    ("python", "Python"),
-    ("csharp", "C#"),
-    ("json", "JSON"),
-    ("markdown", "Markdown"),
-    ("html", "HTML"),
-    ("css", "CSS"),
-    ("sql", "SQL"),
-    ("yaml", "YAML"),
-    ("shellscript", "Shell"),
-    ("go", "Go"),
-    ("cpp", "C++"),
-];
 
 /// Shared cached TextMate grammar catalog & registry on the UI thread.
 pub struct SharedTextMate {
@@ -88,36 +67,30 @@ pub fn normalize_language_id(lang: &str, filename: &str) -> String {
         "sh" => "shellscript".to_string(),
         "go" => "go".to_string(),
         "cpp" | "cc" | "h" => "cpp".to_string(),
-        _ => "rust".to_string(),
+        "xml" | "xaml" | "svg" | "plist" => "xml".to_string(),
+        "java" | "kt" | "swift" | "toml" | "ini" | "php" | "rb" | "lua" | "dart" | "c" | "ps1" | "bat" => ext,
+        _ => "plaintext".to_string(),
     }
 }
 
-/// Applies TextMate syntax highlighting, code folding, and WinUI 3 palette brushes onto a `TextEditor`.
-pub fn configure_editor_theme_and_grammar(
-    editor: &TextEditor,
-    language_id: &str,
-    theme: ThemePreset,
-    show_line_numbers: bool,
-    word_wrap: bool,
-    font_size: f64,
-    read_only: bool,
-) {
+/// Gives an editor the colours of the theme and the grammar of a language.
+fn dress(editor: &TextEditor, language_id: &str, theme: Theme, word_wrap: bool, font_size: f64) {
     let p = theme.palette();
-    editor.set_show_line_numbers(show_line_numbers);
+    editor.set_show_line_numbers(true);
     editor.set_word_wrap(word_wrap);
     editor.set_font_size(font_size);
-    editor.set_is_read_only(read_only);
+    editor.set_is_read_only(true);
     editor.set_font_family(
         FontFamily::parse("fonts:FerroGram#Noto Mono")
             .unwrap_or_else(|_| FontFamily::new("monospace")),
     );
-    editor.set_background(Some(ThemePalette::brush(p.code_bg)));
-    editor.set_foreground(Some(ThemePalette::brush(p.text_primary)));
-    editor.set_line_numbers_foreground(Some(ThemePalette::brush(p.text_tertiary)));
-    editor.set_selection_brush(Some(ThemePalette::brush(p.selection_bg)));
+    editor.set_background(Some(Palette::brush(p.code_bg)));
+    editor.set_foreground(Some(Palette::brush(p.text_primary)));
+    editor.set_line_numbers_foreground(Some(Palette::brush(p.text_tertiary)));
+    editor.set_selection_brush(Some(Palette::brush(p.selection_bg)));
 
     if let Ok(tm) = shared_textmate() {
-        let tm_theme_name = if theme.is_dark() {
+        let tm_theme_name = if theme.dark {
             ThemeName::DarkPlus
         } else {
             ThemeName::LightPlus
@@ -125,7 +98,6 @@ pub fn configure_editor_theme_and_grammar(
         if let Some(lang) = tm
             .catalog
             .language_by_id(language_id)
-            .or_else(|| tm.catalog.language_by_id("rust"))
         {
             if let (Some(scope), Ok(tm_theme)) =
                 (lang.scope_name.as_deref(), tm.catalog.theme(tm_theme_name))
@@ -175,359 +147,32 @@ pub fn configure_editor_theme_and_grammar(
     }
 }
 
-/// Callback invoked when the user clicks "Send to Chat" from the FerroText workbench.
-#[derive(Clone)]
-pub struct CodeActionCallback(pub Rc<dyn Fn(String, String, String)>);
-
-impl PartialEq for CodeActionCallback {
-    fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-/// Callback invoked whenever the editor text changes (used by live Markdown split editor).
-#[derive(Clone)]
-pub struct TextChangedCallback(pub Rc<dyn Fn(String)>);
-
-impl PartialEq for TextChangedCallback {
-    fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-/// Reusable bare declarative FerroText editor (`ferroui-edit::TextEditor`) suitable for embedding
-/// inside split Markdown editors, message composers, or custom developer panes.
+/// Shows a file of source code. It can be selected and copied, not changed.
 #[component(rerender)]
-pub fn FerroTextSurface(
-    doc_key: String,
-    initial_code: String,
+pub fn CodeView(
+    code: String,
     language: String,
-    theme: ThemePreset,
-    #[prop(default = true)] show_line_numbers: bool,
+    theme: Theme,
     #[prop(default = false)] word_wrap: bool,
     #[prop(default = 13.0)] font_size: f64,
-    #[prop(default = false)] read_only: bool,
-    on_text_changed: Option<TextChangedCallback>,
 ) -> Element {
     let editor: Ref<TextEditor> = use_hook(|| {
         ferroui_edit::register_types();
-        let ed = TextEditor::new();
-        let mut opts = ed.options();
-        opts.auto_indent_on_paste = true;
-        ed.set_options(opts);
-        ed
+        TextEditor::new()
     });
-
-    // Track last applied document key & config so we don't clobber user edits on rerender.
-    let applied_key = use_hook(|| Rc::new(RefCell::new(String::new())));
-    let applied_style = use_hook(|| {
-        Rc::new(RefCell::new((
-            String::new(),
-            ThemePreset::TelegramCobalt,
-            false,
-            false,
-            0u32,
-            false,
-        )))
-    });
-    let change_cb_slot = use_hook(|| Rc::new(RefCell::new(on_text_changed.clone())));
-    *change_cb_slot.borrow_mut() = on_text_changed.clone();
-
-    let wired_events = use_hook(|| Rc::new(RefCell::new(false)));
-    if !*wired_events.borrow() {
-        *wired_events.borrow_mut() = true;
-        let ed_weak = editor.downgrade();
-        let slot = change_cb_slot.clone();
-        let _ = editor.add_handler_with(
-            TextEditor::text_changed_event(),
-            move |_, _| {
-                if let (Some(ed), Some(cb)) = (ed_weak.upgrade(), slot.borrow().as_ref()) {
-                    (cb.0)(ed.text());
-                }
-            },
-            RoutingStrategies::BUBBLE,
-            false,
-        );
+    let shown = use_hook(|| RefCell::new(None::<String>));
+    let dressed = use_hook(|| RefCell::new(None::<(String, Theme, bool, u32)>));
+    if shown.borrow().as_deref() != Some(code.as_str()) {
+        editor.set_document(TextDocument::from_text(&code));
+        *shown.borrow_mut() = Some(code);
+        *dressed.borrow_mut() = None;
     }
-
-    if *applied_key.borrow() != doc_key {
-        *applied_key.borrow_mut() = doc_key.clone();
-        editor.set_document(TextDocument::from_text(&initial_code));
-        // Force style & grammar re-application after setting new document
-        applied_style.borrow_mut().0.clear();
+    let look = (language, theme, word_wrap, (font_size * 10.0) as u32);
+    if dressed.borrow().as_ref() != Some(&look) {
+        dress(&editor, &look.0, theme, word_wrap, font_size);
+        *dressed.borrow_mut() = Some(look);
     }
-
-    let style_sig = (
-        language.clone(),
-        theme,
-        show_line_numbers,
-        word_wrap,
-        (font_size * 10.0) as u32,
-        read_only,
-    );
-    if *applied_style.borrow() != style_sig {
-        *applied_style.borrow_mut() = style_sig;
-        configure_editor_theme_and_grammar(
-            &editor,
-            &language,
-            theme,
-            show_line_numbers,
-            word_wrap,
-            font_size,
-            read_only,
-        );
-    }
-
     Element::Existing(editor.upcast())
-}
-
-/// Full-featured declarative **FerroText Code Workbench** component with language switcher,
-/// line numbers/wrap/font controls, live line/character stats, and "Send Code to Chat" integration.
-#[component(rerender)]
-pub fn CodeWorkbenchView(
-    doc_id: String,
-    filename: String,
-    initial_language: String,
-    initial_code: String,
-    theme: ThemePreset,
-    on_send_to_chat: Option<CodeActionCallback>,
-) -> Element {
-    let p = theme.palette();
-
-    let last_doc = use_signal(|| doc_id.clone());
-    let active_lang = use_signal(|| normalize_language_id(&initial_language, &filename));
-    let current_code = use_signal(|| initial_code.clone());
-    let show_lines = use_signal(|| true);
-    let word_wrap = use_signal(|| false);
-    let font_size = use_signal(|| 13.5_f64);
-    let sent_flash = use_signal(|| false);
-    let panel_width = use_signal(|| 0_i32);
-
-    if last_doc.get() != doc_id {
-        last_doc.set(doc_id.clone());
-        active_lang.set(normalize_language_id(&initial_language, &filename));
-        current_code.set(initial_code.clone());
-        sent_flash.set(false);
-    }
-
-    let is_narrow = panel_width.get() > 0 && panel_width.get() < 560;
-    let lang_now = active_lang.get();
-    let code_snapshot = current_code.get();
-    let line_count = code_snapshot.lines().count().max(1);
-    let char_count = code_snapshot.chars().count();
-
-    let on_change = TextChangedCallback(Rc::new(move |updated: String| {
-        current_code.set(updated);
-        sent_flash.set(false);
-    }));
-
-    rsx! {
-        Grid {
-            row_definitions: [auto(), star(1.0), auto()],
-            background: ThemePalette::color(p.code_bg),
-            on_size_changed: move |args| {
-                let w = args.new_size().width.floor() as i32;
-                if w > 120 && (panel_width.get() - w).abs() >= 4 {
-                    panel_width.set(w);
-                }
-            },
-
-            // ── FerroText Fluent 2 Responsive Toolbar ────────────────────────────────────────
-            Border {
-                Grid.row: 0,
-                background: ThemePalette::color(p.header_bg),
-                border_brush: ThemePalette::color(p.divider),
-                border_thickness: (0.0, 0.0, 0.0, 1.0),
-                padding: if is_narrow { (10.0, 7.0) } else { (12.0, 8.0) },
-                StackPanel {
-                    spacing: 6.0,
-                    Grid {
-                        column_definitions: [star(1.0), auto()],
-                        Border {
-                            Grid.column: 0,
-                            clip_to_bounds: true,
-                            vertical_alignment: VerticalAlignment::Center,
-                            StackPanel {
-                                orientation: Orientation::Horizontal,
-                                spacing: 7.0,
-                                vertical_alignment: VerticalAlignment::Center,
-                                Border {
-                                    background: ThemePalette::color(p.accent_subtle),
-                                    corner_radius: Radius::MICRO,
-                                    padding: (6.0, 2.0),
-                                    TextBlock {
-                                        text: "IDE",
-                                        foreground: ThemePalette::color(p.accent_light),
-                                        font_weight: FontWeight::Bold,
-                                        font_size: 10.0,
-                                    }
-                                }
-                                TextBlock {
-                                    text: filename.clone(),
-                                    foreground: ThemePalette::color(p.text_primary),
-                                    font_weight: FontWeight::SemiBold,
-                                    font_size: 13.0,
-                                    vertical_alignment: VerticalAlignment::Center,
-                                }
-                            }
-                        }
-
-                        if let Some(cb) = on_send_to_chat.clone() {
-                            Button {
-                                Grid.column: 1,
-                                class: "fg-accent",
-                                margin: (8.0, 0.0, 0.0, 0.0),
-                                min_height: 30.0,
-                                padding: (12.0, 4.0),
-                                font_size: 11.5,
-                                font_weight: FontWeight::SemiBold,
-                                on_click: {
-                                    let fname = filename.clone();
-                                    let lang = lang_now.clone();
-                                    move |_| {
-                                        (cb.0)(fname.clone(), lang.clone(), current_code.get());
-                                        sent_flash.set(true);
-                                    }
-                                },
-                                if sent_flash.get() { "✓ Sent" } else { "Send to Chat" }
-                            }
-                        }
-                    }
-
-                    // Row 2: Language controls + editor toggles (single clean row on 390px/430px mobile!)
-                    WrapPanel {
-                        orientation: Orientation::Horizontal,
-                        vertical_alignment: VerticalAlignment::Center,
-                        for lang_pair in &FEATURED_LANGUAGES[..5] {
-                            Button {
-                                key: lang_pair.0,
-                                class: if lang_now == lang_pair.0 { "fg-pill-active" } else { "fg-ghost" },
-                                min_height: 26.0,
-                                padding: if is_narrow { (6.0, 2.0) } else { (8.0, 2.0) },
-                                margin: (0.0, 0.0, if is_narrow { 3.0 } else { 4.0 }, 2.0),
-                                font_size: 11.0,
-                                on_click: move |_| active_lang.set(lang_pair.0.to_string()),
-                                {
-                                    if is_narrow {
-                                        match lang_pair.0 {
-                                            "typescript" => "TS",
-                                            "javascript" => "JS",
-                                            "python" => "Py",
-                                            _ => lang_pair.1,
-                                        }
-                                    } else {
-                                        lang_pair.1
-                                    }
-                                }
-                            }
-                        }
-                        Border {
-                            width: 1.0,
-                            height: 15.0,
-                            background: ThemePalette::color(p.divider),
-                            margin: if is_narrow { (3.0, 0.0, 5.0, 2.0) } else { (4.0, 0.0, 8.0, 2.0) },
-                            vertical_alignment: VerticalAlignment::Center,
-                        }
-                        Button {
-                            class: if show_lines.get() { "fg-pill-active" } else { "fg-pill" },
-                            min_height: 26.0,
-                            padding: if is_narrow { (7.0, 2.0) } else { (8.0, 2.0) },
-                            margin: (0.0, 0.0, 3.0, 2.0),
-                            font_size: 11.0,
-                            on_click: move |_| show_lines.update(|v| *v = !*v),
-                            "Lines"
-                        }
-                        Button {
-                            class: if word_wrap.get() { "fg-pill-active" } else { "fg-pill" },
-                            min_height: 26.0,
-                            padding: if is_narrow { (7.0, 2.0) } else { (8.0, 2.0) },
-                            margin: (0.0, 0.0, 3.0, 2.0),
-                            font_size: 11.0,
-                            on_click: move |_| word_wrap.update(|v| *v = !*v),
-                            "Wrap"
-                        }
-                        Button {
-                            class: "fg-ghost",
-                            min_height: 26.0,
-                            padding: (5.0, 2.0),
-                            margin: (0.0, 0.0, 2.0, 2.0),
-                            font_size: 11.0,
-                            on_click: move |_| font_size.update(|s| *s = (*s - 1.0).max(10.0)),
-                            "A−"
-                        }
-                        Button {
-                            class: "fg-ghost",
-                            min_height: 26.0,
-                            padding: (5.0, 2.0),
-                            margin: (0.0, 0.0, 0.0, 2.0),
-                            font_size: 11.0,
-                            on_click: move |_| font_size.update(|s| *s = (*s + 1.0).min(22.0)),
-                            "A+"
-                        }
-                    }
-                }
-            }
-
-            // ── Native FerroText (ferroui-edit::TextEditor + TextMate) ──────────────────────
-            Border {
-                Grid.row: 1,
-                background: ThemePalette::color(p.code_bg),
-                FerroTextSurface {
-                    doc_key: doc_id,
-                    initial_code: initial_code,
-                    language: lang_now.clone(),
-                    theme: theme,
-                    show_line_numbers: show_lines.get(),
-                    word_wrap: word_wrap.get(),
-                    font_size: font_size.get(),
-                    read_only: false,
-                    on_text_changed: Some(on_change),
-                }
-            }
-
-            // ── FerroText Status Strip ───────────────────────────────────────────────────────
-            Border {
-                Grid.row: 2,
-                background: ThemePalette::color(p.header_bg),
-                border_brush: ThemePalette::color(p.divider),
-                border_thickness: (0.0, 1.0, 0.0, 0.0),
-                padding: (12.0, 5.0),
-                Grid {
-                    column_definitions: [star(1.0), auto()],
-                    Border {
-                        Grid.column: 0,
-                        clip_to_bounds: true,
-                        StackPanel {
-                            orientation: Orientation::Horizontal,
-                            spacing: 10.0,
-                            TextBlock {
-                                text: format!("TextMate · {}", lang_now.to_uppercase()),
-                                foreground: ThemePalette::color(p.accent_light),
-                                font_size: 10.5,
-                                font_weight: FontWeight::SemiBold,
-                            }
-                            TextBlock {
-                                text: format!("{line_count} lines · {char_count} chars"),
-                                foreground: ThemePalette::color(p.text_secondary),
-                                font_size: 10.5,
-                            }
-                        }
-                    }
-                    StackPanel {
-                        Grid.column: 1,
-                        orientation: Orientation::Horizontal,
-                        spacing: 10.0,
-                        margin: (10.0, 0.0, 0.0, 0.0),
-                        TextBlock {
-                            text: format!("UTF-8 · {}pt · Fold", font_size.get()),
-                            foreground: ThemePalette::color(p.text_tertiary),
-                            font_size: 10.5,
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -535,11 +180,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalizes_languages_and_extensions() {
+    fn languages_are_found_by_name_and_by_file() {
         assert_eq!(normalize_language_id("rs", "main.rs"), "rust");
         assert_eq!(normalize_language_id("", "shader.wgsl"), "rust");
         assert_eq!(normalize_language_id("", "index.tsx"), "typescript");
         assert_eq!(normalize_language_id("C#", "App.cs"), "csharp");
         assert_eq!(normalize_language_id("md", "README.md"), "markdown");
+        assert_eq!(normalize_language_id("", "notes.txt"), "plaintext");
     }
 }

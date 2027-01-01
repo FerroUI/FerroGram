@@ -1,7 +1,7 @@
 name: CI
 
-# Build, tests, ProGPU browser site, headless Chrome verification, and GitHub Pages deployment
-# via FerroUI's shared application workflow (FerroUI/docs/apps.md).
+# Tests, the site, its check in a headless Chrome and the deployment to GitHub Pages, with the shared
+# application workflow of FerroUI (FerroUI/docs/apps.md).
 
 on:
   push:
@@ -30,8 +30,9 @@ jobs:
       test: |
         -p ferrogram-mtproto
         -p ferrogram-core
+        -p ferrogram-client
         -p ferrogram-theme
-        -p ferrogram-pdf
+        -p ferrogram-controls
         -p ferrogram-code
         -p ferrogram-markdown
         -p ferrogram-dock
@@ -40,10 +41,9 @@ jobs:
         -p ferrogram-desktop
         -p ferrogram-browser
       browser-package: ferrogram-browser
-      # GitHub Pages compresses with gzip only: package the ProGPU module as Brotli-11
-      # (`ferrogram_browser.wasm.br`), streamed & decoded by ferroui-loader.js.
+      # GitHub Pages compresses with gzip only, so the module is a brotli file that the loader decodes.
       browser-brotli: true
-      # Guarantee the browser graph stays strictly ProGPU-only (zero Skia, Vello, HarfBuzz, or wgpu).
+      # ProGPU stays the only renderer of the site.
       browser-script: bash scripts/check-renderer.sh wasm32-unknown-emscripten
       smoke: true
       browser-tests-setup: ':'

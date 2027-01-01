@@ -1,18 +1,17 @@
-//! `ferrogram-mtproto`: Pure-Rust Telegram MTProto 2.0 protocol, cryptographic engine,
-//! Layer 222 schema-driven TL codec, Obfuscated2 framing, and ISO/IEC 18004 QR Code generator.
-//!
-//! Designed for both native desktop (TCP port 443) and WebAssembly browser
-//! (`wss://*.web.telegram.org/apiws`) with zero native OpenSSL or heavy crypto crate bloat.
+//! The MTProto 2.0 protocol of Telegram in Rust: the exchange of keys, encrypted messages, the schema
+//! of layer 222, the obfuscated transport for TCP and web sockets, the second password and QR codes.
 
+pub mod build;
 pub mod client;
 pub mod crypto;
 pub mod obfuscated;
 pub mod qr;
 pub mod tl;
 
-pub use client::{DcAuthState, MtProtoClient, MtProtoEvent, MtProtoSession, RpcError};
+pub use build::{call, tl, Tl};
+pub use client::{is_known_prime, DcAuthState, MtProtoClient, MtProtoEvent, MtProtoSession, RpcError};
 pub use crypto::{
-    base64url_decode, base64url_encode, compute_srp_2fa, hex_decode, hex_encode, random_array,
+    base64url_decode, base64url_encode, compute_srp_2fa, hex_decode, hex_encode, password_verifier, random_array,
     random_i64,
 };
 pub use obfuscated::{dc_endpoint, DcEndpoint, ObfuscatedTransport, TELEGRAM_DCS};
@@ -171,6 +170,12 @@ mod tests {
         assert_eq!(dh_obj.name, "server_DH_inner_data");
 
         let g = dh_obj.int("g").unwrap();
+        crate::client::check_dh_parameters(
+            g,
+            dh_obj.bytes("dh_prime").unwrap(),
+            dh_obj.bytes("g_a").unwrap(),
+        )
+        .unwrap();
         let big_p = BigUint::from_bytes_be(dh_obj.bytes("dh_prime").unwrap());
         let big_ga = BigUint::from_bytes_be(dh_obj.bytes("g_a").unwrap());
 
@@ -297,7 +302,7 @@ mod tests {
                         }
                     }
                     MtProtoEvent::Error(e) => panic!("Live MTProto error: {e}"),
-                    MtProtoEvent::Update(_) => {}
+                    MtProtoEvent::Update(_) | MtProtoEvent::SessionCreated => {}
                 }
             }
             for frame in client.drain_outbound() {

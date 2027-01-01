@@ -1,12 +1,40 @@
+:root {
+    color-scheme: light;
+    --window: #e9edf0;
+    --text: #10181f;
+    --soft: #5b6a78;
+    --track: #d2dae1;
+    --accent: #1a74c0;
+}
+
+:root[data-theme="dark"] {
+    color-scheme: dark;
+    --window: #0f161e;
+    --text: #f2f6fa;
+    --soft: #93a3b4;
+    --track: #22303d;
+    --accent: #3e97e8;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) {
+        color-scheme: dark;
+        --window: #0f161e;
+        --text: #f2f6fa;
+        --soft: #93a3b4;
+        --track: #22303d;
+        --accent: #3e97e8;
+    }
+}
+
 html, body {
     width: 100%;
     height: 100%;
     height: 100dvh;
     margin: 0;
-    padding: 0;
     overflow: hidden;
     overscroll-behavior: none;
-    background: #111620;
+    background: var(--window);
     -webkit-text-size-adjust: 100%;
     -webkit-tap-highlight-color: transparent;
     touch-action: manipulation;
@@ -14,73 +42,154 @@ html, body {
 
 #out {
     position: fixed;
-    top: env(safe-area-inset-top, 0px);
-    right: env(safe-area-inset-right, 0px);
-    bottom: env(safe-area-inset-bottom, 0px);
-    left: env(safe-area-inset-left, 0px);
+    inset: env(safe-area-inset-top, 0) env(safe-area-inset-right, 0) env(safe-area-inset-bottom, 0) env(safe-area-inset-left, 0);
     overflow: hidden;
-    background: #111620;
+    background: var(--window);
 }
 
 .ferroui-splash {
     position: absolute;
     inset: 0;
+    z-index: 1;
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
+    gap: 18px;
     padding: 16px;
-    font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    box-sizing: border-box;
     pointer-events: none;
-    background: #111620;
-    color: #f1f5f9;
+    font-family: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: var(--window);
+    color: var(--text);
 }
 
-.ferroui-splash-inner {
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-    max-width: min(420px, 92vw);
-    padding: 1.15rem 1.5rem;
-    border-radius: 16px;
-    background: rgba(24, 32, 46, 0.94);
-    border: 1px solid #283549;
-}
-
-.ferroui-splash h2 {
+.ferroui-splash h1 {
     margin: 0;
-    font-weight: 700;
-    font-size: 1.35rem;
+    font-size: 24px;
+    font-weight: 650;
     letter-spacing: -0.02em;
 }
 
 .ferroui-splash p {
-    margin: 0.25rem 0 0;
-    font-size: 0.88rem;
-    color: #9fb0c7;
+    max-width: 440px;
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.5;
+    text-align: center;
+    text-wrap: balance;
+    color: var(--soft);
 }
 
-.ferroui-splash.splash-close {
-    transition: opacity 200ms, display 200ms;
+.bar {
+    width: 148px;
+    height: 3px;
+    overflow: hidden;
+    border-radius: 2px;
+    background: var(--track);
+}
+
+.bar i {
+    display: block;
+    width: 40%;
+    height: 100%;
+    border-radius: 2px;
+    background: var(--accent);
+    animation: pass 1.2s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+.failed .bar {
     display: none;
-    opacity: 0;
 }
 
-@media (prefers-color-scheme: light) {
-    html, body, #out {
-        background: #eef3f8;
-    }
+.ferroui-splash button {
+    padding: 10px 22px;
+    border: 0;
+    border-radius: 10px;
+    background: #1d74c2;
+    color: #fff;
+    font: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+}
 
-    .ferroui-splash {
-        background: #eef3f8;
-        color: #0f172a;
-    }
+.ferroui-splash button:hover {
+    background: #1867ad;
+}
 
-    .ferroui-splash-inner {
-        background: #ffffff;
-        border: 1px solid #d9e2ec;
-    }
+.ferroui-splash button:focus-visible {
+    outline: 2px solid #38bdf8;
+    outline-offset: 2px;
+}
 
-    .ferroui-splash p {
-        color: #475569;
-    }
+.ferroui-splash small {
+    max-width: 440px;
+    font-size: 12px;
+    text-align: center;
+    overflow-wrap: anywhere;
+    color: var(--soft);
+    opacity: 0.8;
+}
+
+@keyframes pass {
+    from { transform: translateX(-110%); }
+    to { transform: translateX(260%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .bar i { animation-duration: 3s; }
+}
+
+/* Without a fade: it would wait for the next frame, which can take seconds without a fast GPU. */
+.ferroui-splash.splash-close {
+    display: none;
+}
+
+/* A video or a document over a part of the window. */
+.layer {
+    position: absolute;
+    z-index: 2;
+    border: 0;
+    background: #000;
+    object-fit: contain;
+}
+
+iframe.layer {
+    background: #fff;
+}
+
+.pressed iframe.layer {
+    pointer-events: none;
+}
+
+.drop {
+    position: fixed;
+    inset: 10px;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 2px dashed var(--accent);
+    border-radius: 14px;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 120ms, visibility 120ms;
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    font-family: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+.drop span {
+    padding: 12px 20px;
+    border-radius: 22px;
+    font-size: 15px;
+    font-weight: 600;
+    color: #fff;
+    background: var(--accent);
+}
+
+.dropping .drop {
+    opacity: 1;
+    visibility: visible;
 }

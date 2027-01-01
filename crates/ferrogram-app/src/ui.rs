@@ -1,0 +1,951 @@
+//! What the interface shows: the open chat, the pages of the panels, the dialogs.
+
+use ferrogram_client::host::{after, host, PickedFile, PlayState};
+use ferrogram_client::{client, Invite, LinkTarget, MediaKind, Mode, PanelPlace, Part, ThemeChoice};
+use ferrogram_core::*;
+use ferrogram_dock::{Documents, MAIN};
+use ferrogram_theme::Theme;
+use ferroui_base::ferro_thread_local;
+use ferroui_view::prelude::*;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
+use std::time::Duration;
+
+/// Below this width one page fills the window.
+pub const PHONE: f64 = 720.0;
+/// Below this width the information opens over the chat.
+pub const NARROW: f64 = 1080.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeftPage {
+    Chats,
+    Archive,
+    Contacts,
+    NewGroup,
+    NewChannel { broadcast: bool },
+    Settings(Section),
+    Folder(i32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    Main,
+    Profile,
+    Notifications,
+    Privacy,
+    Blocked,
+    Password,
+    Language,
+    Data,
+    Appearance,
+    Folders,
+    Sessions,
+    Sites,
+    Stickers,
+    About,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RightPage {
+    Info(PeerId),
+    Shared(PeerId, MediaKind),
+    Members(PeerId),
+    AddMembers(PeerId),
+    Edit(PeerId),
+    Permissions(PeerId),
+    Reactions(PeerId),
+    Member(PeerId, i64),
+    /// The links to join a chat, and those who ask to.
+    Links(PeerId),
+    Requests(PeerId),
+}
+
+impl RightPage {
+    pub fn peer(self) -> PeerId {
+        match self {
+            Self::Info(peer)
+            | Self::Shared(peer, _)
+            | Self::Members(peer)
+            | Self::AddMembers(peer)
+            | Self::Edit(peer)
+            | Self::Permissions(peer)
+            | Self::Reactions(peer)
+            | Self::Links(peer)
+            | Self::Requests(peer)
+            | Self::Member(peer, _) => peer,
+        }
+    }
+}
+
+/// A question with one action.
+#[derive(Clone)]
+pub struct Question {
+    pub title: String,
+    pub text: String,
+    pub yes: String,
+    pub danger: bool,
+    /// An option with a check box, such as deleting for everybody.
+    pub option: Option<String>,
+    pub run: Rc<dyn Fn(bool)>,
+}
+
+#[derive(Clone)]
+pub enum Dialog {
+    Ask(Question),
+    /// Messages of a chat to send to other chats.
+    Forward { from: PeerId, messages: Vec<MessageId> },
+    /// A text or a link to send to a chat that is chosen.
+    Share(String),
+    Files { key: ThreadKey, files: Vec<PickedFile> },
+    Poll(ThreadKey),
+    Checklist(ThreadKey),
+    /// More tasks for a checklist.
+    Tasks { peer: PeerId, id: MessageId },
+    /// Who has voted for what.
+    Voters { peer: PeerId, id: MessageId },
+    /// The group that discusses a channel.
+    Discussion(PeerId),
+    Contact(ThreadKey),
+    Location(ThreadKey),
+    NewContact,
+    EditContact(i64),
+    Mute(PeerId),
+    AutoDelete(PeerId),
+    Report(PeerId),
+    Schedule { key: ThreadKey, text: String },
+    Invite(Invite),
+    Stickers { id: i64, access_hash: i64 },
+    Reactions { peer: PeerId, id: MessageId },
+    Topic(PeerId),
+    /// A new link to join a chat, or one to change.
+    Link { peer: PeerId, link: Option<String> },
+    /// An address to scan.
+    Code(String),
+    JumpToDate(ThreadKey),
+    /// The pinned messages of a chat, and the ones that are sent later.
+    Pinned(ThreadKey),
+    Scheduled(ThreadKey),
+    /// Who has read a message.
+    Readers { peer: PeerId, id: MessageId },
+    /// What the administrators of a chat did.
+    Actions(PeerId),
+    /// A picture or a video to post as a story.
+    Story(PickedFile),
+    StoryViewers(i32),
+}
+
+/// What the viewer over the whole window shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Viewing {
+    /// The pictures and videos to step through, oldest first.
+    pub items: Vec<MessageRef>,
+    pub at: usize,
+    /// The photos that belong to no message, such as the ones of a profile.
+    pub photos: Vec<LoosePhoto>,
+}
+
+impl Viewing {
+    pub fn count(&self) -> usize {
+        self.items.len().max(self.photos.len())
+    }
+}
+
+/// A photo with its name, and the time when it is known.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoosePhoto {
+    pub file: FileRef,
+    pub title: String,
+    pub date: i64,
+}
+
+/// What is being written to a chat.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Writing {
+    pub text: String,
+    pub reply: Option<MessageRef>,
+    pub quote: String,
+    pub edit: Option<MessageRef>,
+    /// The link of the text goes without its preview.
+    pub no_link_preview: bool,
+    /// Grows when something other than the input changed the text.
+    pub version: u32,
+}
+
+/// The voice message or the music that plays.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Playing {
+    pub message: MessageRef,
+    pub state: PlayState,
+}
+
+pub struct Ui {
+    owner: Owner,
+    pub size: Signal<(f64, f64)>,
+    pub theme: Memo<Theme>,
+    pub system_dark: Signal<bool>,
+    pub folder: Signal<i32>,
+    pub query: Signal<String>,
+    /// Grows when the search of the chats is asked for.
+    pub searches: Signal<u32>,
+    pub left: Signal<Vec<LeftPage>>,
+    pub right: Signal<Vec<RightPage>>,
+    pub left_open: Signal<bool>,
+    pub right_open: Signal<bool>,
+    pub menu: Signal<bool>,
+    /// The chat of the main document.
+    pub chat: Signal<Option<ThreadKey>>,
+    pub dialog: Signal<Option<Dialog>>,
+    pub viewing: Signal<Option<Viewing>>,
+    /// The stories that play: whose, and the place in them.
+    pub story: Signal<Option<(PeerId, usize)>>,
+    /// The file shown over everything on a phone.
+    pub file: Signal<Option<String>>,
+    /// A message to go to, with a number that makes two requests different.
+    pub jump: Signal<Option<(ThreadKey, MessageId, u32)>>,
+    pub selected: Signal<Option<(ThreadKey, BTreeSet<MessageId>)>>,
+    pub searching: Signal<Option<ThreadKey>>,
+    /// The words that are marked in the messages.
+    pub found: Signal<String>,
+    /// A message that stands out for a moment.
+    pub lit: Signal<Option<(ThreadKey, MessageId)>>,
+    pub playing: Signal<Option<Playing>>,
+    /// The forums that are shown as one chat.
+    pub flat: Signal<BTreeSet<PeerId>>,
+    /// The newest pinned message of the chats whose bar the user closed.
+    pub unpinned: Signal<HashMap<PeerId, MessageId>>,
+    /// How many people asked to join a chat when their bar was hidden.
+    pub unasked: Signal<HashMap<PeerId, i32>>,
+    /// A menu is open, which has to lie above what the system draws over the window.
+    pub covered: Signal<u32>,
+    /// Grows when the user comes back to the window.
+    pub seen: Signal<u32>,
+    writing: RefCell<HashMap<ThreadKey, Signal<Writing>>>,
+    files: RefCell<HashMap<String, (Document, Option<(PeerId, MessageId)>)>>,
+    pub documents: RefCell<Option<Rc<Documents>>>,
+    jumps: Cell<u32>,
+    /// Where the lists of messages were left.
+    pub places: RefCell<HashMap<ThreadKey, (MessageId, f64)>>,
+}
+
+ferro_thread_local! {
+    static UI: RefCell<Option<Rc<Ui>>> = const { RefCell::new(None) };
+}
+
+pub fn ui() -> Rc<Ui> {
+    if let Some(ui) = UI.with(|slot| slot.borrow().clone()) {
+        return ui;
+    }
+    let ui = Ui::new();
+    UI.with(|slot| *slot.borrow_mut() = Some(ui.clone()));
+    ui
+}
+
+impl Ui {
+    fn new() -> Rc<Self> {
+        let owner = Owner::new_root();
+        let inner = owner.clone();
+        owner.with(move || {
+            let settings = client().settings;
+            let system_dark = signal(false);
+            Rc::new(Self {
+                owner: inner,
+                size: signal((1280.0, 800.0)),
+                theme: memo(move |_| {
+                    settings.with(|settings| Theme {
+                        dark: match settings.theme {
+                            ThemeChoice::System => system_dark.get(),
+                            ThemeChoice::Light => false,
+                            ThemeChoice::Dark => true,
+                        },
+                        accent: settings.accent as u8,
+                        wallpaper: settings.wallpaper as u8,
+                    })
+                }),
+                system_dark,
+                folder: signal(FOLDER_ALL),
+                query: signal(String::new()),
+                searches: signal(0),
+                left: signal(vec![LeftPage::Chats]),
+                right: signal(Vec::new()),
+                left_open: signal(false),
+                right_open: signal(false),
+                menu: signal(false),
+                chat: signal(None),
+                dialog: signal(None),
+                viewing: signal(None),
+                story: signal(None),
+                file: signal(None),
+                jump: signal(None),
+                selected: signal(None),
+                searching: signal(None),
+                found: signal(String::new()),
+                lit: signal(None),
+                playing: signal(None),
+                flat: signal(BTreeSet::new()),
+                unpinned: signal(HashMap::new()),
+                unasked: signal(HashMap::new()),
+                covered: signal(0),
+                seen: signal(0),
+                writing: RefCell::default(),
+                files: RefCell::default(),
+                documents: RefCell::new(None),
+                jumps: Cell::new(0),
+                places: RefCell::default(),
+            })
+        })
+    }
+
+    pub fn is_phone(&self) -> bool {
+        self.size.with(|size| size.0 < PHONE)
+    }
+
+    /// Forgets what was open, when the account changes.
+    pub fn reset(&self) {
+        batch(|| {
+            self.stop_playing();
+            if let Some(documents) = self.documents.borrow().clone() {
+                for id in documents.open.get_untracked() {
+                    documents.close(&id);
+                }
+            }
+            self.writing.borrow_mut().clear();
+            self.files.borrow_mut().clear();
+            self.places.borrow_mut().clear();
+            self.chat.set(None);
+            self.folder.set(FOLDER_ALL);
+            self.query.set(String::new());
+            self.left.set(vec![LeftPage::Chats]);
+            self.right.set(Vec::new());
+            self.right_open.set(false);
+            self.left_open.set(false);
+            self.menu.set(false);
+            self.dialog.set(None);
+            self.viewing.set(None);
+            self.story.set(None);
+            self.file.set(None);
+            self.selected.set(None);
+            self.searching.set(None);
+            self.found.set(String::new());
+            self.lit.set(None);
+        });
+    }
+
+    // ---- Chats ------------------------------------------------------------------------------
+
+    /// The chat that is in front, in the main document or in one of its own.
+    pub fn current(&self) -> Option<ThreadKey> {
+        let documents = self.documents.borrow().clone();
+        match documents.map(|documents| documents.active.get()) {
+            Some(id) if id != MAIN && !self.is_phone() => parse_chat_id(&id),
+            _ => self.chat.get(),
+        }
+    }
+
+    pub fn open_chat(&self, key: ThreadKey) {
+        batch(|| {
+            let before = self.chat.get_untracked();
+            if self.selected.with_untracked(|selected| selected.as_ref().is_some_and(|(at, _)| *at != key)) {
+                self.selected.set(None);
+            }
+            self.left_open.set_if_changed(false);
+            self.chat.set_if_changed(Some(key));
+            self.file.set(None);
+            if let Some(documents) = self.documents.borrow().clone() {
+                let id = chat_id(key);
+                // A chat that has a document of its own comes to the front there.
+                match documents.find(&id) {
+                    Some(_) => {
+                        documents.show(&id, &title_of(key));
+                        self.chat.set_if_changed(before);
+                    }
+                    None => documents.show(MAIN, &title_of(key)),
+                }
+            }
+            client().open(key);
+            self.follow_info(key.peer);
+        });
+    }
+
+    /// The information stays with the chat in front.
+    fn follow_info(&self, peer: PeerId) {
+        let shows_info = self.right.with_untracked(|pages| pages.first().is_some_and(|page| page.peer() != peer));
+        if shows_info {
+            if self.is_phone() {
+                self.right.set(Vec::new());
+            } else {
+                self.right.set(vec![RightPage::Info(peer)]);
+                client().load_profile(peer);
+            }
+        }
+        if self.info_place() == PanelPlace::Pinned && self.right.with_untracked(Vec::is_empty) && !self.is_phone() {
+            self.right.set(vec![RightPage::Info(peer)]);
+            client().load_profile(peer);
+        }
+    }
+
+    pub fn open_peer(&self, peer: PeerId) {
+        if peer.is_user() {
+            client().change(Part::CHATS, |store| store.ensure_private_chat(peer.bare()));
+        }
+        self.open_chat(ThreadKey::chat(peer));
+    }
+
+    /// Opens a chat as a document of its own.
+    pub fn open_in_tab(&self, key: ThreadKey) {
+        let Some(documents) = self.documents.borrow().clone() else { return self.open_chat(key) };
+        documents.show(&chat_id(key), &title_of(key));
+        client().open(key);
+        self.follow_info(key.peer);
+    }
+
+    /// Goes from a topic to its forum, from comments to their channel, and from a chat to the list.
+    pub fn leave_chat(&self) {
+        let parent = self.chat.get_untracked().and_then(|key| client().store.borrow().parent(key));
+        match parent {
+            Some(key) => self.open_chat(key),
+            None => self.close_chat(),
+        }
+    }
+
+    pub fn close_chat(&self) {
+        batch(|| {
+            self.chat.set(None);
+            self.selected.set(None);
+            self.searching.set(None);
+            if self.is_phone() {
+                self.right.set(Vec::new());
+            }
+        });
+        client().set_active(None);
+    }
+
+    /// Goes to a message, wherever it is.
+    pub fn open_message(&self, key: ThreadKey, id: MessageId) {
+        if self.current() != Some(key) {
+            self.open_chat(key);
+        }
+        client().load_around(key, id);
+        self.jumps.set(self.jumps.get() + 1);
+        self.jump.set(Some((key, id, self.jumps.get())));
+    }
+
+    pub fn writing(&self, key: ThreadKey) -> Signal<Writing> {
+        if let Some(writing) = self.writing.borrow().get(&key) {
+            return *writing;
+        }
+        let draft = client().read(Part::CHATS, |store| {
+            let chat = store.chats.get(&key.peer)?;
+            let draft = match key.topic {
+                Some(topic) => chat.topics.iter().find(|known| known.id == topic)?.draft.clone(),
+                None => chat.draft.clone(),
+            }?;
+            let reply = draft.reply_to.and_then(|id| store.message(key.peer, id));
+            Some(Writing { text: text::to_markup(&draft.body), reply, ..Writing::default() })
+        });
+        let writing = self.owner.with(|| signal(draft.unwrap_or_default()));
+        self.writing.borrow_mut().insert(key, writing);
+        writing
+    }
+
+    pub fn reply_to(&self, key: ThreadKey, message: &MessageRef, quote: String) {
+        self.writing(key).update(|writing| {
+            writing.edit = None;
+            writing.reply = Some(message.clone());
+            writing.quote = quote;
+            writing.version += 1;
+        });
+    }
+
+    pub fn edit(&self, key: ThreadKey, message: &MessageRef) {
+        self.writing(key).update(|writing| {
+            writing.reply = None;
+            writing.quote.clear();
+            writing.text = text::to_markup(&message.body);
+            writing.edit = Some(message.clone());
+            writing.version += 1;
+        });
+    }
+
+    pub fn toggle_selected(&self, key: ThreadKey, id: MessageId) {
+        let mut selected = match self.selected.get_untracked() {
+            Some((at, selected)) if at == key => selected,
+            _ => BTreeSet::new(),
+        };
+        if !selected.remove(&id) {
+            selected.insert(id);
+        }
+        self.selected.set((!selected.is_empty()).then_some((key, selected)));
+    }
+
+    // ---- Panels -----------------------------------------------------------------------------
+
+    pub fn chats_place(&self) -> PanelPlace {
+        client().settings.with(|settings| settings.chats_panel)
+    }
+
+    /// Where the information is. A narrow window has no room to keep it beside the chat.
+    pub fn info_place(&self) -> PanelPlace {
+        let place = client().settings.with(|settings| settings.info_panel);
+        match place {
+            PanelPlace::Pinned if self.size.with(|size| size.0 < NARROW) => PanelPlace::Hidden,
+            place => place,
+        }
+    }
+
+    /// Whether there is a chat the information could be about. Without one its panel takes no room.
+    pub fn has_info(&self) -> bool {
+        self.chat.with(Option::is_some) || self.current().is_some() || !self.right.with(Vec::is_empty)
+    }
+
+    pub fn place_chats(&self, place: PanelPlace) {
+        self.left_open.set(false);
+        client().set(|settings| settings.chats_panel = place);
+    }
+
+    pub fn place_info(&self, place: PanelPlace) {
+        self.right_open.set(false);
+        client().set(|settings| settings.info_panel = place);
+        if place == PanelPlace::Pinned {
+            self.fill_info();
+        }
+    }
+
+    /// Shows the information of the chat in front when the panel has nothing to show.
+    pub fn fill_info(&self) {
+        if self.right.with_untracked(Vec::is_empty) {
+            if let Some(key) = untrack(|| self.current()) {
+                self.right.set(vec![RightPage::Info(key.peer)]);
+                client().load_profile(key.peer);
+            }
+        }
+    }
+
+    /// Opens the chats, or closes them when they are open over the chat.
+    pub fn toggle_chats(&self) {
+        if untrack(|| self.chats_place()) != PanelPlace::Pinned {
+            self.left_open.update(|open| *open = !*open);
+        }
+    }
+
+    /// Shows who somebody is, without leaving the chat.
+    pub fn show_person(&self, peer: PeerId) {
+        self.show_right(vec![RightPage::Info(peer)]);
+    }
+
+    pub fn toggle_info(&self, peer: PeerId) {
+        let shown = untrack(|| match self.info_place() {
+            _ if self.is_phone() => !self.right.with(Vec::is_empty),
+            PanelPlace::Pinned => true,
+            _ => self.right_open.get(),
+        });
+        let same = self.right.with_untracked(|pages| pages.last() == Some(&RightPage::Info(peer)));
+        if shown && same {
+            self.close_info();
+        } else {
+            self.show_right(vec![RightPage::Info(peer)]);
+        }
+    }
+
+    /// The button of the panel: it opens beside the chat where there is room, and over it otherwise.
+    pub fn toggle_info_panel(&self, peer: PeerId) {
+        let wide = self.size.with_untracked(|size| size.0 >= NARROW);
+        let hidden = untrack(|| self.info_place()) == PanelPlace::Hidden;
+        if wide && hidden && !self.right_open.get_untracked() {
+            self.show_right(vec![RightPage::Info(peer)]);
+            self.place_info(PanelPlace::Pinned);
+        } else {
+            self.toggle_info(peer);
+        }
+    }
+
+    pub fn show_right(&self, pages: Vec<RightPage>) {
+        if let Some(page) = pages.last() {
+            client().load_profile(page.peer());
+        }
+        self.right.set(pages);
+        if untrack(|| self.info_place()) != PanelPlace::Pinned {
+            self.right_open.set_if_changed(true);
+        }
+    }
+
+    pub fn close_info(&self) {
+        if self.size.with_untracked(|size| size.0 < PHONE) {
+            self.right.set(Vec::new());
+        } else if untrack(|| self.info_place()) == PanelPlace::Pinned {
+            client().set(|settings| settings.info_panel = PanelPlace::Hidden);
+        }
+        self.right_open.set_if_changed(false);
+    }
+
+    pub fn push_right(&self, page: RightPage) {
+        self.right.update(|pages| pages.push(page));
+    }
+
+    pub fn pop_right(&self) {
+        if self.right.with_untracked(|pages| pages.len() > 1) {
+            self.right.update(|pages| {
+                pages.pop();
+            });
+        } else {
+            self.close_info();
+        }
+    }
+
+    pub fn push_left(&self, page: LeftPage) {
+        batch(|| {
+            self.menu.set_if_changed(false);
+            self.left.update(|pages| {
+                pages.retain(|known| *known != page);
+                pages.push(page);
+            });
+            if untrack(|| self.chats_place()) != PanelPlace::Pinned {
+                self.left_open.set_if_changed(true);
+            }
+        });
+    }
+
+    pub fn pop_left(&self) {
+        if self.left.with_untracked(|pages| pages.len() > 1) {
+            self.left.update(|pages| {
+                pages.pop();
+            });
+        }
+    }
+
+    /// Closes what was opened last. It tells whether there was something.
+    /// Whether a phone shows something above its first page.
+    pub fn can_go_back(&self) -> bool {
+        self.is_phone()
+            && (self.file.with(Option::is_some)
+                || self.chat.with(Option::is_some)
+                || !self.right.with(Vec::is_empty)
+                || self.left.with(|pages| pages.len() > 1))
+    }
+
+    pub fn back(&self) -> bool {
+        let phone = self.size.with_untracked(|size| size.0 < PHONE);
+        if self.story.with_untracked(Option::is_some) {
+            self.story.set(None);
+        } else if self.viewing.with_untracked(Option::is_some) {
+            self.viewing.set(None);
+        } else if self.dialog.with_untracked(Option::is_some) {
+            self.dialog.set(None);
+        } else if self.file.with_untracked(Option::is_some) {
+            self.file.set(None);
+        } else if self.menu.get_untracked() {
+            self.menu.set(false);
+        } else if self.selected.with_untracked(Option::is_some) {
+            self.selected.set(None);
+        } else if self.searching.with_untracked(Option::is_some) {
+            self.searching.set(None);
+        } else if self.right_open.get_untracked() || (phone && !self.right.with_untracked(Vec::is_empty)) {
+            self.pop_right();
+        } else if self.left_open.get_untracked() && !phone {
+            self.left_open.set(false);
+        } else if phone && self.chat.with_untracked(Option::is_some) {
+            self.leave_chat();
+        } else if !self.query.with_untracked(String::is_empty) {
+            self.query.set(String::new());
+        } else if self.left.with_untracked(|pages| pages.len() > 1) {
+            self.pop_left();
+        } else {
+            return false;
+        }
+        true
+    }
+
+    // ---- Dialogs ----------------------------------------------------------------------------
+
+    pub fn show(&self, dialog: Dialog) {
+        self.menu.set_if_changed(false);
+        self.dialog.set(Some(dialog));
+    }
+
+    pub fn ask(&self, title: &str, text: &str, yes: &str, danger: bool, run: impl Fn() + 'static) {
+        self.show(Dialog::Ask(Question {
+            title: title.into(),
+            text: text.into(),
+            yes: yes.into(),
+            danger,
+            option: None,
+            run: Rc::new(move |_| run()),
+        }));
+    }
+
+    pub fn ask_with(&self, title: &str, text: &str, yes: &str, option: Option<String>, run: impl Fn(bool) + 'static) {
+        self.show(Dialog::Ask(Question {
+            title: title.into(),
+            text: text.into(),
+            yes: yes.into(),
+            danger: true,
+            option,
+            run: Rc::new(run),
+        }));
+    }
+
+    /// Follows a link: inside the application when it leads to a chat, outside otherwise.
+    pub fn follow(&self, link: &str) {
+        client().follow(&text::with_scheme(link), |target| {
+            let ui = ui();
+            match target {
+                LinkTarget::Chat { peer, message, start } => {
+                    ui.open_peer(peer);
+                    if let Some(id) = message {
+                        ui.open_message(ThreadKey::chat(peer), id);
+                    }
+                    if !start.is_empty() && peer.is_user() {
+                        client().start_bot(peer.bare(), &start);
+                    }
+                }
+                LinkTarget::Invite(invite) => ui.show(Dialog::Invite(invite)),
+                LinkTarget::Outside(url) => host().open_url(&url),
+            }
+        });
+    }
+
+    // ---- Files ------------------------------------------------------------------------------
+
+    /// Opens a picture or a video with the others of its chat around it.
+    pub fn view(&self, message: &MessageRef) {
+        let client = client();
+        let items: Vec<MessageRef> = {
+            let store = client.store.borrow();
+            store
+                .thread(message.key())
+                .map(|thread| thread.messages.values().filter(|known| is_visual(known)).cloned().collect())
+                .unwrap_or_default()
+        };
+        let at = items.iter().position(|known| known.id == message.id);
+        let (items, at) = match at {
+            Some(at) => (items, at),
+            None => (vec![message.clone()], 0),
+        };
+        self.stop_playing();
+        if message.is_voice() {
+            client.heard(message.peer, &[message.id]);
+        }
+        self.viewing.set(Some(Viewing { items, at, photos: Vec::new() }));
+    }
+
+    pub fn view_photo(&self, file: FileRef, title: String) {
+        self.viewing.set(Some(Viewing { items: Vec::new(), at: 0, photos: vec![LoosePhoto { file, title, date: 0 }] }));
+    }
+
+    /// Shows the photo of a profile, and the ones before it as soon as they are known.
+    pub fn view_profile(&self, peer: PeerId) {
+        let client = client();
+        let photo = client.store.borrow().peer_photo(peer);
+        let Some(photo) = photo else { return };
+        let title = client.chat_title(peer);
+        self.view_photo(photo.big.clone(), title.clone());
+        if !peer.is_user() {
+            return;
+        }
+        let viewing = self.viewing;
+        client.profile_photos(peer.bare(), move |found| {
+            viewing.update(|viewing| {
+                let Some(viewing) = viewing.as_mut().filter(|viewing| viewing.photos.first().is_some_and(|first| first.file == photo.big)) else { return };
+                if let Some((_, date)) = found.first() {
+                    viewing.photos[0].date = *date;
+                }
+                let older = found.into_iter().skip(1);
+                viewing.photos.extend(older.map(|(photo, date)| LoosePhoto { file: photo.full.file, title: title.clone(), date }));
+            });
+        });
+    }
+
+    /// Opens a document: a preview in a tab, or in the viewer when it is a picture.
+    pub fn open_document(&self, document: &Document, origin: Option<&MessageRef>) {
+        let place = origin.map(|message| (message.peer, message.id));
+        if document.preview_kind() == PreviewKind::Image {
+            return self.view_photo(document.file.clone(), document.name.clone());
+        }
+        if document.preview_kind() == PreviewKind::None {
+            return crate::media::save_document(document, place);
+        }
+        client().load_file(&document.file, place);
+        let id = format!("file:{}", document.file.key);
+        self.files.borrow_mut().insert(id.clone(), (document.clone(), place));
+        let documents = self.documents.borrow().clone();
+        match documents {
+            Some(documents) if !self.size.with_untracked(|size| size.0 < PHONE) => documents.show(&id, &document.name),
+            _ => self.file.set(Some(id)),
+        }
+    }
+
+    pub fn document(&self, id: &str) -> Option<(Document, Option<(PeerId, MessageId)>)> {
+        self.files.borrow().get(id).cloned()
+    }
+
+    pub fn close_document(&self, id: &str) {
+        self.file.set_if_changed(None);
+        if let Some(documents) = self.documents.borrow().clone() {
+            documents.close(id);
+        }
+    }
+
+    // ---- Sound ------------------------------------------------------------------------------
+
+    /// Plays a voice message or music, or pauses it when it plays.
+    pub fn play(&self, message: &MessageRef) {
+        let Some(document) = message.document() else { return };
+        client().heard(message.peer, &[message.id]);
+        if let Some(playing) = self.playing.get_untracked() {
+            if playing.message.is_same(message) && !playing.state.ended {
+                host().audio_pause(playing.state.playing);
+                return;
+            }
+        }
+        if !host().has_audio() {
+            return client().complain("Playback is not available here. Save the file to play it.");
+        }
+        let client = client();
+        let file = client.file(&document.file);
+        client.load_file(&document.file, Some((message.peer, message.id)));
+        let state = PlayState { playing: false, position: 0.0, duration: document.duration, ended: false };
+        self.playing.set(Some(Playing { message: message.clone(), state }));
+        self.play_when_ready(message.clone(), file, 0);
+    }
+
+    fn play_when_ready(&self, message: MessageRef, file: Signal<ferrogram_client::FileState>, turn: u32) {
+        let wanted = self.playing.with_untracked(|playing| playing.as_ref().is_some_and(|p| p.message.is_same(&message)));
+        if !wanted {
+            return;
+        }
+        let Some(document) = message.document() else { return };
+        match file.get_untracked() {
+            ferrogram_client::FileState::Ready(blob) => {
+                let rate = client().settings.with_untracked(|settings| settings.voice_rate);
+                let rate = if matches!(document.kind, DocumentKind::Voice { .. }) { rate } else { 1.0 };
+                let mine = message.clone();
+                host().audio_play(
+                    blob.0,
+                    &document.mime,
+                    rate,
+                    Box::new(move |state| {
+                        let ui = ui();
+                        let same = ui.playing.with_untracked(|p| p.as_ref().is_some_and(|p| p.message.is_same(&mine)));
+                        if !same {
+                            return;
+                        }
+                        if state.ended {
+                            ui.played(&mine);
+                        } else {
+                            ui.playing.set(Some(Playing { message: mine.clone(), state }));
+                        }
+                    }),
+                );
+            }
+            ferrogram_client::FileState::Failed(_) => self.playing.set(None),
+            _ if turn < 1200 => {
+                after(Duration::from_millis(100), move || ui().play_when_ready(message, file, turn + 1));
+            }
+            _ => self.playing.set(None),
+        }
+    }
+
+    /// A voice message is followed by the next one of the chat.
+    fn played(&self, message: &MessageRef) {
+        self.playing.set(None);
+        let next = {
+            let client = client();
+            let store = client.store.borrow();
+            store.thread(message.key()).and_then(|thread| {
+                let mut later = thread.messages.range(message.id..).map(|(_, message)| message).skip(1);
+                later.next().filter(|next| is_sound(next)).cloned()
+            })
+        };
+        if let Some(next) = next {
+            self.play(&next);
+        }
+    }
+
+    pub fn stop_playing(&self) {
+        if self.playing.with_untracked(Option::is_some) {
+            host().audio_stop();
+            self.playing.set(None);
+        }
+    }
+
+    /// Runs when the mode of the client changes.
+    pub fn follow_client(&self) {
+        let (mode, accounts) = (client().mode, client().accounts);
+        self.owner.with(|| {
+            // Nothing of an account stays open after it is left, for the sign-in or for another one.
+            let now = move || (mode.get() == Mode::Login, accounts.with(|accounts| accounts.active));
+            let before = Cell::new(untrack(now));
+            effect(move || {
+                let now = now();
+                let (login, account) = before.replace(now);
+                if now.0 && !login || now.1 != account {
+                    untrack(|| ui().reset());
+                }
+            });
+            // A group that became a larger one goes on under its new address.
+            effect(move || {
+                let Some(key) = ui().current() else { return };
+                let moved = client().read(Part::CHATS, |store| store.chats.get(&key.peer).and_then(|chat| chat.moved_to));
+                if let Some(moved) = moved {
+                    untrack(|| ui().open_peer(moved));
+                }
+            });
+            effect(move || {
+                let ui = ui();
+                let key = ui.current();
+                if mode.get() != Mode::Login {
+                    client().set_active(key);
+                }
+            });
+        });
+    }
+}
+
+/// Whether the viewer shows a message.
+pub fn is_visual(message: &Message) -> bool {
+    match &message.media {
+        Some(Media::Photo(_)) => true,
+        Some(Media::Document(document)) => matches!(document.kind, DocumentKind::Video { .. }),
+        _ => false,
+    }
+}
+
+pub fn is_sound(message: &Message) -> bool {
+    message
+        .document()
+        .is_some_and(|document| matches!(document.kind, DocumentKind::Voice { .. } | DocumentKind::Audio { .. }))
+}
+
+pub fn title_of(key: ThreadKey) -> String {
+    client().read(Part::CHATS, |store| {
+        let topic = key.topic.and_then(|id| {
+            store.chats.get(&key.peer)?.topics.iter().find(|topic| topic.id == id).map(|topic| topic.title.clone())
+        });
+        topic.unwrap_or_else(|| store.title(key.peer))
+    })
+}
+
+pub fn chat_id(key: ThreadKey) -> String {
+    format!("chat:{}:{}", key.peer.0, key.topic.unwrap_or(0))
+}
+
+pub fn parse_chat_id(id: &str) -> Option<ThreadKey> {
+    let (peer, topic) = id.strip_prefix("chat:")?.split_once(':')?;
+    let topic: i32 = topic.parse().ok()?;
+    Some(ThreadKey { peer: PeerId(peer.parse().ok()?), topic: (topic != 0).then_some(topic) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chat_has_an_identifier_for_its_tab() {
+        let key = ThreadKey { peer: PeerId::channel(42), topic: Some(7) };
+        assert_eq!(parse_chat_id(&chat_id(key)), Some(key));
+        let key = ThreadKey::chat(PeerId::user(5));
+        assert_eq!(parse_chat_id(&chat_id(key)), Some(key));
+        assert_eq!(parse_chat_id("main"), None);
+        assert_eq!(parse_chat_id("file:abc"), None);
+    }
+}

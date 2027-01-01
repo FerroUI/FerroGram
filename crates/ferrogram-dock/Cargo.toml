@@ -1,6 +1,6 @@
 [package]
 name = "ferrogram-dock"
-description = "Reusable declarative FerroDock workspace orchestrator bridging ferroui-view ComponentHost panes with multi-tab docking, presets, pinning, and floating windows"
+description = "The workspace of FerroGram: side panels that can be pinned, kept at the edge or hidden, and documents as tabs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,11 @@ publish = false
 ferrodock = { workspace = true, features = ["fluent", "reactiveui"] }
 ferrodock-model = { workspace = true }
 ferrodock-model-reactiveui = { workspace = true }
+ferrogram-theme = { workspace = true }
 ferroui-base = { workspace = true }
 ferroui-controls = { workspace = true }
 ferroui-view = { workspace = true }
+
+[dev-dependencies]
+ferroui-platform-core = { workspace = true }
+ferroui-windowing-contracts = { workspace = true }
