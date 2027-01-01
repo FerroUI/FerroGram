@@ -1673,8 +1673,8 @@ mod tests {
 
     #[test]
     fn a_reaction_replaces_the_one_before() {
-        let heart = ReactionKind::Emoji("❤️".into());
-        let thumb = ReactionKind::Emoji("👍".into());
+        let heart = ReactionKind::emoji("❤️");
+        let thumb = ReactionKind::emoji("👍");
         let first = toggled(&[Reaction { kind: thumb.clone(), count: 2, chosen: false }], &thumb);
         assert_eq!((3, true), (first[0].count, first[0].chosen));
         let second = toggled(&first, &heart);

@@ -15,7 +15,13 @@ if (!site) {
 }
 if (pictures) { fs.mkdirSync(pictures, { recursive: true }); }
 
-const page = await open(site, { width: 1440, height: 900, network: true });
+const page = await open(site, {
+    width: 1440,
+    height: 900,
+    network: true,
+    // A microphone that beeps, and sound without a click.
+    chromeArgs: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--autoplay-policy=no-user-gesture-required"],
+});
 const failed = [];
 page.on("Network.responseReceived", ({ response }) => {
     if (response.status >= 400) { failed.push(`${response.status} ${response.url}`); }
@@ -51,6 +57,18 @@ const check = async (name, run) => {
 };
 
 try {
+    if (process.env.FERROGRAM_LIVE) {
+        // Not a part of the usual run: it needs the servers of Telegram. Without an API id they refuse
+        // the first request, after the keys were exchanged and with an encrypted answer.
+        await check("the servers of Telegram answer", async () => {
+            await page.waitFor("typeof globalThis.ferrogram === 'object'", 180000);
+            await go("connect");
+            const answer = await until("the answer", ({ loginError }) => loginError !== "", 40000);
+            console.log(`      ${answer.link}: ${answer.loginError}`);
+            await go("login:id");
+        });
+    }
+
     await check("starts on the sign-in, drawn by ProGPU", async () => {
         await page.waitFor(
             "typeof globalThis.ferrogram === 'object' && document.querySelector('canvas') && "
@@ -94,6 +112,34 @@ try {
         await page.type("typed");
         await page.press("Enter");
         await until("the typed message", ({ newest }) => newest.includes("typed") || newest.length > 0);
+    });
+
+    await check("a video, a voice message and a document", async () => {
+        const layer = (kind) => `document.querySelector("${kind}.layer")`;
+        await go("chat:Maya Chen", 400);
+        await go("view:video");
+        await page.waitFor(`${layer("video")}?.currentTime > 0.2`, 20000);
+        await shoot("02-video");
+        await go("back");
+        await page.waitFor(`!${layer("video")}`, 5000);
+        await go("play:voice");
+        await until("the voice message", ({ playing }) => playing);
+        await until("the end of the voice message", ({ playing }) => !playing);
+        await go("chat:Saved Messages", 400);
+        await go("open:pdf");
+        await page.waitFor(`${layer("iframe")}?.src.startsWith("blob:")`, 20000);
+        // A dialog comes before the document.
+        await go("chat:0", 300);
+        await page.waitFor(`!${layer("iframe")}`, 5000);
+    });
+
+    await check("a voice message is recorded and sent", async () => {
+        const before = await go("chat:Maya Chen", 400);
+        await go("record:start", 1600);
+        await shoot("02-recording");
+        await go("record:send");
+        await until("the recording", ({ messages }) => messages === before.messages + 1);
+        await shoot("02-recorded");
     });
 
     await check("every chat", async () => {

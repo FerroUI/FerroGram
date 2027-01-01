@@ -10,7 +10,7 @@ use ferrogram_client::host::{after, host, PickKind, Recording};
 use ferrogram_core::text::{byte_offset, utf16_len};
 use ferrogram_core::{emoji, BotCommand, Keyboard};
 use ferroui_base::input::KeyModifiers;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
 /// What the lower edge of a chat offers.
@@ -157,6 +157,23 @@ struct Pen {
     at: Signal<usize>,
     recording: Signal<Option<(f64, f64)>>,
     picker: Signal<bool>,
+}
+
+ferroui_base::ferro_thread_local! {
+    static PENS: RefCell<Vec<Pen>> = const { RefCell::new(Vec::new()) };
+    /// The chat a voice message is recorded for.
+    static RECORDING: Cell<Option<ThreadKey>> = const { Cell::new(None) };
+}
+
+/// Starts a voice message in a chat that is open, or ends and sends it, for the checks.
+pub fn record_in(thread: ThreadKey, start: bool) -> bool {
+    let pen = PENS.with(|pens| pens.borrow().iter().find(|pen| pen.thread == thread).copied());
+    match pen {
+        Some(pen) if start => record(pen),
+        Some(pen) => finish_recording(pen, true),
+        None => return false,
+    }
+    true
 }
 
 impl PartialEq for Pen {
@@ -329,8 +346,19 @@ fn Writer(thread: ThreadKey, hint: String) -> Element {
             recording: signal(None),
             picker: signal(false),
         };
-        // What is being written is kept when the chat is left.
+        PENS.with(|pens| pens.borrow_mut().push(pen));
+        // What is being written is kept when the chat is left, and the microphone is turned off.
         on_cleanup(move || {
+            PENS.with(|pens| {
+                let mut pens = pens.borrow_mut();
+                if let Some(at) = pens.iter().position(|open| open.recording == pen.recording) {
+                    pens.remove(at);
+                }
+            });
+            if RECORDING.get() == Some(thread) {
+                RECORDING.set(None);
+                host().record_stop(false, Box::new(|_| {}));
+            }
             if pen.writing.is_alive() {
                 let (text, reply, edit) = pen.writing.with_untracked(|w| (w.text.clone(), w.reply.as_ref().map(|m| m.id), w.edit.is_some()));
                 if !edit {
@@ -724,6 +752,7 @@ fn key_down(pen: Pen, e: &ferroui_base::input::KeyEventArgs) {
 
 fn record(pen: Pen) {
     ui().stop_playing();
+    RECORDING.set(Some(pen.thread));
     pen.recording.set(Some((0.0, 0.0)));
     host().record_start(
         Box::new(move |seconds, level| {
@@ -732,6 +761,7 @@ fn record(pen: Pen) {
             }
         }),
         Box::new(move |error| {
+            RECORDING.set(None);
             if pen.recording.is_alive() {
                 pen.recording.set(None);
             }
@@ -743,6 +773,7 @@ fn record(pen: Pen) {
 fn finish_recording(pen: Pen, keep: bool) {
     let options = pen.options();
     let sent = Rc::new(Cell::new(false));
+    RECORDING.set(None);
     host().record_stop(keep, Box::new(move |recording: Option<Recording>| {
         if sent.replace(true) {
             return;

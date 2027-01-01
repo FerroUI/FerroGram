@@ -33,6 +33,8 @@ pub fn go(place: &str) -> bool {
                 login.error.clear();
             });
         }
+        // The connection alone, without an account and an API id.
+        "connect" => client.choose_login(LoginStep::Qr { link: String::new(), expires: 0 }),
         "theme" => client.set(|settings| {
             settings.theme = match rest {
                 "dark" => ThemeChoice::Dark,
@@ -134,6 +136,7 @@ pub fn go(place: &str) -> bool {
             };
             if side == "left" { ui.place_chats(place) } else { ui.place_info(place) }
         }
+        "record" => return current.is_some_and(|key| crate::composer::record_in(key, rest == "start")),
         "menu" => ui.menu.set(true),
         "back" => {
             ui.back();
@@ -255,6 +258,7 @@ pub fn state() -> String {
         let fields = [
             ("mode", quoted(&format!("{:?}", client.mode.get()))),
             ("link", quoted(&format!("{:?}", client.link.get()))),
+            ("loginError", quoted(&client.login.get().error)),
             ("login", quoted(format!("{:?}", client.login.get().step).split([' ', '{']).next().unwrap_or_default())),
             ("size", format!("[{width},{height}]")),
             ("phone", ui.is_phone().to_string()),

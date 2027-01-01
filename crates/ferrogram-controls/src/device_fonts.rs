@@ -335,6 +335,22 @@ struct Cluster {
     text: String,
 }
 
+/// The characters that are drawn as a picture also without the mark for it. The older ones stand for
+/// a letter in black then, but the clients of Telegram send them for the picture.
+fn is_emoji(character: u32) -> bool {
+    const EMOJI: [RangeInclusive<u32>; 46] = [
+        0x231A..=0x231B, 0x23E9..=0x23F3, 0x23F8..=0x23FA, 0x2600..=0x2604, 0x260E..=0x260E, 0x2611..=0x2611,
+        0x2614..=0x2615, 0x2618..=0x2618, 0x261D..=0x261D, 0x2620..=0x2620, 0x2622..=0x2623, 0x2626..=0x2626,
+        0x262A..=0x262A, 0x262E..=0x262F, 0x2638..=0x263A, 0x2648..=0x2653, 0x265F..=0x2660, 0x2663..=0x2663,
+        0x2665..=0x2666, 0x2668..=0x2668, 0x267B..=0x267B, 0x267E..=0x267F, 0x2692..=0x2697, 0x2699..=0x2699,
+        0x269B..=0x269C, 0x26A0..=0x26A1, 0x26AA..=0x26AB, 0x26B0..=0x26B1, 0x26BD..=0x26BE, 0x26C4..=0x26C5,
+        0x26C8..=0x26C8, 0x26CE..=0x26CF, 0x26D1..=0x26D1, 0x26D3..=0x26D4, 0x26E9..=0x26EA, 0x26F0..=0x26FD,
+        0x2702..=0x2702, 0x2708..=0x270F, 0x2721..=0x2728, 0x2733..=0x2734, 0x2744..=0x2744, 0x2763..=0x2764,
+        0x2B50..=0x2B50, 0x2B55..=0x2B55, 0x1F300..=0x1F64F, 0x1F680..=0x1FAFF,
+    ];
+    EMOJI.iter().any(|range| range.contains(&character))
+}
+
 fn first_of(text: &str) -> u32 {
     text.chars().next().map_or(0, u32::from)
 }
@@ -365,7 +381,9 @@ fn clusters(whole: &[u16], start: usize, end: usize) -> Vec<Cluster> {
         place = after;
     }
     for cluster in &mut all {
-        if is_arabic(first_of(&cluster.text)) {
+        if cluster.text.chars().count() == 1 && is_emoji(first_of(&cluster.text)) {
+            cluster.text.push('\u{FE0F}');
+        } else if is_arabic(first_of(&cluster.text)) {
             let (before, after) = joints(whole, cluster);
             if before {
                 cluster.text.insert(0, JOINER);
@@ -649,6 +667,11 @@ mod tests {
     #[test]
     fn emoji_with_parts_are_one_cluster() {
         assert_eq!(cut("👩🏽‍💻🇵🇱1️⃣"), ["👩🏽‍💻", "🇵🇱", "1️⃣"]);
+    }
+
+    #[test]
+    fn an_emoji_alone_is_a_picture() {
+        assert_eq!(cut("\u{2764}\u{26A0}\u{FE0E}\u{2713}"), ["\u{2764}\u{FE0F}", "\u{26A0}\u{FE0E}", "\u{2713}"]);
     }
 
     #[test]

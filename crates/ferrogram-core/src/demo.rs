@@ -157,7 +157,7 @@ impl Talk {
 }
 
 fn reaction(emoji: &str, count: i32, chosen: bool) -> Reaction {
-    Reaction { kind: ReactionKind::Emoji(emoji.into()), count, chosen }
+    Reaction { kind: ReactionKind::emoji(emoji), count, chosen }
 }
 
 fn option(text: &str, voters: i32, chosen: bool) -> PollOption {

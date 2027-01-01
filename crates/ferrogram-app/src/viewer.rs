@@ -140,7 +140,7 @@ fn video_place(source: VideoSource, looped: bool) -> Element {
 
 // ---- Pictures and videos --------------------------------------------------------------------
 
-const VEIL: u32 = 0xF20A0E13;
+const VEIL: u32 = 0xFA0A0E13;
 const LIGHT: u32 = 0xFFF3F6F9;
 const SOFT: u32 = 0xFFB3BEC9;
 

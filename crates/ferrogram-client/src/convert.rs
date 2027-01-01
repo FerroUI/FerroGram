@@ -716,7 +716,7 @@ fn keyboard(object: &TlObject) -> Option<Keyboard> {
 
 pub fn reaction_kind(object: &TlObject) -> Option<ReactionKind> {
     Some(match object.name {
-        "reactionEmoji" => ReactionKind::Emoji(text(object, "emoticon")),
+        "reactionEmoji" => ReactionKind::emoji(&text(object, "emoticon")),
         "reactionCustomEmoji" => ReactionKind::Custom(object.long("document_id")?),
         "reactionPaid" => ReactionKind::Paid,
         _ => return None,

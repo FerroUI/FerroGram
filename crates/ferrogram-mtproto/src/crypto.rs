@@ -817,42 +817,6 @@ impl BigUint {
         }
     }
 
-    fn mul_u32(&self, m: u32) -> Self {
-        if m == 0 || self.is_zero() {
-            return Self::zero();
-        }
-        let mut out = Vec::with_capacity(self.limbs.len() + 1);
-        let mut carry = 0u64;
-        for &l in &self.limbs {
-            let prod = (l as u64) * (m as u64) + carry;
-            out.push(prod as u32);
-            carry = prod >> 32;
-        }
-        if carry != 0 {
-            out.push(carry as u32);
-        }
-        Self { limbs: out }
-    }
-
-    fn add_u32(&self, v: u32) -> Self {
-        let mut out = self.limbs.clone();
-        let mut carry = v as u64;
-        for l in &mut out {
-            let sum = (*l as u64) + carry;
-            *l = sum as u32;
-            carry = sum >> 32;
-            if carry == 0 {
-                break;
-            }
-        }
-        if carry != 0 {
-            out.push(carry as u32);
-        }
-        let mut res = Self { limbs: out };
-        res.trim();
-        res
-    }
-
     pub fn add(&self, other: &Self) -> Self {
         let n = self.limbs.len().max(other.limbs.len());
         let mut out = Vec::with_capacity(n + 1);

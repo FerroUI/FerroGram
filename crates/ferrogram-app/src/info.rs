@@ -279,7 +279,8 @@ fn InfoPage(peer: PeerId, depth: usize) -> Element {
                         class: "veil",
                         corner_radius: 50.0,
                         horizontal_alignment: HorizontalAlignment::Center,
-                        is_enabled: shown.has_photo,
+                        is_hit_test_visible: shown.has_photo,
+                        focusable: shown.has_photo,
                         on_click: move |_| photo(),
                         PeerFace { peer, size: 100.0, own: shown.own }
                     }

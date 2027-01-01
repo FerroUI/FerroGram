@@ -8,7 +8,7 @@ use crate::info::InfoPanel;
 use crate::login::LoginPage;
 use crate::people::{ContactsPage, NewChannelPage, NewGroupPage};
 use crate::settings::{FolderPage, SettingsPage};
-use crate::ui::{parse_chat_id, Playing};
+use crate::ui::{parse_chat_id, Playing, PHONE};
 use crate::viewer::{FilePreview, Stories, Viewer};
 use ferrogram_client::host::host;
 use ferrogram_controls::Seek;
@@ -41,7 +41,15 @@ pub fn Shell() -> Element {
             background: move || color(ui().theme.get().palette().window_bg),
             on_size_changed: move |e| {
                 let new = e.new_size();
+                // A phone shows one page: the chat stays in front, not the details beside it.
+                if new.width < PHONE && size.get_untracked().0 >= PHONE {
+                    ui().right.set(Vec::new());
+                }
+                let grown = new.width >= PHONE && size.get_untracked().0 < PHONE;
                 size.set_if_changed((new.width, new.height));
+                if grown && untrack(|| ui().info_place()) == PanelPlace::Pinned {
+                    ui().fill_info();
+                }
             },
             with(|root| {
                 let weak = root.downgrade();

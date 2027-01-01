@@ -26,6 +26,7 @@ pub use ui::{ui, Ui};
 use crate::shell::Shell;
 use ferrogram_client::client;
 use ferrogram_client::host::{host, Decoded};
+use ferrogram_controls::text_font::inter_without_emoji;
 use ferrogram_controls::{device_fonts, Pixels};
 use ferrogram_core::{PeerId, ThreadKey};
 use ferroui_base::media::fonts::EmbeddedFontCollection;
@@ -54,6 +55,9 @@ pub fn configure_ferrogram_fonts(builder: AppBuilder) -> AppBuilder {
                 UriRef::parse_absolute("fonts:FerroGram").expect("valid font collection key"),
                 UriRef::parse_absolute("ferres://FerroGram.Fonts/Assets").expect("valid font asset source"),
             )));
+            if let Some(inter) = inter_without_emoji("FerroUI.Fonts.Inter") {
+                manager.add_font_collection(inter);
+            }
             if device_fonts::is_installed() {
                 manager.add_font_collection(device_fonts::collection());
             }

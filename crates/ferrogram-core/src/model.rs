@@ -465,6 +465,14 @@ pub enum ReactionKind {
     Paid,
 }
 
+impl ReactionKind {
+    /// The reaction with an emoji. Telegram writes it without the mark that makes an old character
+    /// a picture, and does not accept it with the mark.
+    pub fn emoji(text: &str) -> Self {
+        Self::Emoji(text.trim_end_matches('\u{FE0F}').into())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reaction {
     pub kind: ReactionKind,

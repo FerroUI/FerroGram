@@ -6,7 +6,6 @@ use ferrogram_controls::{clear_selection, selected_text};
 use ferrogram_core::{
     emoji, ButtonAction, Keyboard, KeyboardButton, Reaction, ReactionKind, ReplyInfo, RichText, SendState,
 };
-use ferroui_controls::shapes::Rectangle;
 
 /// What a row of a chat needs to know about the chat.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -193,8 +192,10 @@ fn ReplyPart(peer: PeerId, thread: ThreadKey, reply: ReplyInfo, outgoing: bool, 
     }
 }
 
-fn reaction_text(kind: &ReactionKind) -> String {
+pub fn reaction_text(kind: &ReactionKind) -> String {
     match kind {
+        // With the mark that makes an old character a picture.
+        ReactionKind::Emoji(emoji) if emoji.chars().count() == 1 => format!("{emoji}\u{fe0f}"),
         ReactionKind::Emoji(emoji) => emoji.clone(),
         ReactionKind::Paid => "\u{2b50}".into(),
         ReactionKind::Custom(_) => "\u{2728}".into(),
@@ -873,10 +874,12 @@ pub fn ServiceRow(message: MessageRef, look: ChatLook) -> Element {
 pub fn UnreadRow() -> Element {
     let p = theme().palette();
     rsx! {
-        Grid {
-            margin: (0.0, 8.0),
-            Rectangle { fill: color(p.service_bg), height: 28.0 }
-            { strong("New messages", Font::CAPTION, p.service_text).horizontal_alignment(HorizontalAlignment::Center) }
+        Border {
+            margin: (16.0, 8.0),
+            height: 28.0,
+            corner_radius: Radius::CONTROL,
+            background: color(p.service_bg),
+            { strong("New messages", Font::CAPTION, p.service_text).horizontal_alignment(HorizontalAlignment::Center).vertical_alignment(VerticalAlignment::Center) }
         }
     }
 }
@@ -915,7 +918,7 @@ fn reaction_row(peer: PeerId, id: MessageId, p: Palette) -> Element {
         .map(|message| message.reactions.iter().filter(|known| known.chosen).map(|known| reaction_text(&known.kind)).collect())
         .unwrap_or_default();
     let button = move |text: &'static str| {
-        let on = chosen.iter().any(|known| known == text);
+        let on = chosen.contains(&reaction_text(&ReactionKind::emoji(text)));
         rsx! {
             Button {
                 class: "plain",
@@ -929,7 +932,7 @@ fn reaction_row(peer: PeerId, id: MessageId, p: Palette) -> Element {
                 on_click: move |e| {
                     e.set_handled(true);
                     close_menu();
-                    client().react(peer, id, ReactionKind::Emoji(text.into()));
+                    client().react(peer, id, ReactionKind::emoji(text));
                 },
                 { line(text, 20.0, p.text_primary).horizontal_alignment(HorizontalAlignment::Center) }
             }

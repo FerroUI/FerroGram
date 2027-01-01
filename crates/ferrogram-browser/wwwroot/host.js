@@ -547,7 +547,7 @@ globalThis.ferrogramHost = {
         const frame = document.createElement("iframe");
         const address = addressOf(bytes, "application/pdf");
         frame.title = "Document";
-        frame.src = `${address}#view=FitH`;
+        frame.src = `${address}#navpanes=0&view=FitH`;
         paper.show(frame, address, [x, y, width, height]);
     },
     documentMove: (...bounds) => paper.move(bounds),

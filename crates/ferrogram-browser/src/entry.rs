@@ -77,7 +77,7 @@ pub fn run_main(address: &str) {
     }
     DockSettings::set_use_managed_windows(true);
     configure_ferrogram_fonts(AppBuilder::configure::<FerroGramApp>().with_inter_font())
-        .log_to_text_writer(std::io::stdout(), LogEventLevel::Warning, &[])
+        .log_to_text_writer(std::io::stdout(), LogEventLevel::Error, &[])
         .start_browser_app_with_classic_desktop_lifetime("out", &[], Some(platform_options(given.get("renderingmode"))));
 }
 

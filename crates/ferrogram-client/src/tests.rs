@@ -386,7 +386,7 @@ fn a_reaction_is_shown_at_once_and_taken_back_when_refused() {
     let peer = PeerId::user(ADA);
     bench.open(peer, vec![message(5, with_ada(), ADA, "Hello")]);
     let id = MessageId::server(5);
-    bench.client.react(peer, id, ReactionKind::Emoji("👍".into()));
+    bench.client.react(peer, id, ReactionKind::emoji("👍"));
     assert_eq!(1, bench.client.message(peer, id).unwrap().reactions.len());
     bench.answer("messages.sendReaction", refused(400, "REACTION_INVALID"));
     assert!(bench.client.message(peer, id).unwrap().reactions.is_empty());

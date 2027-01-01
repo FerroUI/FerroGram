@@ -8,6 +8,7 @@ pub mod picture;
 pub mod qr_code;
 pub mod rows;
 pub mod surface;
+pub mod text_font;
 pub mod text_view;
 pub mod wallpaper;
 pub mod waveform;

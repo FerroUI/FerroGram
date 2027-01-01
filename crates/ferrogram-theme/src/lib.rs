@@ -388,6 +388,13 @@ fn classes() -> Vec<Ref<Style>> {
                 style(nesting().class(":selected").template().of::<Border>().name("LayoutRoot"))
                     .dynamic_resource(Border::background_property(), "FerroGramClear"),
             )
+            // It has no icon, and takes the place of the icons of the other rows too.
+            .nested(
+                style(nesting().template().of::<ContentPresenter>().name("PART_HeaderPresenter"))
+                    .set(Grid::column_property(), 0)
+                    .set(Grid::column_span_property(), 3)
+                    .set(Layoutable::horizontal_alignment_property(), HorizontalAlignment::Center),
+            )
             .build(),
     ]
 }

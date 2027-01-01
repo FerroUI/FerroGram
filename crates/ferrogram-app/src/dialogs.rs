@@ -947,11 +947,7 @@ fn ReactionsDialog(peer: PeerId, id: MessageId) -> Element {
         .into_iter()
         .enumerate()
         .map(|(at, (who, kind))| {
-            let sign = match kind {
-                ReactionKind::Emoji(emoji) => emoji,
-                ReactionKind::Paid => "\u{2B50}".into(),
-                ReactionKind::Custom(_) => "\u{2728}".into(),
-            };
+            let sign = crate::bubble::reaction_text(&kind);
             rsx! {
                 Grid {
                     key: at as i64,
