@@ -37,6 +37,14 @@ pub struct PickedFile {
     pub duration: f64,
 }
 
+/// The pixels of a picture.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Decoded {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
 /// A voice message that was recorded.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Recording {
@@ -94,6 +102,22 @@ pub trait Host {
         done(Vec::new());
     }
     fn save_file(&self, _name: &str, _mime: &str, _bytes: Rc<[u8]>) {}
+    /// Hands over files that are pasted or dropped on the window.
+    fn on_files(&self, _taken: Rc<dyn Fn(Vec<PickedFile>)>) {}
+
+    /// Decodes a picture the renderer does not know, such as WebP, to RGBA that is not
+    /// premultiplied, with its longest side no larger than `side` unless that is zero.
+    fn decode_image(&self, _bytes: Rc<[u8]>, _side: u32, done: Box<dyn FnOnce(Option<Decoded>)>) {
+        done(None);
+    }
+
+    /// Shows a document with the viewer of the host over a part of the window.
+    fn has_documents(&self) -> bool {
+        false
+    }
+    fn document_show(&self, _bytes: Rc<[u8]>, _mime: &str, _bounds: [f64; 4]) {}
+    fn document_move(&self, _bounds: [f64; 4]) {}
+    fn document_hide(&self) {}
 
     /// Whether the host can play and record.
     fn has_audio(&self) -> bool {

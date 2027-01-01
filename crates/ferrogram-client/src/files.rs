@@ -101,6 +101,13 @@ impl Files {
         state
     }
 
+    /// How many bytes and how many files are in memory.
+    pub fn size(&self) -> (usize, usize) {
+        let entries = self.entries.borrow();
+        let sizes = entries.values().filter_map(|entry| entry.state.with_untracked(|state| state.blob().map(|blob| blob.0.len())));
+        sizes.fold((0, 0), |(bytes, files), size| (bytes + size, files + 1))
+    }
+
     pub(crate) fn clear(&self) {
         self.waiting.borrow_mut().clear();
         self.running.borrow_mut().clear();

@@ -1,0 +1,1169 @@
+//! Where messages are written: the input, what is answered, files, emoji, voice and the buttons
+//! of bots.
+
+use crate::bubble::press_button;
+use crate::common::*;
+use crate::media::StickerPart;
+use crate::message_list::show_end;
+use crate::ui::Writing;
+use ferrogram_client::host::{after, host, PickKind, Recording};
+use ferrogram_core::text::{byte_offset, utf16_len};
+use ferrogram_core::{emoji, BotCommand, Keyboard};
+use ferroui_base::input::KeyModifiers;
+use std::cell::Cell;
+use std::time::Duration;
+
+/// What the lower edge of a chat offers.
+#[derive(Clone, Debug, PartialEq)]
+enum Ending {
+    Write { hint: String },
+    Join,
+    /// A channel the user only reads.
+    Reader { muted: bool },
+    Start,
+    Unblock,
+    Closed(String),
+}
+
+fn ending(store: &Store, key: ThreadKey, now: i64) -> Ending {
+    let Some(chat) = store.chats.get(&key.peer) else { return Ending::Closed(String::new()) };
+    if let (true, Some(user)) = (key.peer.is_user(), store.users.get(&key.peer.bare())) {
+        if user.is_blocked || store.blocked.contains(&user.id) {
+            return Ending::Unblock;
+        }
+        if user.is_deleted {
+            return Ending::Closed("This account was deleted.".into());
+        }
+        let empty = store.thread(key).is_some_and(|thread| thread.messages.is_empty() && !thread.loading && thread.loaded);
+        if user.is_bot && empty {
+            return Ending::Start;
+        }
+    }
+    if chat.left && !key.peer.is_user() && key.topic.is_none() {
+        return Ending::Join;
+    }
+    if !chat.can_send() {
+        return match chat.is_broadcast() {
+            true => Ending::Reader { muted: chat.is_muted(now) },
+            false => Ending::Closed("You cannot write in this group.".into()),
+        };
+    }
+    if let Some(topic) = chat.topics.iter().find(|topic| Some(topic.id) == key.topic) {
+        if topic.closed && !chat.creator && chat.admin.is_none() {
+            return Ending::Closed("This topic is closed.".into());
+        }
+    }
+    Ending::Write { hint: if chat.is_broadcast() { "Broadcast a post".into() } else { "Write a message".into() } }
+}
+
+#[component(rerender)]
+pub fn Composer(thread: ThreadKey) -> Element {
+    let p = theme().palette();
+    let ending = use_memo(move || {
+        let now = client().minute.get();
+        client().read(Part::CHATS.and(Part::MESSAGES).and(Part::ACCOUNT), |store| ending(store, thread, now))
+    });
+    let peer = thread.peer;
+    let wide = |text: &str, press: Act| {
+        rsx! {
+            Border {
+                background: color(p.composer_bg),
+                border_brush: color(p.divider),
+                border_thickness: (0.0, 1.0, 0.0, 0.0),
+                Button {
+                    class: "row",
+                    height: 50.0,
+                    corner_radius: 0.0,
+                    on_click: move |_| press(),
+                    { strong(text, Font::BODY, p.accent_light).horizontal_alignment(HorizontalAlignment::Center) }
+                }
+            }
+        }
+    };
+    match ending.get() {
+        Ending::Write { hint } => rsx! { Writer { thread, hint } },
+        Ending::Join => wide("Join", act(move || client().join(peer))),
+        Ending::Reader { muted } => wide(if muted { "Unmute" } else { "Mute" }, act(move || {
+            client().mute(peer, if muted { 0 } else { crate::chat_list::FOREVER });
+        })),
+        Ending::Start => wide("Start", act(move || client().start_bot(peer.bare(), ""))),
+        Ending::Unblock => wide("Unblock", act(move || client().block(peer, false))),
+        Ending::Closed(text) => rsx! {
+            Border {
+                background: color(p.composer_bg),
+                border_brush: color(p.divider),
+                border_thickness: (0.0, 1.0, 0.0, 0.0),
+                height: 50.0,
+                { line(text, Font::BODY, p.text_secondary).horizontal_alignment(HorizontalAlignment::Center) }
+            }
+        },
+    }
+}
+
+/// Something that can be completed while it is typed.
+#[derive(Clone, Debug, PartialEq)]
+enum Offer {
+    Command(BotCommand),
+    Person(PeerId, String),
+    Emoji(String, String),
+}
+
+/// The word at the caret, and where it starts. The input counts in UTF-16 units.
+fn word_at(text: &str, caret: usize) -> (usize, &str) {
+    let caret = byte_offset(text, caret);
+    let start = text[..caret].rfind(|c: char| c.is_whitespace()).map_or(0, |at| {
+        at + text[at..].chars().next().map_or(1, char::len_utf8)
+    });
+    (start, &text[start..caret])
+}
+
+fn find_offers(store: &Store, thread: ThreadKey, text: &str, caret: usize) -> Vec<Offer> {
+    let (start, word) = word_at(text, caret);
+    let Some(chat) = store.chats.get(&thread.peer) else { return Vec::new() };
+    if let (Some(rest), 0) = (word.strip_prefix('/'), start) {
+        let wanted = rest.to_lowercase();
+        let bot = store.users.get(&thread.peer.bare()).filter(|_| thread.peer.is_user());
+        let commands = bot.map_or(&chat.commands, |bot| if bot.commands.is_empty() { &chat.commands } else { &bot.commands });
+        return commands.iter().filter(|known| known.command.starts_with(&wanted)).take(30).cloned().map(Offer::Command).collect();
+    }
+    if let (Some(rest), true) = (word.strip_prefix('@'), chat.is_group()) {
+        let wanted = rest.to_lowercase();
+        return chat
+            .members
+            .iter()
+            .filter_map(|member| store.users.get(&member.user))
+            .filter(|user| {
+                user.username.to_lowercase().starts_with(&wanted)
+                    || user.name().to_lowercase().split_whitespace().any(|part| part.starts_with(&wanted))
+            })
+            .take(20)
+            .map(|user| Offer::Person(PeerId::user(user.id), user.name()))
+            .collect();
+    }
+    if let Some(rest) = word.strip_prefix(':').filter(|rest| rest.chars().count() >= 2 && rest.chars().all(char::is_alphabetic)) {
+        return emoji::search(rest, 8).into_iter().map(|emoji| Offer::Emoji(emoji.text.to_string(), emoji.name.to_string())).collect();
+    }
+    Vec::new()
+}
+
+/// What the writer shares with its parts.
+#[derive(Clone, Copy)]
+struct Pen {
+    thread: ThreadKey,
+    input: NodeRef<TextBox>,
+    writing: Signal<Writing>,
+    caret: Signal<usize>,
+    /// The place in the offers.
+    at: Signal<usize>,
+    recording: Signal<Option<(f64, f64)>>,
+    picker: Signal<bool>,
+}
+
+impl PartialEq for Pen {
+    fn eq(&self, other: &Self) -> bool {
+        self.thread == other.thread
+    }
+}
+
+impl Pen {
+    fn text(&self) -> String {
+        self.writing.with_untracked(|writing| writing.text.clone())
+    }
+
+    /// Changes the text from outside of the input and puts the caret.
+    fn put(&self, text: String, caret: usize) {
+        self.writing.update(|writing| {
+            writing.text = text.clone();
+        });
+        if let Some(input) = self.input.get() {
+            input.set_text(Some(&text));
+            input.set_caret_index(caret as i32);
+            input.focus();
+        }
+        self.caret.set(caret);
+    }
+
+    fn insert(&self, part: &str) {
+        let text = self.text();
+        let (from, to) = self.selection(&text).unwrap_or((text.len(), text.len()));
+        let caret = utf16_len(&text[..from]) + utf16_len(part);
+        self.put(format!("{}{part}{}", &text[..from], &text[to..]), caret);
+    }
+
+    /// The selected part of the text, as byte positions.
+    fn selection(&self, text: &str) -> Option<(usize, usize)> {
+        let input = self.input.get()?;
+        let (a, b) = (input.selection_start().max(0) as usize, input.selection_end().max(0) as usize);
+        Some((byte_offset(text, a.min(b)), byte_offset(text, a.max(b))))
+    }
+
+    /// Puts marks around the selection, or around the caret.
+    fn wrap(&self, open: &str, close: &str) {
+        let text = self.text();
+        let Some((from, to)) = self.selection(&text) else { return };
+        let (before, inside, after) = (&text[..from], &text[from..to], &text[to..]);
+        let mut caret = utf16_len(before) + utf16_len(open);
+        if !inside.is_empty() {
+            caret += utf16_len(inside) + utf16_len(close);
+        }
+        self.put(format!("{before}{open}{inside}{close}{after}"), caret);
+    }
+
+    fn accept(&self, offer: &Offer) {
+        let text = self.text();
+        let caret = self.caret.get_untracked();
+        let (start, word) = word_at(&text, caret);
+        let end = start + word.len();
+        let part = match offer {
+            Offer::Command(command) => {
+                // A command needs nothing more: it is sent at once.
+                let bot = self.thread.peer.is_user();
+                if bot {
+                    self.clear();
+                    client().send_text(self.thread, &format!("/{}", command.command), SendOptions::default());
+                    return show_end(self.thread);
+                }
+                format!("/{} ", command.command)
+            }
+            Offer::Person(peer, name) => {
+                let username = client().store.borrow().users.get(&peer.bare()).map(|user| user.username.clone()).unwrap_or_default();
+                match username.is_empty() {
+                    false => format!("@{username} "),
+                    true => format!("[{}](tg://user?id={}) ", name.split(' ').next().unwrap_or(name), peer.bare()),
+                }
+            }
+            Offer::Emoji(emoji, _) => emoji.clone(),
+        };
+        let next = format!("{}{part}{}", &text[..start], &text[end..]);
+        let caret = utf16_len(&text[..start]) + utf16_len(&part);
+        self.put(next, caret);
+    }
+
+    fn clear(&self) {
+        self.writing.set(Writing { version: self.writing.with_untracked(|writing| writing.version) + 1, ..Writing::default() });
+        self.caret.set(0);
+    }
+
+    fn options(&self) -> SendOptions {
+        self.writing.with_untracked(|writing| SendOptions {
+            reply_to: writing.reply.as_ref().map(|message| message.id),
+            quote: writing.quote.clone(),
+            ..SendOptions::default()
+        })
+    }
+
+    fn send(&self, silent: bool, schedule: Option<i64>) {
+        let writing = self.writing.get_untracked();
+        let text = writing.text.trim().to_string();
+        if let Some(edited) = &writing.edit {
+            if text.is_empty() && edited.media.is_none() {
+                return crate::bubble::ask_delete(edited.peer, vec![edited.id]);
+            }
+            client().edit(edited.peer, edited.id, &text);
+            self.clear();
+            return;
+        }
+        if text.is_empty() {
+            return;
+        }
+        let single = text.chars().count() <= 3 && matches!(text.as_str(), "\u{1f3b2}" | "\u{1f3af}" | "\u{1f3c0}" | "\u{26bd}" | "\u{1f3b3}" | "\u{1f3b0}");
+        let options = SendOptions { silent, schedule, ..self.options() };
+        match single {
+            true => client().send_dice(self.thread, &text, options),
+            false => client().send_text(self.thread, &text, options),
+        }
+        self.clear();
+        client().save_draft(self.thread, "", None);
+        show_end(self.thread);
+    }
+}
+
+/// Files that were pasted or dropped on the window go to the chat in front, or to the open dialog.
+pub fn files_dropped(files: Vec<ferrogram_client::host::PickedFile>) {
+    let Some(thread) = untrack(|| ui().current()) else { return };
+    let may = client().store.borrow().chats.get(&thread.peer).is_some_and(ferrogram_core::Chat::can_send);
+    if !may {
+        return;
+    }
+    let before = match ui().dialog.get_untracked() {
+        Some(Dialog::Files { key, files }) if key == thread => files,
+        Some(_) => return,
+        None => Vec::new(),
+    };
+    take_files(thread, before.into_iter().chain(files).collect());
+}
+
+/// Opens the dialog that sends files.
+pub fn take_files(thread: ThreadKey, files: Vec<ferrogram_client::host::PickedFile>) {
+    if !files.is_empty() {
+        ui().show(Dialog::Files { key: thread, files });
+    }
+}
+
+fn attach_menu(thread: ThreadKey) -> Vec<Entry> {
+    let pick = move |kind: PickKind| {
+        host().pick_files(kind, true, Box::new(move |files| take_files(thread, files)));
+    };
+    let polls = client().store.borrow().chats.get(&thread.peer).is_some_and(|chat| chat.is_group() || chat.is_broadcast() || chat.kind == ChatKind::Bot);
+    let mut entries = vec![
+        entry(icons::PICTURE, "Photo or video", move || pick(PickKind::Media)),
+        entry(icons::FILE, "File", move || pick(PickKind::Any)),
+    ];
+    if polls {
+        entries.push(entry(icons::POLL, "Poll", move || ui().show(Dialog::Poll(thread))));
+    }
+    entries.push(entry(icons::PERSON, "Contact", move || ui().show(Dialog::Contact(thread))));
+    entries.push(entry(icons::PLACE, "Location", move || ui().show(Dialog::Location(thread))));
+    entries
+}
+
+#[component(rerender)]
+fn Writer(thread: ThreadKey, hint: String) -> Element {
+    let pen = use_hook(|| {
+        let pen = Pen {
+            thread,
+            input: NodeRef::new(),
+            writing: ui().writing(thread),
+            caret: signal(0),
+            at: signal(0),
+            recording: signal(None),
+            picker: signal(false),
+        };
+        // What is being written is kept when the chat is left.
+        on_cleanup(move || {
+            if pen.writing.is_alive() {
+                let (text, reply, edit) = pen.writing.with_untracked(|w| (w.text.clone(), w.reply.as_ref().map(|m| m.id), w.edit.is_some()));
+                if !edit {
+                    after(Duration::ZERO, move || client().save_draft(thread, &text, reply));
+                }
+            }
+        });
+        pen
+    });
+    let p = theme().palette();
+    let recording = pen.recording.with(Option::is_some);
+    rsx! {
+        Border {
+            background: color(p.composer_bg),
+            border_brush: color(p.divider),
+            border_thickness: (0.0, 1.0, 0.0, 0.0),
+            StackPanel {
+                Offers { pen }
+                AboveInput { pen }
+                if recording {
+                    RecordingBar { pen }
+                } else {
+                    InputRow { pen, hint }
+                }
+                if pen.picker.get() {
+                    Picker { pen }
+                } else {
+                    ReplyKeyboard { thread }
+                }
+            }
+        }
+    }
+}
+
+/// The message that is answered or changed.
+#[component(rerender)]
+fn AboveInput(pen: Pen) -> Element {
+    let p = theme().palette();
+    let shown = use_memo(move || {
+        pen.writing.with(|writing| {
+            let message = writing.edit.as_ref().or(writing.reply.as_ref())?;
+            let editing = writing.edit.is_some();
+            let text = if writing.quote.is_empty() { message.summary() } else { format!("\u{201c}{}\u{201d}", writing.quote) };
+            Some((editing, message.peer, message.key(), message.id, text))
+        })
+    });
+    let Some((editing, peer, key, id, text)) = shown.get() else { return border().into_element() };
+    let sender = client().read(Part::CHATS, |store| store.message(peer, id).map(|message| store.sender_name(&message)).unwrap_or_default());
+    let title = if editing { "Edit the message".to_string() } else { format!("Answer to {sender}") };
+    let close = act(move || {
+        pen.writing.update(|writing| {
+            if writing.edit.take().is_some() {
+                writing.text.clear();
+                writing.version += 1;
+            }
+            writing.reply = None;
+            writing.quote.clear();
+        });
+    });
+    rsx! {
+        Grid {
+            column_definitions: "Auto,*,Auto",
+            margin: (14.0, 8.0, 8.0, 0.0),
+            height: 40.0,
+            Icon { path: if editing { icons::EDIT } else { icons::REPLY }, size: 21.0, color: p.accent }
+            Button {
+                Grid.column: 1,
+                class: "veil",
+                margin: (12.0, 0.0),
+                horizontal_alignment: HorizontalAlignment::Stretch,
+                horizontal_content_alignment: HorizontalAlignment::Stretch,
+                on_click: move |_| ui().open_message(key, id),
+                Border {
+                    border_brush: color(p.accent),
+                    border_thickness: (2.5, 0.0, 0.0, 0.0),
+                    padding: (10.0, 0.0),
+                    StackPanel {
+                        spacing: 2.0,
+                        { strong(title, Font::CAPTION + 0.5, p.accent_light).horizontal_alignment(HorizontalAlignment::Left) }
+                        { line(text, Font::BODY - 0.5, p.text_secondary).horizontal_alignment(HorizontalAlignment::Left) }
+                    }
+                }
+            }
+            Decorator { Grid.column: 2, IconButton { icon: icons::CLOSE, tip: "Cancel", glyph_size: 17.0, press: close } }
+        }
+    }
+}
+
+/// Completes commands, names and emoji.
+#[component(rerender)]
+fn Offers(pen: Pen) -> Element {
+    let p = theme().palette();
+    let list = use_memo(move || {
+        let caret = pen.caret.get();
+        let text = pen.writing.with(|writing| writing.text.clone());
+        client().read(Part::CHATS, |store| find_offers(store, pen.thread, &text, caret))
+    });
+    let list = list.get();
+    if list.is_empty() {
+        return border().into_element();
+    }
+    let at = pen.at.get().min(list.len() - 1);
+    let rows: Vec<Element> = list
+        .into_iter()
+        .enumerate()
+        .map(|(index, offer)| {
+            let (first, second, peer) = match &offer {
+                Offer::Command(command) => (format!("/{}", command.command), command.description.clone(), None),
+                Offer::Person(peer, name) => {
+                    let username = client().store.borrow().users.get(&peer.bare()).map(|user| user.username.clone()).unwrap_or_default();
+                    (name.clone(), if username.is_empty() { String::new() } else { format!("@{username}") }, Some(*peer))
+                }
+                Offer::Emoji(emoji, name) => (emoji.clone(), name.clone(), None),
+            };
+            rsx! {
+                Button {
+                    key: index as i64,
+                    class: "row",
+                    height: 38.0,
+                    corner_radius: Radius::CONTROL,
+                    background: color(if index == at { p.accent_subtle } else { 0 }),
+                    on_click: move |_| pen.accept(&offer),
+                    StackPanel {
+                        orientation: Orientation::Horizontal,
+                        spacing: 10.0,
+                        margin: (10.0, 0.0),
+                        if let Some(peer) = peer {
+                            PeerFace { peer, size: 26.0 }
+                        }
+                        { strong(first, Font::BODY, p.text_primary) }
+                        { line(second, Font::CAPTION + 0.5, p.text_secondary) }
+                    }
+                }
+            }
+        })
+        .collect();
+    rsx! {
+        ScrollViewer {
+            max_height: 230.0,
+            horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
+            StackPanel { margin: 6.0, { rows } }
+        }
+    }
+}
+
+#[component(rerender)]
+fn InputRow(pen: Pen, hint: String) -> Element {
+    let (empty, editing) = {
+        let state = use_memo(move || pen.writing.with(|writing| (writing.text.trim().is_empty(), writing.edit.is_some())));
+        state.get()
+    };
+    let size = client().settings.with(|settings| settings.text_size as f64);
+    let bot = use_memo(move || {
+        client().read(Part::CHATS, |store| {
+            let chat = store.chats.get(&pen.thread.peer);
+            let user = store.users.get(&pen.thread.peer.bare()).filter(|_| pen.thread.peer.is_user());
+            chat.is_some_and(|chat| !chat.commands.is_empty()) || user.is_some_and(|user| !user.commands.is_empty())
+        })
+    });
+    let version = use_memo(move || pen.writing.with(|writing| writing.version));
+    // Text that came from elsewhere, such as a message to edit, goes into the input.
+    use_effect_with(version.get(), move |_| {
+        if let Some(input) = pen.input.get() {
+            let text = pen.text();
+            let end = utf16_len(&text);
+            if input.text().unwrap_or_default() != text {
+                input.set_text(Some(&text));
+                input.set_caret_index(end as i32);
+                pen.caret.set_if_changed(end);
+            }
+            if version.get_untracked() > 0 && !ui().is_phone() {
+                input.focus();
+            }
+        }
+    });
+    let phone = ui().is_phone();
+    let input = text_box()
+        .class("bare")
+        .node_ref(pen.input)
+        .text(pen.text())
+        .placeholder_text(hint)
+        .accepts_return(true)
+        .text_wrapping(TextWrapping::Wrap)
+        .font_size(size)
+        .min_height(38.0)
+        .max_height(210.0)
+        .padding((0.0, 9.0))
+        .vertical_alignment(VerticalAlignment::Center)
+        .vertical_content_alignment(VerticalAlignment::Center)
+        .on_text_changed(move |_| {
+            let Some(input) = pen.input.get() else { return };
+            let text = input.text().unwrap_or_default();
+            if pen.writing.with_untracked(|writing| writing.text != text) {
+                if !text.is_empty() {
+                    client().writing(pen.thread);
+                }
+                pen.writing.update(|writing| writing.text = text);
+            }
+            pen.caret.set_if_changed(input.caret_index().max(0) as usize);
+            pen.at.set_if_changed(0);
+        })
+        .on_got_focus(move |_| {
+            if ui().is_phone() {
+                pen.picker.set_if_changed(false);
+            }
+        })
+        .with(move |input| {
+            // Keys are looked at before the input uses them.
+            let _ = input.add_handler_with(
+                ferroui_base::input::InputElement::key_down_event(),
+                move |_: &ferroui_base::interactivity::Interactive, e: &ferroui_base::input::KeyEventArgs| key_down(pen, e),
+                ferroui_base::interactivity::RoutingStrategies::TUNNEL,
+                false,
+            );
+            if !phone {
+                focus_soon(input);
+            }
+        });
+    let send_button: NodeRef<Border> = use_hook(NodeRef::new);
+    let can_record = host().can_record();
+    let picker = pen.picker.get();
+    rsx! {
+        Grid {
+            column_definitions: "Auto,Auto,*,Auto,Auto",
+            margin: (8.0, 5.0),
+            Decorator {
+                vertical_alignment: VerticalAlignment::Bottom,
+                margin: (0.0, 1.0),
+                MenuButton {
+                    icon: icons::ATTACH,
+                    tip: "Attach",
+                    size: 38.0,
+                    entries: Rc::new(move || attach_menu(pen.thread)) as Rc<dyn Fn() -> Vec<Entry>>,
+                }
+            }
+            if bot.get() && empty {
+                Decorator {
+                    Grid.column: 1,
+                    vertical_alignment: VerticalAlignment::Bottom,
+                    margin: (0.0, 1.0),
+                    IconButton { icon: icons::HASH, tip: "Commands", size: 38.0, press: act(move || pen.put("/".into(), 1)) }
+                }
+            }
+            { input.grid_column(2).margin((8.0, 0.0)) }
+            Decorator {
+                Grid.column: 3,
+                vertical_alignment: VerticalAlignment::Bottom,
+                margin: (0.0, 1.0),
+                IconButton {
+                    icon: if picker { icons::KEYBOARD } else { icons::SMILE },
+                    tip: "Emoji, stickers and GIFs",
+                    size: 38.0,
+                    active: picker,
+                    press: act(move || pen.picker.update(|open| *open = !*open)),
+                }
+            }
+            Border {
+                Grid.column: 4,
+                node_ref(send_button),
+                vertical_alignment: VerticalAlignment::Bottom,
+                margin: (2.0, 1.0, 0.0, 1.0),
+                on_context_requested: move |e| {
+                    e.set_handled(true);
+                    if empty || editing {
+                        return;
+                    }
+                    if let Some(button) = send_button.get() {
+                        show_menu(&button.upcast(), false, vec![
+                            entry(icons::BELL_OFF, "Send without a sound", move || pen.send(true, None)),
+                            entry(icons::CLOCK, "Send later", move || {
+                                ui().show(Dialog::Schedule { key: pen.thread, text: pen.text() });
+                            }),
+                        ]);
+                    }
+                },
+                if empty && !editing && can_record {
+                    IconButton { icon: icons::MICROPHONE, tip: "Record a voice message", size: 38.0, press: act(move || record(pen)) }
+                } else {
+                    IconButton {
+                        icon: if editing { icons::CHECK } else { icons::SEND },
+                        tip: if editing { "Save" } else { "Send (right click for more)" },
+                        size: 38.0,
+                        glyph_size: 22.0,
+                        active: !empty || editing,
+                        press: act(move || pen.send(false, None)),
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn key_down(pen: Pen, e: &ferroui_base::input::KeyEventArgs) {
+    let modifiers = e.key_modifiers;
+    let control = modifiers.contains(KeyModifiers::CONTROL) || modifiers.contains(KeyModifiers::META);
+    let shift = modifiers.contains(KeyModifiers::SHIFT);
+    let list = untrack(|| {
+        let text = pen.text();
+        client().store.borrow().chats.get(&pen.thread.peer)?;
+        Some(find_offers(&client().store.borrow(), pen.thread, &text, pen.caret.get()))
+    })
+    .unwrap_or_default();
+    let choosing = !list.is_empty();
+    let handled = match e.key {
+        KeyName::Up if choosing => {
+            pen.at.update(|at| *at = at.checked_sub(1).unwrap_or(list.len() - 1));
+            true
+        }
+        KeyName::Down if choosing => {
+            pen.at.update(|at| *at = (*at + 1) % list.len());
+            true
+        }
+        KeyName::Tab | KeyName::Enter if choosing && !shift && !control => {
+            pen.accept(&list[pen.at.get_untracked().min(list.len() - 1)]);
+            true
+        }
+        KeyName::Enter => {
+            let plain = client().settings.with_untracked(|settings| settings.enter_sends) && !ui().size.with_untracked(|size| size.0 < crate::ui::PHONE);
+            if (plain && !shift) || control {
+                pen.send(false, None);
+                true
+            } else {
+                false
+            }
+        }
+        KeyName::Escape => {
+            if pen.picker.get_untracked() {
+                pen.picker.set(false);
+                true
+            } else if pen.writing.with_untracked(|writing| writing.edit.is_some() || writing.reply.is_some()) {
+                pen.writing.update(|writing| {
+                    if writing.edit.take().is_some() {
+                        writing.text.clear();
+                        writing.version += 1;
+                    }
+                    writing.reply = None;
+                    writing.quote.clear();
+                });
+                true
+            } else {
+                false
+            }
+        }
+        KeyName::Up if !control && pen.text().is_empty() => {
+            let last = {
+                let client = client();
+                let store = client.store.borrow();
+                store.thread(pen.thread).and_then(|thread| {
+                    thread.messages.values().rev().take(30).find(|message| message.outgoing && client.can_edit(message)).cloned()
+                })
+            };
+            if let Some(last) = last {
+                ui().edit(pen.thread, &last);
+                true
+            } else {
+                false
+            }
+        }
+        KeyName::B if control => {
+            pen.wrap("**", "**");
+            true
+        }
+        KeyName::I if control => {
+            pen.wrap("__", "__");
+            true
+        }
+        KeyName::M if control && shift => {
+            pen.wrap("`", "`");
+            true
+        }
+        KeyName::X if control && shift => {
+            pen.wrap("~~", "~~");
+            true
+        }
+        KeyName::P if control && shift => {
+            pen.wrap("||", "||");
+            true
+        }
+        KeyName::K if control && shift => {
+            pen.wrap("[", "](https://)");
+            true
+        }
+        _ => false,
+    };
+    if handled {
+        e.set_handled(true);
+    }
+}
+
+// ---- Voice ----------------------------------------------------------------------------------
+
+fn record(pen: Pen) {
+    ui().stop_playing();
+    pen.recording.set(Some((0.0, 0.0)));
+    host().record_start(
+        Box::new(move |seconds, level| {
+            if pen.recording.is_alive() && pen.recording.with_untracked(Option::is_some) {
+                pen.recording.set(Some((seconds, level)));
+            }
+        }),
+        Box::new(move |error| {
+            if pen.recording.is_alive() {
+                pen.recording.set(None);
+            }
+            client().complain(error);
+        }),
+    );
+}
+
+fn finish_recording(pen: Pen, keep: bool) {
+    let options = pen.options();
+    let sent = Rc::new(Cell::new(false));
+    host().record_stop(keep, Box::new(move |recording: Option<Recording>| {
+        if sent.replace(true) {
+            return;
+        }
+        if let Some(recording) = recording.filter(|recording| keep && recording.duration > 0.4) {
+            client().send_voice(pen.thread, recording, options);
+            if pen.writing.is_alive() {
+                pen.writing.update(|writing| {
+                    writing.reply = None;
+                    writing.quote.clear();
+                });
+            }
+            show_end(pen.thread);
+        }
+    }));
+    pen.recording.set(None);
+}
+
+#[component(rerender)]
+fn RecordingBar(pen: Pen) -> Element {
+    let p = theme().palette();
+    let (seconds, level) = pen.recording.get().unwrap_or_default();
+    let dot = 10.0 + level.clamp(0.0, 1.0) * 10.0;
+    rsx! {
+        Grid {
+            column_definitions: "Auto,Auto,*,Auto,Auto",
+            margin: (8.0, 5.0),
+            height: 40.0,
+            Border {
+                width: 38.0,
+                Border { width: dot, height: dot, corner_radius: dot / 2.0, background: color(p.danger), horizontal_alignment: HorizontalAlignment::Center, vertical_alignment: VerticalAlignment::Center }
+            }
+            { strong(time::duration(seconds), Font::BODY, p.text_primary).grid_column(1).margin((6.0, 0.0)) }
+            { line("Recording a voice message", Font::CAPTION + 0.5, p.text_secondary).grid_column(2).margin((8.0, 0.0)) }
+            Decorator {
+                Grid.column: 3,
+                WordButton { text: "Cancel", look: "link", press: act(move || finish_recording(pen, false)) }
+            }
+            Decorator {
+                Grid.column: 4,
+                margin: (6.0, 0.0, 0.0, 0.0),
+                IconButton { icon: icons::SEND, tip: "Send", size: 38.0, glyph_size: 22.0, active: true, press: act(move || finish_recording(pen, true)) }
+            }
+        }
+    }
+}
+
+// ---- The keyboard of a bot ------------------------------------------------------------------
+
+#[component(rerender)]
+fn ReplyKeyboard(thread: ThreadKey) -> Element {
+    let p = theme().palette();
+    let keyboard = use_memo(move || {
+        client().read(Part::MESSAGES, |store| {
+            let known = store.thread(thread)?;
+            let message = known.messages.values().rev().find(|message| {
+                !message.outgoing && matches!(message.keyboard, Some(Keyboard::Reply { .. } | Keyboard::Hide))
+            })?;
+            let Some(Keyboard::Reply { rows, one_time, .. }) = &message.keyboard else { return None };
+            let used = *one_time && known.messages.range(message.id..).any(|(_, later)| later.outgoing);
+            (!used).then(|| (message.clone(), rows.clone()))
+        })
+    });
+    let hidden = use_signal(|| None::<MessageId>);
+    let Some((message, rows)) = keyboard.get() else { return border().into_element() };
+    let id = message.id;
+    if hidden.get() == Some(id) {
+        return rsx! {
+            Decorator {
+                horizontal_alignment: HorizontalAlignment::Center,
+                margin: (0.0, 0.0, 0.0, 6.0),
+                WordButton { text: "Show the buttons", icon: icons::KEYBOARD, look: "link", press: act(move || hidden.set(None)) }
+            }
+        };
+    }
+    let rows: Vec<Element> = rows
+        .into_iter()
+        .map(|row| {
+            let count = row.len() as i32;
+            let buttons: Vec<Element> = row
+                .into_iter()
+                .map(|button| {
+                    let message = message.clone();
+                    let text = button.text.clone();
+                    rsx! {
+                        Button {
+                            class: "soft",
+                            min_height: 38.0,
+                            corner_radius: Radius::CONTROL,
+                            horizontal_alignment: HorizontalAlignment::Stretch,
+                            on_click: move |_| press_button(thread, Some(&message), &button),
+                            { strong(text, Font::BODY - 0.5, p.accent_light) }
+                        }
+                    }
+                })
+                .collect();
+            uniform_grid().rows(1).columns(count).column_spacing(5.0).children(buttons).into_element()
+        })
+        .collect();
+    rsx! {
+        ScrollViewer {
+            max_height: 220.0,
+            horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
+            StackPanel {
+                margin: (10.0, 0.0, 10.0, 10.0),
+                spacing: 5.0,
+                { rows }
+                WordButton { text: "Hide the buttons", look: "link", press: act(move || hidden.set(Some(id))) }
+            }
+        }
+    }
+}
+
+// ---- Emoji, stickers, GIFs ------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PickerTab {
+    Emoji,
+    Stickers,
+    Gifs,
+}
+
+#[component(rerender)]
+fn Picker(pen: Pen) -> Element {
+    let p = theme().palette();
+    let tab = use_signal(|| PickerTab::Emoji);
+    let query = use_signal(String::new);
+    use_hook(|| client().load_stickers());
+    let now = tab.get();
+    let tabs: Vec<Element> = [(PickerTab::Emoji, icons::SMILE, "Emoji"), (PickerTab::Stickers, icons::STICKER, "Stickers"), (PickerTab::Gifs, icons::GIF, "GIFs")]
+        .into_iter()
+        .map(|(kind, icon, word)| {
+            rsx! {
+                Button {
+                    key: word,
+                    class: "plain",
+                    corner_radius: 15.0,
+                    padding: (12.0, 5.0),
+                    background: color(if now == kind { p.accent_subtle } else { 0 }),
+                    on_click: move |_| tab.set(kind),
+                    StackPanel {
+                        orientation: Orientation::Horizontal,
+                        spacing: 7.0,
+                        Icon { path: icon, size: 17.0, color: if now == kind { p.accent } else { p.text_secondary } }
+                        { strong(word, Font::CAPTION + 0.5, if now == kind { p.accent_light } else { p.text_secondary }) }
+                    }
+                }
+            }
+        })
+        .collect();
+    rsx! {
+        Border {
+            height: 300.0,
+            border_brush: color(p.divider),
+            border_thickness: (0.0, 1.0, 0.0, 0.0),
+            Grid {
+                row_definitions: "Auto,*",
+                Grid {
+                    column_definitions: "Auto,*",
+                    margin: (10.0, 8.0, 12.0, 6.0),
+                    StackPanel { orientation: Orientation::Horizontal, spacing: 4.0, { tabs } }
+                    if now == PickerTab::Emoji {
+                        Decorator {
+                            Grid.column: 1,
+                            max_width: 300.0,
+                            margin: (12.0, 0.0, 0.0, 0.0),
+                            horizontal_alignment: HorizontalAlignment::Stretch,
+                            SearchField { value: query, hint: "Search emoji" }
+                        }
+                    }
+                }
+                Decorator {
+                    Grid.row: 1,
+                    if now == PickerTab::Emoji {
+                        EmojiPage { query, pick: Pick(Rc::new(move |emoji| {
+                            client().set(|settings| settings.use_emoji(emoji));
+                            pen.insert(emoji);
+                        })) }
+                    } else if now == PickerTab::Stickers {
+                        StickerPage { pen }
+                    } else {
+                        GifPage { pen }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What a press on an emoji does.
+#[derive(Clone)]
+pub struct Pick(pub Rc<dyn Fn(&str)>);
+
+impl PartialEq for Pick {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+/// All emoji in their groups, or the ones a search finds.
+#[component(rerender)]
+pub fn EmojiPage(query: Signal<String>, pick: Pick) -> Element {
+    const CELL: f64 = 40.0;
+    let p = theme().palette();
+    let width = use_signal(|| 360.0_f64);
+    let recent = client().settings.with(|settings| settings.recent_emoji.clone());
+    let words = query.get();
+    let columns = ((width.get() - 24.0) / CELL).floor().max(4.0) as usize;
+    // The rows: a title, or emoji side by side.
+    let mut rows: Vec<Result<&'static str, Vec<String>>> = Vec::new();
+    let mut add = |title: &'static str, list: Vec<String>| {
+        if !list.is_empty() {
+            rows.push(Ok(title));
+            rows.extend(list.chunks(columns).map(|part| Err(part.to_vec())));
+        }
+    };
+    if words.trim().is_empty() {
+        add("Recently used", recent);
+        for group in emoji::groups().iter() {
+            add(group.title, group.emoji.iter().map(|emoji| emoji.text.to_string()).collect());
+        }
+    } else {
+        add("Found", emoji::search(&words, 120).into_iter().map(|emoji| emoji.text.to_string()).collect());
+    }
+    if rows.is_empty() {
+        return rsx! { Empty { icon: icons::SMILE, title: "No emoji found" } };
+    }
+    let count = rows.len();
+    let row = RowMaker(Rc::new(move |index| {
+        let element = match &rows[index] {
+            Ok(title) => strong(*title, Font::CAPTION, p.text_secondary).margin((14.0, 0.0)).into_element(),
+            Err(list) => {
+                let cells: Vec<Element> = list
+                    .iter()
+                    .map(|emoji| {
+                        let (pick, text) = (pick.clone(), emoji.clone());
+                        rsx! {
+                            Button {
+                                class: "plain",
+                                width: CELL,
+                                height: CELL,
+                                min_width: 0.0,
+                                min_height: 0.0,
+                                padding: 0.0,
+                                corner_radius: Radius::CONTROL,
+                                on_click: move |_| (pick.0)(&text),
+                                { line(emoji.clone(), 24.0, p.text_primary).horizontal_alignment(HorizontalAlignment::Center) }
+                            }
+                        }
+                    })
+                    .collect();
+                stack_panel().orientation(Orientation::Horizontal).margin((10.0, 0.0)).children(cells).into_element()
+            }
+        };
+        (Key::from(format!("{columns}:{index}")), element)
+    }));
+    rsx! {
+        Border {
+            on_size_changed: move |e| width.set_if_changed(e.new_size().width),
+            Rows { count, row_height: CELL, row, end_space: 8.0 }
+        }
+    }
+}
+
+fn send_document(pen: Pen, document: &Document) {
+    client().send_document(pen.thread, document, pen.options());
+    pen.writing.update(|writing| {
+        writing.reply = None;
+        writing.quote.clear();
+    });
+    if ui().is_phone() {
+        pen.picker.set(false);
+    }
+    show_end(pen.thread);
+}
+
+#[component(rerender)]
+fn StickerPage(pen: Pen) -> Element {
+    const CELL: f64 = 84.0;
+    let p = theme().palette();
+    let width = use_signal(|| 360.0_f64);
+    let (recent, sets) = client().read(Part::ACCOUNT, |store| (store.recent_stickers.clone(), store.sticker_sets.clone()));
+    let columns = ((width.get() - 20.0) / CELL).floor().max(3.0) as usize;
+    for set in sets.iter().filter(|set| !set.loaded).take(6) {
+        client().load_sticker_set(set.id, set.access_hash, |_, _| {});
+    }
+    enum Line {
+        Title(String),
+        Stickers(Vec<Document>),
+    }
+    let mut rows: Vec<Line> = Vec::new();
+    let mut add = |title: &str, list: &[Document]| {
+        if !list.is_empty() {
+            rows.push(Line::Title(title.to_string()));
+            rows.extend(list.chunks(columns).map(|part| Line::Stickers(part.to_vec())));
+        }
+    };
+    add("Recently used", &recent);
+    for set in &sets {
+        add(&set.title, &set.stickers);
+    }
+    if rows.is_empty() {
+        return rsx! {
+            Empty {
+                icon: icons::STICKER,
+                title: "No stickers yet",
+                text: "Open a sticker in a chat and add its set, or add sets in another app of your account.",
+            }
+        };
+    }
+    let children: Vec<Element> = rows
+        .into_iter()
+        .map(|row| match row {
+            Line::Title(title) => strong(title, Font::CAPTION, p.text_secondary).margin((8.0, 8.0, 8.0, 4.0)).into_element(),
+            Line::Stickers(list) => {
+                let cells: Vec<Element> = list
+                    .into_iter()
+                    .map(|document| {
+                        let sticker = document.clone();
+                        rsx! {
+                            Button {
+                                key: document.id,
+                                class: "plain",
+                                width: CELL,
+                                height: CELL,
+                                padding: 0.0,
+                                corner_radius: Radius::SURFACE,
+                                on_click: move |_| send_document(pen, &sticker),
+                                StickerPart { document: document.clone(), size: CELL - 14.0 }
+                            }
+                        }
+                    })
+                    .collect();
+                stack_panel().orientation(Orientation::Horizontal).children(cells).into_element()
+            }
+        })
+        .collect();
+    rsx! {
+        ScrollViewer {
+            horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
+            on_size_changed: move |e| width.set_if_changed(e.new_size().width),
+            StackPanel { margin: (10.0, 0.0, 10.0, 10.0), { children } }
+        }
+    }
+}
+
+#[component(rerender)]
+fn GifPage(pen: Pen) -> Element {
+    let gifs = client().read(Part::ACCOUNT, |store| store.saved_gifs.clone());
+    if gifs.is_empty() {
+        return rsx! {
+            Empty { icon: icons::GIF, title: "No GIFs kept", text: "Keep a GIF from the menu of a message to find it here." }
+        };
+    }
+    let cells: Vec<Element> = gifs
+        .into_iter()
+        .map(|document| {
+            let gif = document.clone();
+            let picture = document.thumb.as_ref().and_then(|thumb| ready(&thumb.file, 260));
+            let tiny = document.thumb.as_ref().and_then(|thumb| thumb.tiny.as_ref()).map(|tiny| PictureKey::new(tiny, 0));
+            let shape = if document.height > 0 { document.width as f64 / document.height as f64 } else { 1.4 };
+            rsx! {
+                Button {
+                    key: document.id,
+                    class: "veil",
+                    width: (shape * 110.0).clamp(80.0, 220.0),
+                    height: 110.0,
+                    corner_radius: Radius::CONTROL,
+                    on_click: move |_| send_document(pen, &gif),
+                    on_context_requested: {
+                        let gif = document.clone();
+                        move |e| {
+                            e.set_handled(true);
+                            client().save_gif(&gif, false);
+                        }
+                    },
+                    Picture { source: picture, small: tiny, radius: CornerRadius::uniform(Radius::CONTROL) }
+                }
+            }
+        })
+        .collect();
+    rsx! {
+        ScrollViewer {
+            horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
+            WrapPanel { margin: (12.0, 0.0, 12.0, 12.0), item_spacing: 5.0, line_spacing: 5.0, { cells } }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferrogram_core::Member;
+
+    #[test]
+    fn the_word_at_the_caret_is_found() {
+        assert_eq!(word_at("hello @ada there", 10), (6, "@ada"));
+        assert_eq!(word_at("/start", 6), (0, "/start"));
+        assert_eq!(word_at("zwei W\u{f6}rter", 7), (5, "W\u{f6}"));
+        assert_eq!(word_at("", 0), (0, ""));
+    }
+
+    #[test]
+    fn names_and_commands_are_offered() {
+        let mut store = Store::default();
+        let peer = PeerId::channel(5);
+        store.upsert_user(User { id: 7, first_name: "Ada".into(), username: "ada".into(), access_hash: 1, ..User::default() });
+        let mut chat = Chat::new(peer, ChatKind::Supergroup, "Group");
+        chat.members.push(Member {
+            user: 7,
+            role: ferrogram_core::MemberRole::Member,
+            title: String::new(),
+            joined: 0,
+            rights: Default::default(),
+        });
+        chat.commands.push(BotCommand { command: "help".into(), description: "Helps".into() });
+        store.upsert_chat(chat, false);
+        let key = ThreadKey::chat(peer);
+        assert!(matches!(&find_offers(&store, key, "hi @a", 5)[..], [Offer::Person(..)]));
+        assert!(matches!(&find_offers(&store, key, "/he", 3)[..], [Offer::Command(_)]));
+        assert!(find_offers(&store, key, "say /he", 7).is_empty());
+        assert!(!find_offers(&store, key, ":smile", 6).is_empty());
+    }
+}

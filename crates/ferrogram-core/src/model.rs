@@ -218,6 +218,24 @@ pub struct Document {
     pub spoiler: bool,
 }
 
+impl Document {
+    /// A picture as a file, to save or to send it.
+    pub fn of_photo(photo: &Photo, name: String) -> Self {
+        Self {
+            id: 0,
+            file: photo.full.file.clone(),
+            name,
+            mime: "image/jpeg".into(),
+            width: photo.full.width,
+            height: photo.full.height,
+            duration: 0.0,
+            thumb: None,
+            kind: DocumentKind::File,
+            spoiler: false,
+        }
+    }
+}
+
 /// How a file opens inside of the application.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PreviewKind {
@@ -406,6 +424,18 @@ impl RichText {
 
     pub fn is_empty(&self) -> bool {
         self.text.is_empty()
+    }
+
+    /// The addresses of the links in the text.
+    pub fn links(&self) -> Vec<String> {
+        self.entities
+            .iter()
+            .filter_map(|entity| match &entity.kind {
+                EntityKind::Url => self.text.get(entity.start..entity.end()).map(str::to_string),
+                EntityKind::TextUrl(url) => Some(url.clone()),
+                _ => None,
+            })
+            .collect()
     }
 }
 
@@ -837,6 +867,18 @@ pub struct Member {
     pub title: String,
     pub joined: i64,
     pub rights: AdminRights,
+}
+
+impl Member {
+    /// What stands beside the name: the own title of an administrator, or the role.
+    pub fn badge(&self) -> String {
+        match self.role {
+            _ if !self.title.is_empty() => self.title.clone(),
+            MemberRole::Owner => "owner".into(),
+            MemberRole::Admin => "admin".into(),
+            _ => String::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

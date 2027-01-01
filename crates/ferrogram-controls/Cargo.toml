@@ -1,6 +1,6 @@
 [package]
 name = "ferrogram-controls"
-description = "Reusable WinUI 3 declarative Telegram controls and extensive TreeDataGrid panels for FerroGram"
+description = "The controls of FerroGram: avatars, pictures, message text, lists and icons"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,11 +10,8 @@ publish = false
 
 [dependencies]
 ferrogram-core = { workspace = true }
-ferrogram-markdown = { workspace = true }
 ferrogram-mtproto = { workspace = true }
 ferrogram-theme = { workspace = true }
 ferroui-base = { workspace = true }
 ferroui-controls = { workspace = true }
-ferroui-controls-treedatagrid = { workspace = true }
-ferroui-treedatagrid-core = { workspace = true }
-ferroui-view = { workspace = true, features = ["treedatagrid", "markdown"] }
+ferroui-view = { workspace = true }

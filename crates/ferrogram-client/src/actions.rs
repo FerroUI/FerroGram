@@ -205,6 +205,36 @@ impl Client {
         false
     }
 
+    /// Finds the first message that was sent at a time or after it.
+    pub fn find_by_date(&self, key: ThreadKey, date: i64, done: impl FnOnce(Option<MessageId>) + 'static) {
+        if !self.is_live() {
+            let store = self.store.borrow();
+            let found = store.thread(key).and_then(|thread| {
+                let after = thread.messages.values().find(|message| message.date >= date);
+                after.or_else(|| thread.messages.values().next_back()).map(|message| message.id)
+            });
+            drop(store);
+            return done(found);
+        }
+        let query = match key.topic {
+            Some(topic) => call("messages.getReplies").arg("peer", self.input_peer(key.peer)).arg("msg_id", topic),
+            None => call("messages.getHistory").arg("peer", self.input_peer(key.peer)),
+        };
+        // One message newer than the date: the list goes back in time, so the place moves up by one.
+        let query = query
+            .arg("offset_id", 0)
+            .arg("offset_date", date as i32)
+            .arg("add_offset", -1)
+            .arg("limit", 1)
+            .arg("max_id", 0)
+            .arg("min_id", 0)
+            .arg("hash", 0i64);
+        self.ask(query, move |client, value| {
+            let Some(object) = value.as_obj() else { return };
+            done(client.take_messages(object).first().map(|message| message.id));
+        });
+    }
+
     fn load_page(
         &self,
         key: ThreadKey,
@@ -1212,7 +1242,10 @@ impl Client {
     }
 
     /// The pinned messages of a chat.
-    pub(crate) fn load_pinned(&self, peer: PeerId) {
+    pub fn load_pinned(&self, peer: PeerId) {
+        if !self.is_live() {
+            return;
+        }
         let query = self.search_query(peer, None, "", "inputMessagesFilterPinned", 0, 50);
         self.try_ask(query, move |client, answer| {
             let Ok(value) = answer else { return };

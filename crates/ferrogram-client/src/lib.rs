@@ -20,7 +20,7 @@ mod settings;
 mod tests;
 mod updates;
 
-pub use actions::{MediaKind, SearchResult, SendOptions};
+pub use actions::{upload_key, MediaKind, SearchResult, SendOptions};
 pub use files::{FileState, Files};
 pub use login::{CodeKind, LoginState, LoginStep};
 pub use net::LinkState;
