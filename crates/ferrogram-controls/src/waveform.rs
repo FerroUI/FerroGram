@@ -53,6 +53,8 @@ impl InputElementImpl for WaveformControl {
             this.pressed.set(true);
             let element: Ref<InputElement> = this.to_ref().upcast();
             e.pointer().capture(Some(&element));
+            // A finger looks for a place in it, and does not swipe.
+            e.prevent_gesture_recognition();
             e.set_handled(true);
         }
     }

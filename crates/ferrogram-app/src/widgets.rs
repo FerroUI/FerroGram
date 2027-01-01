@@ -1,8 +1,9 @@
 //! The small parts that pages are made of.
 
 use crate::common::*;
+use ferroui_base::input::{HoldingRoutedEventArgs, HoldingState, IPointer, PointerType};
 use ferroui_controls::automation::AutomationProperties;
-use ferroui_controls::{ContextMenu, PlacementMode};
+use ferroui_controls::{ContextMenu, PlacementMode, TopLevel};
 use std::cell::RefCell;
 
 /// Something to do on a press.
@@ -713,6 +714,23 @@ fn menu_entry(entry: Entry, p: Palette) -> Element {
 
 ferroui_base::ferro_thread_local! {
     static OPEN_MENU: RefCell<Option<(Ref<ContextMenu>, Owner)>> = const { RefCell::new(None) };
+    static HELD: RefCell<Option<Rc<dyn IPointer>>> = const { RefCell::new(None) };
+}
+
+/// Notes the finger that is held on something, for the menu that opens because of it.
+pub fn note_hold(e: &HoldingRoutedEventArgs) {
+    if e.holding_state() == HoldingState::Started && e.pointer_type() != PointerType::Mouse {
+        HELD.with(|held| *held.borrow_mut() = Some(e.pointer_event_args().pointer().clone()));
+    }
+}
+
+/// Lets go of what is under the finger that opened a menu: lifting it is not a press of that, nor of an
+/// entry that came to lie below it.
+fn let_go(target: &Ref<Control>) {
+    let Some(pointer) = HELD.with(|held| held.borrow_mut().take()).filter(|pointer| pointer.captured().is_some()) else { return };
+    if let Some(window) = TopLevel::get_top_level(Some(&target.clone().upcast())) {
+        pointer.capture(Some(&window.upcast()));
+    }
 }
 
 /// Opens a menu below a control, or at the pointer.
@@ -754,7 +772,12 @@ fn show_menu_at(target: &Ref<Control>, place: PlacementMode, entries: Vec<Entry>
         menu.set_placement_target(target);
         OPEN_MENU.with(|slot| *slot.borrow_mut() = Some((menu.clone(), owner)));
         menu.open_at(Some(target));
+        let_go(target);
     }
+}
+
+pub fn menu_is_open() -> bool {
+    OPEN_MENU.with(|slot| slot.borrow().as_ref().is_some_and(|(menu, _)| menu.is_open()))
 }
 
 pub fn close_menu() {

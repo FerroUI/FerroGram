@@ -3,6 +3,7 @@
 use crate::activity::new_story;
 use crate::common::*;
 use crate::people::{PeerAction, PeerRow};
+use crate::shell::FolderTabs;
 use ferrogram_client::SearchResult;
 use ferrogram_core::{Presence, SendState, FOLDER_ALL, FOLDER_ARCHIVE};
 use std::time::Duration;
@@ -355,22 +356,26 @@ pub fn ChatsPage() -> Element {
     });
     let folder = ui().folder.get();
     let title = match folder {
-        FOLDER_ALL => "Chats".to_string(),
+        // A phone names the folders above the chats.
+        id if id == FOLDER_ALL || phone && id != FOLDER_ARCHIVE => "Chats".to_string(),
         id => client().read(Part::ACCOUNT, |store| {
             store.folders.iter().find(|folder| folder.id == id).map_or("Chats".into(), |folder| folder.title.clone())
         }),
     };
     rsx! {
         Grid {
-            row_definitions: "Auto,Auto,*",
+            row_definitions: "Auto,Auto,Auto,*",
             ChatsHead { title, phone }
             Decorator {
                 Grid.row: 1,
                 margin: (12.0, 0.0, 12.0, 8.0),
                 SearchField { value: query, hint: "Search", input_ref: Some(input) }
             }
+            if phone && !has_query {
+                Decorator { Grid.row: 2, FolderTabs {} }
+            }
             Decorator {
-                Grid.row: 2,
+                Grid.row: 3,
                 if has_query {
                     SearchPage { query }
                 } else {

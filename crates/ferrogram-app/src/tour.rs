@@ -324,6 +324,8 @@ pub fn state() -> String {
             ("leftOpen", ui.left_open.get().to_string()),
             ("rightOpen", ui.right_open.get().to_string()),
             ("dialog", ui.dialog.with(Option::is_some).to_string()),
+            ("replying", key.is_some_and(|key| ui.writing(key).with(|writing| writing.reply.is_some())).to_string()),
+            ("menuOpen", crate::widgets::menu_is_open().to_string()),
             ("viewing", ui.viewing.with(Option::is_some).to_string()),
             ("story", ui.story.with(Option::is_some).to_string()),
             ("file", quoted(&ui.file.get().unwrap_or_default())),

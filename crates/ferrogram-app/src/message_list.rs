@@ -5,7 +5,7 @@ use crate::common::*;
 use ferrogram_client::host::{after, host};
 use ferrogram_core::{thread_rows, Row};
 use ferroui_base::reactive::Subscription;
-use ferroui_base::Vector;
+use ferroui_base::{Point, Vector, Visual};
 use ferroui_controls::ScrollViewer;
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
@@ -398,6 +398,28 @@ pub fn show_end(thread: ThreadKey) {
 pub fn place_of(thread: ThreadKey) -> Option<(String, (f64, f64, f64))> {
     let list = LISTS.with(|lists| lists.borrow().iter().find(|list| list.thread == thread).cloned())?;
     Some((format!("{:?}", list.aim.get()), list.height()?))
+}
+
+/// The message at a place of what holds the list, when it can be answered, with its row.
+pub fn message_near(thread: ThreadKey, from: &Visual, point: Point) -> Option<(Ref<Control>, MessageRef)> {
+    let list = LISTS.with(|lists| lists.borrow().iter().find(|list| list.thread == thread).cloned())?;
+    let can_send = client().store.borrow().chats.get(&thread.peer).is_some_and(|chat| chat.can_send_in(thread.topic));
+    if !can_send || ui().selected.with_untracked(Option::is_some) {
+        return None;
+    }
+    let panel = list.panel.get()?;
+    let (at, children, shown) = (from.translate_point(point, &panel)?, panel.children(), list.shown.borrow());
+    let nth = (0..children.count().min(shown.len())).find(|nth| {
+        let bounds = children.get(*nth).bounds();
+        at.y >= bounds.y && at.y < bounds.bottom()
+    })?;
+    match &shown[nth] {
+        Row::Bubble { messages, .. } => {
+            let message = messages.first().filter(|message| message.id.server_id().is_some())?;
+            Some((children.get(nth).clone(), message.clone()))
+        }
+        _ => None,
+    }
 }
 
 #[component(rerender)]

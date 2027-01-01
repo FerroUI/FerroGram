@@ -5,6 +5,7 @@ use crate::chat_list::{mute_entries, removal_entries};
 use crate::common::*;
 use crate::composer::Composer;
 use crate::message_list::MessageList;
+use crate::swipe::SwipeArea;
 use ferrogram_client::SearchResult;
 use ferrogram_controls::Wallpaper;
 use ferroui_controls::shapes::Ellipse;
@@ -66,7 +67,7 @@ pub fn ChatView(thread: ThreadKey) -> Element {
                 if topics {
                     TopicList { peer }
                 } else {
-                    MessageList { look }
+                    SwipeArea { thread: Some(thread), MessageList { look } }
                 }
             }
             if !topics {

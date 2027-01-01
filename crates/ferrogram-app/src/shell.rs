@@ -8,6 +8,7 @@ use crate::info::InfoPanel;
 use crate::login::LoginPage;
 use crate::people::{ContactsPage, NewChannelPage, NewGroupPage};
 use crate::settings::{FolderPage, SettingsPage};
+use crate::swipe::SwipeArea;
 use crate::ui::{parse_chat_id, Playing, PHONE};
 use crate::viewer::{FilePreview, Stories, Viewer};
 use ferrogram_client::host::host;
@@ -39,6 +40,7 @@ pub fn Shell() -> Element {
     rsx! {
         Grid {
             background: move || color(ui().theme.get().palette().window_bg),
+            on_holding: |e| note_hold(e),
             on_size_changed: move |e| {
                 let new = e.new_size();
                 // A phone shows one page: the chat stays in front, not the details beside it.
@@ -427,7 +429,7 @@ fn folders() -> Vec<(i32, &'static str, String, usize, bool)> {
     })
 }
 
-fn open_folder(id: i32) {
+pub fn open_folder(id: i32) {
     batch(|| {
         let ui = ui();
         ui.folder.set(id);
@@ -455,6 +457,83 @@ fn folder_menu(id: i32) -> Vec<Entry> {
     }
     entries.push(entry(icons::PLUS, "New folder", || ui().push_left(LeftPage::Folder(0))));
     entries
+}
+
+/// The folder before or after the one that is shown.
+pub fn folder_beside(step: isize) -> Option<i32> {
+    let list: Vec<i32> = client().store.borrow().folders.iter().map(|folder| folder.id).collect();
+    let now = ui().folder.get_untracked();
+    let all: Vec<i32> = std::iter::once(FOLDER_ALL).chain(list).collect();
+    let at = all.iter().position(|id| *id == now)?;
+    all.get(at.checked_add_signed(step)?).copied()
+}
+
+/// The folders above the chats, on a phone: there is no rail for them.
+#[component(rerender)]
+pub fn FolderTabs() -> Element {
+    let now = ui().folder.get();
+    let tabs: Vec<Element> = folders()
+        .into_iter()
+        .filter(|(id, ..)| *id != FOLDER_ARCHIVE)
+        .map(|(id, _, title, count, loud)| rsx! { FolderTab { key: id as i64, id, title: if id == FOLDER_ALL { "All".to_string() } else { title }, chosen: now == id, count, loud } })
+        .collect();
+    if tabs.len() < 2 {
+        return border().into_element();
+    }
+    rsx! {
+        ScrollViewer {
+            horizontal_scroll_bar_visibility: ScrollBarVisibility::Hidden,
+            vertical_scroll_bar_visibility: ScrollBarVisibility::Disabled,
+            StackPanel { orientation: Orientation::Horizontal, margin: (8.0, 0.0), { in_order(tabs) } }
+        }
+    }
+}
+
+#[component(rerender)]
+fn FolderTab(id: i32, title: String, chosen: bool, count: usize, loud: bool) -> Element {
+    let p = theme().palette();
+    let target: NodeRef<ferroui_controls::Button> = use_hook(NodeRef::new);
+    let shown = use_signal(|| ());
+    use_effect_with(chosen, move |chosen: &bool| {
+        if *chosen {
+            // After the row was laid out.
+            ferrogram_client::host::after(std::time::Duration::from_millis(30), move || {
+                if let Some(target) = Some(target).filter(|_| shown.is_alive()).and_then(|target| target.get()) {
+                    target.bring_into_view();
+                }
+            });
+        }
+    });
+    rsx! {
+        Button {
+            node_ref(target),
+            class: "plain",
+            height: 42.0,
+            padding: (12.0, 0.0),
+            corner_radius: Radius::SURFACE,
+            on_click: move |_| open_folder(id),
+            on_context_requested: move |e| {
+                if let Some(target) = target.get() {
+                    e.set_handled(true);
+                    show_menu(&target.upcast(), true, folder_menu(id));
+                }
+            },
+            Grid {
+                StackPanel {
+                    orientation: Orientation::Horizontal,
+                    spacing: 6.0,
+                    vertical_alignment: VerticalAlignment::Center,
+                    { strong(title, Font::BODY, if chosen { p.accent_light } else { p.text_secondary }).max_width(180.0) }
+                    if count > 0 {
+                        Badge { text: if count > 99 { "99+".to_string() } else { count.to_string() }, muted: !loud && !chosen }
+                    }
+                }
+                if chosen {
+                    Border { height: 3.0, corner_radius: 1.5, vertical_alignment: VerticalAlignment::Bottom, background: color(p.accent_light) }
+                }
+            }
+        }
+    }
 }
 
 #[component(rerender)]
@@ -602,14 +681,16 @@ fn Phone() -> Element {
     let page = match (file, info, chat) {
         (Some(id), ..) => rsx! { FilePreview { key: id.clone(), id } },
         (_, true, _) => rsx! { Border { key: "info", background: color(p.sidebar_bg), InfoPanel {} } },
+        // Its messages take swipes themselves.
         (_, _, Some(thread)) => rsx! { ChatView { key: crate::ui::chat_id(thread), thread } },
         _ => rsx! { LeftPanel { key: "left" } },
     };
+    let in_chat = ui().file.get().is_none() && !info && chat.is_some();
     rsx! {
         Grid {
             row_definitions: "Auto,*",
             PlayerBar {}
-            Decorator { Grid.row: 1, { page } }
+            Decorator { Grid.row: 1, if in_chat { { page } } else { SwipeArea { { page } } } }
         }
     }
 }

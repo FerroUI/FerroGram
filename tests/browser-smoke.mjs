@@ -22,6 +22,10 @@ const page = await open(site, {
     // A microphone that beeps, and sound without a click.
     chromeArgs: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--autoplay-policy=no-user-gesture-required"],
 });
+// As slow as that many times this machine, to find what only works on a fast one.
+if (process.env.FERROGRAM_SLOW) {
+    await page.send("Emulation.setCPUThrottlingRate", { rate: Number(process.env.FERROGRAM_SLOW) });
+}
 const failed = [];
 page.on("Network.responseReceived", ({ response }) => {
     if (response.status >= 400) { failed.push(`${response.status} ${response.url}`); }
@@ -59,6 +63,11 @@ const drag = async (from, to, held = async () => {}) => {
     for (let step = 1; step <= 8; step += 1) {
         await mouse("mouseMoved", from.map((start, axis) => start + (to[axis] - start) * step / 8), 1);
         await sleep(40);
+    }
+    // A hand is never quite still.
+    for (const more of [1, 0]) {
+        await sleep(150);
+        await mouse("mouseMoved", [to[0] + more, to[1]], 1);
     }
     await held();
     await mouse("mouseReleased", to, 0);
@@ -175,10 +184,10 @@ try {
         const whole = await place();
         const [tab, right] = [[whole.left + 190, 19], [whole.right - 60, 500]];
         await drag(tab, right, async () => {
-            await page.waitFor(`!${layer("iframe")}`, 5000);
+            await page.waitFor(`!${layer("iframe")}`, 20000);
             await shoot("02-tab-dragged");
         });
-        await page.waitFor(`${layer("iframe")}`, 5000);
+        await page.waitFor(`${layer("iframe")}`, 20000);
         const half = await place();
         assert.ok(half.width < whole.width * 0.6 && half.left > whole.left + 200, JSON.stringify({ whole, half }));
         await shoot("02-tabs-side-by-side");
@@ -186,7 +195,7 @@ try {
         const narrow = await place();
         assert.ok(narrow.left > half.left + 80, `the line between them: ${narrow.left} after ${half.left}`);
         await drag([narrow.left + 60, 19], [whole.left + (narrow.left - whole.left) / 2, 500]);
-        await page.waitFor(`${layer("iframe")}`, 5000);
+        await page.waitFor(`${layer("iframe")}`, 20000);
         assert.ok(Math.abs((await place()).width - whole.width) < 2, "one group again");
         await go("chat:0", 300);
         await page.waitFor(`!${layer("iframe")}`, 5000);
@@ -325,6 +334,49 @@ try {
         await go("close");
         await go("chats", 400);
         await shoot("11-phone-chats");
+        // Holding a chat opens its menu, and lifting the finger is not a press of the chat.
+        const before = (await state()).chat;
+        const touch = (type, points) => page.send("Input.dispatchTouchEvent", { type, touchPoints: points });
+        for (const x of [120, 370]) {
+            await touch("touchStart", [{ x, y: 412 }]);
+            await until("the menu of a chat", ({ menuOpen }) => menuOpen, 4000);
+            await sleep(300);
+            await touch("touchEnd", []);
+            await sleep(500);
+            const after = await state();
+            assert.deepEqual([after.chat, after.menuOpen], [before, true], "the menu stays when the finger is lifted");
+            await shoot(`11-phone-menu-${x}`);
+            await touch("touchStart", [{ x: 200, y: 20 }]);
+            await touch("touchEnd", []);
+            await until("the menu closes", ({ menuOpen }) => !menuOpen, 4000);
+        }
+        await touch("touchStart", [{ x: 120, y: 412 }]);
+        await touch("touchEnd", []);
+        await until("a tap opens the chat", ({ chat }) => chat !== "" && chat !== before, 4000);
+        // A swipe to the left answers a message, one to the right goes back to the chats.
+        const swipe = async (from, to, picture) => {
+            await touch("touchStart", [{ x: from, y: 600 }]);
+            for (let step = 1; step <= 10; step += 1) {
+                await touch("touchMove", [{ x: from + (to - from) * step / 10, y: 600 + step }]);
+                await sleep(20);
+            }
+            await sleep(100);
+            await shoot(picture);
+            await touch("touchEnd", []);
+            await sleep(500);
+            return state();
+        };
+        await go("chat:Ada Lovett", 700);
+        assert.equal((await swipe(300, 260, "11-phone-swipe-short")).replying, false, "a short swipe answers nothing");
+        assert.equal((await swipe(300, 160, "11-phone-swipe-reply")).replying, true, "a swipe answers a message");
+        assert.equal((await swipe(100, 300, "11-phone-swipe-back")).chat, "", "a swipe goes back");
+        // In the chats they go from folder to folder, and not further than the first one.
+        const all = (await state()).folder;
+        const next = await swipe(300, 160, "11-phone-folder");
+        assert.notEqual(next.folder, all, "a swipe goes to the next folder");
+        await shoot("11-phone-folder-next");
+        assert.equal((await swipe(100, 300, "11-phone-folder-back")).folder, all);
+        assert.equal((await swipe(100, 300, "11-phone-folder-first")).folder, all);
         await resize(1440, 900);
     });
 

@@ -18,6 +18,7 @@ mod offers;
 mod people;
 mod settings;
 mod shell;
+mod swipe;
 pub mod tour;
 mod ui;
 mod viewer;

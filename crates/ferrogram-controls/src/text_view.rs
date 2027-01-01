@@ -4,8 +4,8 @@
 use ferrogram_core::model::{EntityKind, RichText};
 use ferrogram_theme::{with_alpha, Palette, Radius, Theme};
 use ferroui_base::input::{
-    Cursor, InputElement, InputElementImpl, InputElementImplExt, MouseButton, PointerEventArgs, PointerPressedEventArgs,
-    PointerReleasedEventArgs, PointerType, StandardCursorType,
+    Cursor, InputElement, InputElementImpl, InputElementImplExt, MouseButton, PointerCaptureLostEventArgs, PointerEventArgs,
+    PointerPressedEventArgs, PointerReleasedEventArgs, PointerType, StandardCursorType,
 };
 use ferroui_base::interactivity::InteractiveImpl;
 use ferroui_base::layout::LayoutableImpl;
@@ -249,6 +249,13 @@ impl InputElementImpl for TextView {
         let element: Ref<InputElement> = this.to_ref().upcast();
         e.pointer().capture(Some(&element));
         e.set_handled(on_link);
+    }
+
+    fn on_pointer_capture_lost(this: &Self, e: &PointerCaptureLostEventArgs) {
+        Self::parent_on_pointer_capture_lost(this, e);
+        if e.pointer().type_() != PointerType::Mouse {
+            this.press.set(None);
+        }
     }
 
     fn on_pointer_released(this: &Self, e: &PointerReleasedEventArgs) {
