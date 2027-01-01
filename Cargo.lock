@@ -520,6 +520,7 @@ dependencies = [
  "ferroui-base",
  "ferroui-controls",
  "ferroui-fonts-inter",
+ "ferroui-freedesktop",
  "ferroui-headless",
  "ferroui-native",
  "ferroui-platform-integration",
