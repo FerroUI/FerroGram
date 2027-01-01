@@ -37,6 +37,12 @@ const go = async (place, wait = 250) => {
     await sleep(wait);
     return state();
 };
+/** Waits until what was asked for is on the screen: a press reaches what was drawn last, also on a slow machine. */
+const drawn = () => page.evaluate(`new Promise((done) => {
+    let left = 5;
+    const next = () => { left -= 1; if (left > 0) { requestAnimationFrame(next); } else { done(true); } };
+    next();
+})`);
 /** Waits until the state has what is expected, and reports the last one when it does not come. */
 const until = async (what, holds, limit = 15000) => {
     const end = Date.now() + limit;
@@ -58,6 +64,7 @@ const look = async (x, y, width, height) =>
 const drag = async (from, to, held = async () => {}) => {
     const mouse = (type, [x, y], buttons) =>
         page.send("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : "left", buttons, clickCount: 1 });
+    await drawn();
     await mouse("mouseMoved", from, 0);
     await mouse("mousePressed", from, 1);
     for (let step = 1; step <= 8; step += 1) {
@@ -72,6 +79,7 @@ const drag = async (from, to, held = async () => {}) => {
     await held();
     await mouse("mouseReleased", to, 0);
     await sleep(600);
+    await drawn();
 };
 const resize = async (width, height, mobile = false) => {
     await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
@@ -256,6 +264,29 @@ try {
         await go("chat:0");
     });
 
+    await check("links to join a group, and who asks to", async () => {
+        await go("chat:FerroUI Team", 300);
+        for (const place of ["links", "requests"]) {
+            const now = await go(place, 500);
+            assert.equal(now.chat, "FerroUI Team", place);
+            await shoot(`05-${place}`);
+        }
+        for (const dialog of ["link", "link-edit", "code"]) {
+            const now = await go(`dialog:${dialog}`, 400);
+            assert.equal(now.dialog, true, dialog);
+            await shoot(`05-dialog-${dialog}`);
+            await go("back", 80);
+        }
+    });
+
+    await check("a message of pictures in place of emoji", async () => {
+        await go("chat:FerroUI Team", 300);
+        await go("send:![\u{1F60E}](tg://emoji?id=7004)![\u{1F60D}](tg://emoji?id=7001)", 800);
+        // The text has the emoji: the pictures are only how it is shown.
+        await until("the message", ({ newest }) => newest === "\u{1F60E}\u{1F60D}");
+        await shoot("05-pictures");
+    });
+
     await check("the pages of the left panel", async () => {
         for (const place of ["contacts", "archive", "new-group", "new-channel", "edit-folder"]) { await go(place); await go("chats"); }
         for (const section of ["Main", "Profile", "Notifications", "Privacy", "Blocked", "Password", "Language", "Data", "Appearance", "Folders", "Sessions", "Stickers", "About"]) {
@@ -336,10 +367,13 @@ try {
         await shoot("11-phone-chats");
         // Holding a chat opens its menu, and lifting the finger is not a press of the chat.
         const before = (await state()).chat;
-        const touch = (type, points) => page.send("Input.dispatchTouchEvent", { type, touchPoints: points });
+        const touch = async (type, points) => {
+            if (type === "touchStart") { await drawn(); }
+            await page.send("Input.dispatchTouchEvent", { type, touchPoints: points });
+        };
         for (const x of [120, 370]) {
             await touch("touchStart", [{ x, y: 412 }]);
-            await until("the menu of a chat", ({ menuOpen }) => menuOpen, 4000);
+            await until("the menu of a chat", ({ menuOpen }) => menuOpen);
             await sleep(300);
             await touch("touchEnd", []);
             await sleep(500);
@@ -348,11 +382,11 @@ try {
             await shoot(`11-phone-menu-${x}`);
             await touch("touchStart", [{ x: 200, y: 20 }]);
             await touch("touchEnd", []);
-            await until("the menu closes", ({ menuOpen }) => !menuOpen, 4000);
+            await until("the menu closes", ({ menuOpen }) => !menuOpen);
         }
         await touch("touchStart", [{ x: 120, y: 412 }]);
         await touch("touchEnd", []);
-        await until("a tap opens the chat", ({ chat }) => chat !== "" && chat !== before, 4000);
+        await until("a tap opens the chat", ({ chat }) => chat !== "" && chat !== before);
         // A swipe to the left answers a message, one to the right goes back to the chats.
         const swipe = async (from, to, picture) => {
             await touch("touchStart", [{ x: from, y: 600 }]);
@@ -394,6 +428,10 @@ try {
     assert.deepEqual(failed, [], "requests failed");
     assert.deepEqual(page.errors, [], "the page reported errors");
     console.log("ok    no failed request and no error");
+} catch (error) {
+    console.error(`the page: ${await page.evaluate("ferrogram.ferrogramState()").catch(String)}`);
+    await shoot("99-failed").catch(() => {});
+    throw error;
 } finally {
     await page.close();
 }

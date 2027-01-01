@@ -1,7 +1,7 @@
 //! The client against a server that is played by the test.
 
 use crate::host::{set_host, set_timer, Host};
-use crate::{Client, FileState, LoginStep, Mode, SendOptions};
+use crate::{Client, FileState, InviteRules, LoginStep, Mode, SendOptions};
 use ferrogram_core::*;
 use ferrogram_mtproto::{tl, MtProtoSession, RpcError, Tl, TlValue};
 use std::cell::RefCell;
@@ -22,6 +22,9 @@ impl Host for TestHost {
     }
     fn save(&self, key: &str, value: &str) {
         self.kept.borrow_mut().insert(key.into(), value.into());
+    }
+    fn remove(&self, key: &str) {
+        self.kept.borrow_mut().remove(key);
     }
     fn open_url(&self, url: &str) {
         self.opened.borrow_mut().push(url.into());
@@ -111,6 +114,7 @@ impl Bench {
         let mut session = MtProtoSession::new(1, "0123456789abcdef0123456789abcdef");
         session.authorized = signed_in;
         session.user_id = signed_in.then_some(ME);
+        session.user_name = signed_in.then(|| "Me".to_string());
         *client.net.session.borrow_mut() = session;
         Self { client, timers, host }
     }
@@ -474,6 +478,14 @@ fn every_action_builds_a_call_the_server_knows() {
     client.set_permissions(team, Restrictions::default());
     client.set_slow_mode(team, 10);
     client.renew_invite_link(team);
+    client.load_invites(team);
+    let rules = InviteRules { title: "Guests".into(), expires: 2_000_000_000, limit: 5, approval: false };
+    client.save_invite(team, None, rules.clone());
+    client.save_invite(team, Some("https://t.me/+a".into()), rules);
+    client.revoke_invite(team, "https://t.me/+a");
+    client.delete_invite(team, "https://t.me/+a");
+    client.load_requests(team);
+    client.answer_request(team, ADA, true);
     client.load_members(team, "a", 0);
     client.load_profile(team);
     client.load_profile(ada);
@@ -850,6 +862,135 @@ fn a_new_group_of_the_demo_starts_with_its_note() {
     let thread = store.thread(ThreadKey::chat(made.get().expect("a group"))).expect("its history");
     let notes: Vec<_> = thread.messages.values().filter_map(|message| message.service.clone()).collect();
     assert_eq!(notes, ["You created the group “Hiking”"]);
+}
+
+#[test]
+fn the_pictures_of_a_chat_are_asked_for_at_once() {
+    let bench = Bench::live();
+    let client = &bench.client;
+    let (first, second) = (client.custom_emoji(70), client.custom_emoji(71));
+    client.custom_emoji(70);
+    assert!(!bench.open_calls().contains(&"messages.getCustomEmojiDocuments"));
+    bench.run_timers();
+    assert_eq!(1, bench.open_calls().iter().filter(|name| **name == "messages.getCustomEmojiDocuments").count());
+    let picture = |id: i64, outline: bool| {
+        let attribute = tl("documentAttributeCustomEmoji").flag("text_color", outline).arg("alt", "😎").arg("stickerset", tl("inputStickerSetEmpty"));
+        tl("document")
+            .arg("id", id)
+            .arg("access_hash", 1i64)
+            .arg("file_reference", vec![1u8])
+            .arg("date", 1)
+            .arg("mime_type", "application/x-tgsticker")
+            .arg("size", 10i64)
+            .arg("dc_id", 2)
+            .arg("attributes", vec![attribute])
+    };
+    let answer: Vec<TlValue> = [picture(70, false), picture(71, true)].into_iter().map(|one| TlValue::Object(one.into_object())).collect();
+    bench.answer("messages.getCustomEmojiDocuments", Ok(TlValue::Vec(answer)));
+    assert_eq!(Some(70), first.with_untracked(|document| document.as_ref().map(|document| document.id)));
+    // One that is only an outline stays an emoji.
+    assert!(second.with_untracked(Option::is_none));
+}
+
+#[test]
+fn links_are_listed_and_people_who_ask_are_let_in() {
+    let bench = Bench::live();
+    let (client, peer) = (&bench.client, PeerId::channel(TEAM));
+    let link = |link: &str| tl("chatInviteExported").arg("link", link).arg("admin_id", ME).arg("date", 5);
+    let list = |links: Vec<Tl>| ok(tl("messages.exportedChatInvites").arg("count", links.len() as i32).arg("invites", links).arg("users", none()));
+    client.load_invites(peer);
+    bench.answer("messages.getExportedChatInvites", list(vec![link("main").flag("permanent", true), link("few").arg("usage_limit", 3).arg("usage", 1)]));
+    bench.answer("messages.getExportedChatInvites", list(vec![link("old").flag("revoked", true)]));
+    let store = client.store.borrow();
+    let links = &store.invites[&peer];
+    assert_eq!(vec!["main", "few", "old"], links.iter().map(|link| link.link.as_str()).collect::<Vec<_>>());
+    assert_eq!("main", store.chats[&peer].invite_link);
+    assert_eq!((3, 1, false), (links[1].limit, links[1].used, links[1].is_over(10)));
+    assert!(links[2].is_over(10));
+    drop(store);
+
+    // The server tells how many wait, and the list is asked for.
+    let asks = |users: &[i64]| {
+        let people: Vec<Tl> = users.iter().map(|id| tl("chatInviteImporter").flag("requested", true).arg("user_id", *id).arg("date", 9).arg("about", "Hi")).collect();
+        ok(tl("messages.chatInviteImporters").arg("count", people.len() as i32).arg("importers", people).arg("users", none()))
+    };
+    client.load_requests(peer);
+    bench.answer("messages.getChatInviteImporters", asks(&[ADA, 300]));
+    let waiting = || {
+        let store = client.store.borrow();
+        (store.chats[&peer].join_requests, store.requests[&peer].iter().map(|request| request.user).collect::<Vec<_>>())
+    };
+    assert_eq!((2, vec![ADA, 300]), waiting());
+    client.answer_request(peer, ADA, true);
+    assert_eq!((1, vec![300]), waiting());
+    // An answer the server does not take brings the request back.
+    bench.answer("messages.hideChatJoinRequest", Err(RpcError { code: 400, message: "CHAT_ADMIN_REQUIRED".into() }));
+    bench.answer("messages.getChatInviteImporters", asks(&[ADA, 300]));
+    assert_eq!((2, vec![ADA, 300]), waiting());
+}
+
+#[test]
+fn the_demo_has_links_and_requests_that_work() {
+    let bench = Bench::new(false);
+    let client = &bench.client;
+    client.open_demo();
+    let team = ferrogram_core::demo::DEMO_TEAM;
+    let links = || client.store.borrow().invites[&team].clone();
+    let before = links().len();
+    client.save_invite(team, None, InviteRules { title: "Guests".into(), limit: 5, approval: true, ..InviteRules::default() });
+    // A link that asks an administrator has no number of uses.
+    assert_eq!((before + 1, "Guests", 0, true), (links().len(), links()[0].title.as_str(), links()[0].limit, links()[0].approval));
+    let main = client.store.borrow().chats[&team].invite_link.clone();
+    client.revoke_invite(team, &main);
+    assert_ne!(main, client.store.borrow().chats[&team].invite_link);
+    client.delete_invite(team, &main);
+    assert!(links().iter().all(|link| link.link != main));
+
+    let asks = client.store.borrow().requests[&team][0].user;
+    let members = client.store.borrow().chats[&team].members.len();
+    client.answer_request(team, asks, true);
+    let store = client.store.borrow();
+    assert_eq!((members + 1, 1), (store.chats[&team].members.len(), store.chats[&team].join_requests));
+}
+
+#[test]
+fn accounts_are_added_switched_and_taken_away() {
+    let bench = Bench::live();
+    let client = &bench.client;
+    let names = || client.accounts.with_untracked(|accounts| accounts.list.iter().map(|one| one.name.clone()).collect::<Vec<_>>());
+    client.net.save_session();
+    assert_eq!(vec!["Me".to_string()], names());
+
+    // The sign-in of a second one has the API id of the first, and can be given up.
+    client.add_account();
+    assert_eq!(Mode::Login, client.mode.get_untracked());
+    assert!(client.net.has_credentials() && !client.net.session.borrow().authorized);
+    assert!(client.store.borrow().chats.is_empty());
+    client.cancel_sign_in();
+    assert_eq!((Mode::Live, ME), (client.mode.get_untracked(), client.me()));
+
+    client.add_account();
+    let second = client.net.slot();
+    let ada = tl("user").arg("id", ADA).arg("first_name", "Ada").flag("self", true);
+    client.signed_in(&tl("auth.authorization").arg("user", ada).into_object());
+    assert_eq!((Mode::Live, ADA), (client.mode.get_untracked(), client.me()));
+    assert_eq!(vec!["Me".to_string(), "Ada".to_string()], names());
+
+    client.switch_account(0);
+    assert_eq!((Mode::Live, ME, 0), (client.mode.get_untracked(), client.me(), client.net.slot()));
+    // The next start opens the one that was open.
+    assert_eq!(0, crate::Accounts::load().active);
+    client.switch_account(second);
+    assert_eq!(ADA, client.me());
+
+    // Signing out opens the one that is left, and nothing of the other stays on the device.
+    client.forget_account();
+    assert_eq!((Mode::Live, ME), (client.mode.get_untracked(), client.me()));
+    assert_eq!(vec!["Me".to_string()], names());
+    assert!(crate::net::Net::load_session(second).is_none());
+    client.forget_account();
+    assert_eq!(Mode::Login, client.mode.get_untracked());
+    assert!(names().is_empty());
 }
 
 #[test]

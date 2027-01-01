@@ -54,6 +54,9 @@ pub enum RightPage {
     Edit(PeerId),
     Permissions(PeerId),
     Member(PeerId, i64),
+    /// The links to join a chat, and those who ask to.
+    Links(PeerId),
+    Requests(PeerId),
 }
 
 impl RightPage {
@@ -65,6 +68,8 @@ impl RightPage {
             | Self::AddMembers(peer)
             | Self::Edit(peer)
             | Self::Permissions(peer)
+            | Self::Links(peer)
+            | Self::Requests(peer)
             | Self::Member(peer, _) => peer,
         }
     }
@@ -103,6 +108,10 @@ pub enum Dialog {
     Stickers { id: i64, access_hash: i64 },
     Reactions { peer: PeerId, id: MessageId },
     Topic(PeerId),
+    /// A new link to join a chat, or one to change.
+    Link { peer: PeerId, link: Option<String> },
+    /// An address to scan.
+    Code(String),
     JumpToDate(ThreadKey),
     /// The pinned messages of a chat, and the ones that are sent later.
     Pinned(ThreadKey),
@@ -181,6 +190,8 @@ pub struct Ui {
     pub flat: Signal<BTreeSet<PeerId>>,
     /// The newest pinned message of the chats whose bar the user closed.
     pub unpinned: Signal<HashMap<PeerId, MessageId>>,
+    /// How many people asked to join a chat when their bar was hidden.
+    pub unasked: Signal<HashMap<PeerId, i32>>,
     /// A menu is open, which has to lie above what the system draws over the window.
     pub covered: Signal<u32>,
     /// Grows when the user comes back to the window.
@@ -249,6 +260,7 @@ impl Ui {
                 playing: signal(None),
                 flat: signal(BTreeSet::new()),
                 unpinned: signal(HashMap::new()),
+                unasked: signal(HashMap::new()),
                 covered: signal(0),
                 seen: signal(0),
                 writing: RefCell::default(),
@@ -811,12 +823,15 @@ impl Ui {
 
     /// Runs when the mode of the client changes.
     pub fn follow_client(&self) {
-        let mode = client().mode;
+        let (mode, accounts) = (client().mode, client().accounts);
         self.owner.with(|| {
-            let before = Cell::new(mode.get_untracked());
+            // Nothing of an account stays open after it is left, for the sign-in or for another one.
+            let now = move || (mode.get() == Mode::Login, accounts.with(|accounts| accounts.active));
+            let before = Cell::new(untrack(now));
             effect(move || {
-                let mode = mode.get();
-                if before.replace(mode) != mode && mode == Mode::Login {
+                let now = now();
+                let (login, account) = before.replace(now);
+                if now.0 && !login || now.1 != account {
                     untrack(|| ui().reset());
                 }
             });

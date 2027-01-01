@@ -26,6 +26,8 @@ pub fn LoginPage() -> Element {
         LoginStep::Bot => rsx! { BotForm { key: "bot" } },
     };
     let dark = theme.dark;
+    // An account that stays signed in while another one is added.
+    let waiting = client().accounts.with(|accounts| accounts.others().last().map(|account| account.name.clone()));
     rsx! {
         Grid {
             if phone {
@@ -57,6 +59,14 @@ pub fn LoginPage() -> Element {
                         { form }
                         Trouble {}
                     }
+                }
+            }
+            if let Some(name) = waiting {
+                Decorator {
+                    horizontal_alignment: HorizontalAlignment::Left,
+                    vertical_alignment: VerticalAlignment::Top,
+                    margin: 12.0,
+                    WordButton { text: format!("Back to {name}"), press: act(|| client().cancel_sign_in()) }
                 }
             }
             Decorator {

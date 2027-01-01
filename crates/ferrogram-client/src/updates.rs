@@ -45,6 +45,7 @@ impl Client {
             }
         }
         self.touch(Part::ALL);
+        self.note_account();
         self.mode.set_if_changed(Mode::Live);
         self.net.start_up();
         if self.net.state() == crate::LinkState::Online {
@@ -711,6 +712,11 @@ impl Client {
                 }
             }
             "updateDialogFilter" | "updateDialogFilterOrder" | "updateDialogFilters" => self.load_folders(),
+            "updatePendingJoinRequests" => {
+                if let Some(peer) = peer() {
+                    self.requests_changed(peer, update.int("requests_pending").unwrap_or(0));
+                }
+            }
             "updateChatDefaultBannedRights" => {
                 if let (Some(peer), Some(rights)) = (peer(), update.obj("default_banned_rights")) {
                     let rights = convert::restrictions(rights);

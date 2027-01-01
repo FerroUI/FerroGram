@@ -1,7 +1,8 @@
 //! The text of a message, drawn by one control: formatted runs, links, quotes, code blocks,
 //! hidden parts and a selection that can be copied.
 
-use ferrogram_core::model::{EntityKind, RichText};
+use crate::picture::{decoded, PictureKey};
+use ferrogram_core::model::{EntityKind, RichText, TextEntity};
 use ferrogram_theme::{with_alpha, Palette, Radius, Theme};
 use ferroui_base::input::{
     Cursor, InputElement, InputElementImpl, InputElementImplExt, MouseButton, PointerCaptureLostEventArgs, PointerEventArgs,
@@ -12,9 +13,10 @@ use ferroui_base::layout::LayoutableImpl;
 use ferroui_base::media::text_formatting::{
     GenericTextRunProperties, TextLayout, TextLayoutOptions, TextRunProperties,
 };
+use ferroui_base::media::imaging::{Bitmap, BitmapInterpolationMode};
 use ferroui_base::media::{
     BaselineAlignment, DrawingContext, FlowDirection, FontFamily, FontStretch, FontStyle, FontWeight, IBrush,
-    TextAlignment, TextDecorationCollection, TextDecorations, TextWrapping, Typeface,
+    TextAlignment, TextDecorationCollection, TextDecorations, TextWrapping, Typeface, RenderOptions,
 };
 use ferroui_base::utilities::ValueSpan;
 use ferroui_base::{
@@ -90,15 +92,35 @@ impl TextLook {
 }
 
 type Action = Rc<dyn Fn(&EntityKind, &str)>;
+type PictureSource = Rc<dyn Fn(i64) -> Option<PictureKey>>;
 
 ferro_thread_local! {
     static ACTION: RefCell<Option<Action>> = const { RefCell::new(None) };
+    static PICTURES: RefCell<Option<PictureSource>> = const { RefCell::new(None) };
     static SELECTED: RefCell<Option<WeakRef<TextView>>> = const { RefCell::new(None) };
 }
 
 /// Sets what happens on a click on a link, a name, a command or a block of code.
 pub fn on_text_action(action: impl Fn(&EntityKind, &str) + 'static) {
     ACTION.with(|slot| *slot.borrow_mut() = Some(Rc::new(action)));
+}
+
+/// Sets where the pictures come from that stand in place of emoji. What it reads makes a text be
+/// drawn again when a picture has arrived.
+pub fn set_picture_source(source: impl Fn(i64) -> Option<PictureKey> + 'static) {
+    PICTURES.with(|slot| *slot.borrow_mut() = Some(Rc::new(source)));
+}
+
+/// The pictures of a text that are there, with the places where they begin.
+fn pictures_of(body: &RichText) -> Vec<(usize, Rc<Bitmap>)> {
+    let Some(source) = PICTURES.with(|slot| slot.borrow().clone()) else { return Vec::new() };
+    body.entities
+        .iter()
+        .filter_map(|entity| match entity.kind {
+            EntityKind::CustomEmoji(id) => Some((entity.start, decoded(&source(id)?)?)),
+            _ => None,
+        })
+        .collect()
 }
 
 fn run_action(kind: &EntityKind, text: &str) {
@@ -149,6 +171,8 @@ pub struct TextView {
     body: RefCell<RichText>,
     look: RefCell<Option<TextLook>>,
     find: RefCell<String>,
+    /// The pictures in place of emoji, with the bytes of the text where they begin.
+    pictures: RefCell<Vec<(usize, Rc<Bitmap>)>>,
     blocks: RefCell<Vec<Block>>,
     measured: Cell<Option<(f64, Size)>>,
     revealed: Cell<bool>,
@@ -291,6 +315,7 @@ impl TextView {
             body: RefCell::default(),
             look: RefCell::new(None),
             find: RefCell::default(),
+            pictures: RefCell::default(),
             blocks: RefCell::default(),
             measured: Cell::new(None),
             revealed: Cell::new(false),
@@ -336,6 +361,21 @@ impl TextView {
             self.invalidate_measure();
             self.invalidate_visual();
         }
+    }
+
+    fn show_pictures(&self, pictures: Vec<(usize, Rc<Bitmap>)>) {
+        let same = {
+            let known = self.pictures.borrow();
+            known.len() == pictures.len() && known.iter().zip(&pictures).all(|(a, b)| a.0 == b.0 && Rc::ptr_eq(&a.1, &b.1))
+        };
+        if !same {
+            *self.pictures.borrow_mut() = pictures;
+            self.forget_layout();
+        }
+    }
+
+    fn has_picture(&self, start: usize) -> bool {
+        self.pictures.borrow().iter().any(|(at, _)| *at == start)
     }
 
     fn select(&self, selection: Option<(Place, Place)>) {
@@ -465,7 +505,9 @@ impl TextView {
             }
             let has = |kind: &EntityKind| here().any(|entity| entity.kind == *kind);
             let code = has(&EntityKind::Code);
-            let hidden = has(&EntityKind::Spoiler) && !self.revealed.get();
+            // The emoji keeps its place below the picture that is drawn instead of it.
+            let replaced = here().any(|entity| matches!(entity.kind, EntityKind::CustomEmoji(_)) && self.has_picture(entity.start));
+            let hidden = replaced || has(&EntityKind::Spoiler) && !self.revealed.get();
             let link = here().any(|entity| is_action(&entity.kind));
             let color = if hidden {
                 with_alpha(look.text, 0)
@@ -555,6 +597,7 @@ impl TextView {
                 }
             }
             layout.draw(context, block.origin);
+            self.draw_pictures(context, &body, block, layout);
             if !self.revealed.get() {
                 for entity in body.entities.iter().filter(|entity| entity.kind == EntityKind::Spoiler) {
                     let start = entity.start.max(block.range.start);
@@ -567,6 +610,34 @@ impl TextView {
                     }
                 }
             }
+        }
+    }
+
+    fn draw_pictures(&self, context: &mut DrawingContext, body: &RichText, block: &Block, layout: &TextLayout) {
+        let pictures = self.pictures.borrow();
+        for (start, bitmap) in pictures.iter().filter(|(start, _)| block.range.contains(start)) {
+            let covering = |entity: &&TextEntity| entity.start <= *start && *start < entity.end();
+            let hidden = !self.revealed.get() && body.entities.iter().filter(covering).any(|entity| entity.kind == EntityKind::Spoiler);
+            let entity = body.entities.iter().find(|entity| entity.start == *start && matches!(entity.kind, EntityKind::CustomEmoji(_)));
+            let Some(entity) = entity.filter(|_| !hidden) else { continue };
+            let from = utf16(&body.text[block.range.start..*start]);
+            let length = utf16(&body.text[*start..entity.end().min(block.range.end)]);
+            let Some(rect) = layout.hit_test_text_range(from, length).into_iter().next() else { continue };
+            let whole = bitmap.size();
+            // A little larger than the emoji, which fills its place less.
+            let side = rect.width.min(rect.height) * 1.15;
+            let part = side / whole.width.max(whole.height).max(1.0);
+            let (width, height) = (whole.width * part, whole.height * part);
+            let place = Rect::new(
+                block.origin.x + rect.x + (rect.width - width) / 2.0,
+                block.origin.y + rect.y + (rect.height - height) / 2.0,
+                width,
+                height,
+            );
+            let options = RenderOptions { bitmap_interpolation_mode: BitmapInterpolationMode::HighQuality, ..Default::default() };
+            let state = context.push_render_options(options);
+            context.draw_image(&**bitmap, place);
+            context.pop(state);
         }
     }
 
@@ -812,14 +883,15 @@ fn is_right_to_left(text: &str) -> bool {
 #[component(rerender)]
 pub fn FormattedText(body: RichText, look: TextLook, #[prop(default = String::new())] find: String) -> Element {
     let view = use_hook(TextView::new);
+    let pictures = pictures_of(&body);
     view.show(&body, &look, &find);
+    view.show_pictures(pictures);
     Element::Existing(view.upcast())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferrogram_core::model::TextEntity;
 
     fn body(text: &str, entities: &[(usize, usize, EntityKind)]) -> RichText {
         RichText {

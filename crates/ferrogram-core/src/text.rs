@@ -21,7 +21,7 @@ pub fn utf16_len(text: &str) -> usize {
 
 /// Reads the markup of a message that is being sent:
 /// `**bold**`, `__italic__`, `~~strike~~`, `||spoiler||`, `` `code` ``, fenced code,
-/// `[text](link)` and lines that start with `> `.
+/// `[text](link)`, `![emoji](tg://emoji?id=1)` and lines that start with `> `.
 ///
 /// What is not closed stays as it was typed, and links, mentions and hashtags are found too.
 pub fn parse_markup(input: &str) -> RichText {
@@ -101,6 +101,13 @@ fn parse_into(input: &str, out: &mut RichText, depth: usize) {
             rest = after;
             continue;
         }
+        if let Some((emoji, id, after)) = parse_picture(rest) {
+            let start = out.text.len();
+            out.text.push_str(emoji);
+            out.entities.push(TextEntity { start, len: emoji.len(), kind: EntityKind::CustomEmoji(id) });
+            rest = after;
+            continue;
+        }
         if let Some((label, link, after)) = parse_link(rest) {
             let start = out.text.len();
             out.text.push_str(label);
@@ -140,6 +147,17 @@ fn parse_into(input: &str, out: &mut RichText, depth: usize) {
     }
 }
 
+const PICTURE: &str = "](tg://emoji?id=";
+
+/// Reads `![emoji](tg://emoji?id=1)`, the way Telegram writes a picture in a text.
+fn parse_picture(rest: &str) -> Option<(&str, i64, &str)> {
+    let after = rest.strip_prefix("![")?;
+    let close = after.find(PICTURE).filter(|&close| only_emoji(&after[..close], 1).is_some())?;
+    let target = &after[close + PICTURE.len()..];
+    let end = target.find(')')?;
+    Some((&after[..close], target[..end].parse().ok()?, &target[end + 1..]))
+}
+
 fn parse_link(rest: &str) -> Option<(&str, &str, &str)> {
     let after = rest.strip_prefix('[')?;
     let close = after.find("](").filter(|&close| close > 0 && !after[..close].contains('\n'))?;
@@ -164,6 +182,7 @@ pub fn to_markup(body: &RichText) -> String {
             EntityKind::Code => ("`".into(), "`".into()),
             EntityKind::Pre(language) => (format!("```{language}\n"), "\n```".into()),
             EntityKind::TextUrl(link) => ("[".into(), format!("]({link})")),
+            EntityKind::CustomEmoji(id) => ("![".into(), format!("{PICTURE}{id})")),
             _ => continue,
         };
         marks.push((entity.start, false, usize::MAX - entity.len, open));
@@ -443,6 +462,12 @@ mod tests {
 
     #[test]
     fn messages_of_emoji_alone_are_recognised() {
+        let picture = parse_markup("![👍](tg://emoji?id=5) ![🇵🇱](tg://emoji?id=6)");
+        assert_eq!((Some(vec![5, 6]), None), (picture.only_pictures(3), picture.only_pictures(1)));
+        assert_eq!("![👍](tg://emoji?id=5) ![🇵🇱](tg://emoji?id=6)", to_markup(&picture));
+        assert!(parse_markup("![👍](tg://emoji?id=5) yes").only_pictures(3).is_none());
+        // Anything else in that form stays as it was typed.
+        assert!(parse_markup("![word](tg://emoji?id=5)").entities.iter().all(|entity| !matches!(entity.kind, EntityKind::CustomEmoji(_))));
         assert_eq!(Some(1), only_emoji("👍", 3));
         assert_eq!(Some(1), only_emoji("👨‍👩‍👧", 3));
         assert_eq!(Some(2), only_emoji("🇵🇱 ❤️", 3));

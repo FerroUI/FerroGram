@@ -3,7 +3,8 @@
 use crate::activity::{ActionsDialog, ReadersDialog, StoryDialog, StoryViewersDialog};
 use crate::bubble::{ChatLook, MessageRow, NotePart};
 use crate::common::*;
-use crate::media::StickerPart;
+use crate::invites::{CodeDialog, LinkDialog};
+use crate::media::{ReactionFace, StickerPart};
 use crate::people::{PeerAction, PeerRow};
 use crate::ui::Question;
 use ferrogram_client::host::PickedFile;
@@ -36,6 +37,8 @@ pub fn Dialogs() -> Element {
         Dialog::Stickers { id, access_hash } => rsx! { StickersDialog { id, access_hash } },
         Dialog::Reactions { peer, id } => rsx! { ReactionsDialog { peer, id } },
         Dialog::Topic(peer) => rsx! { TopicDialog { peer } },
+        Dialog::Link { peer, link } => rsx! { LinkDialog { peer, link } },
+        Dialog::Code(link) => rsx! { CodeDialog { link } },
         Dialog::JumpToDate(thread) => rsx! { DateDialog { thread } },
         Dialog::Pinned(thread) => rsx! { MessagesDialog { thread, pinned: true } },
         Dialog::Scheduled(thread) => rsx! { MessagesDialog { thread, pinned: false } },
@@ -952,17 +955,15 @@ fn ReactionsDialog(peer: PeerId, id: MessageId) -> Element {
         .into_iter()
         .enumerate()
         .map(|(at, (who, kind))| {
-            let sign = crate::bubble::reaction_text(&kind);
             rsx! {
                 Grid {
                     key: at as i64,
                     PeerRow { peer: who, own: true, press: PeerAction(Rc::new(|who| { close(); ui().show_person(who); })) }
-                    {
-                        line(sign, 20.0, p.text_primary)
-                            .horizontal_alignment(HorizontalAlignment::Right)
-                            .vertical_alignment(VerticalAlignment::Center)
-                            .margin((0.0, 0.0, 14.0, 0.0))
-                            .is_hit_test_visible(false)
+                    Decorator {
+                        horizontal_alignment: HorizontalAlignment::Right,
+                        margin: (0.0, 0.0, 14.0, 0.0),
+                        is_hit_test_visible: false,
+                        ReactionFace { kind, size: 20.0, ink: p.text_primary }
                     }
                 }
             }

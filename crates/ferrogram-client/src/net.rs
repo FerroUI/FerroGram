@@ -100,10 +100,16 @@ pub struct Net {
     state: Cell<LinkState>,
     seconds: Cell<u32>,
     stopped: Cell<bool>,
+    /// Where the session of the account is kept.
+    slot: Cell<u32>,
+}
+
+fn session_key(slot: u32) -> String {
+    if slot == 0 { SESSION_KEY.to_string() } else { format!("{SESSION_KEY}_{slot}") }
 }
 
 impl Net {
-    pub fn new(session: MtProtoSession) -> Rc<Self> {
+    pub fn new(session: MtProtoSession, slot: u32) -> Rc<Self> {
         Rc::new_cyclic(|weak| Self {
             weak: weak.clone(),
             session: RefCell::new(session),
@@ -114,16 +120,38 @@ impl Net {
             state: Cell::new(LinkState::Offline),
             seconds: Cell::new(0),
             stopped: Cell::new(true),
+            slot: Cell::new(slot),
         })
     }
 
-    pub fn load_session() -> Option<MtProtoSession> {
-        host().load(SESSION_KEY).and_then(|json| serde_json::from_str(&json).ok())
+    pub fn load_session(slot: u32) -> Option<MtProtoSession> {
+        let json = host().load(&session_key(slot))?;
+        serde_json::from_str(&json).ok().filter(|session: &MtProtoSession| (1..=5).contains(&session.active_dc))
+    }
+
+    pub fn forget_session(slot: u32) {
+        host().remove(&session_key(slot));
+    }
+
+    pub fn slot(&self) -> u32 {
+        self.slot.get()
+    }
+
+    /// Ends the connections, and takes the session of another account. One that is not signed in yet gets
+    /// the API id of the one before.
+    pub fn open_session(&self, slot: u32) {
+        self.shut_down();
+        let session = Self::load_session(slot).unwrap_or_else(|| {
+            let now = self.session.borrow();
+            MtProtoSession::new(now.api_id, now.api_hash.clone())
+        });
+        *self.session.borrow_mut() = session;
+        self.slot.set(slot);
     }
 
     pub fn save_session(&self) {
         if let Ok(json) = serde_json::to_string(&*self.session.borrow()) {
-            host().save(SESSION_KEY, &json);
+            host().save(&session_key(self.slot.get()), &json);
         }
     }
 
@@ -780,7 +808,7 @@ mod tests {
         session.set_dc_auth(2, &[3; 256], 1, 0);
         session.set_dc_auth(4, &[4; 256], 1, 0);
         session.authorized = true;
-        (host, timers, Net::new(session))
+        (host, timers, Net::new(session, 0))
     }
 
     fn open(host: &FakeHost, index: usize) {

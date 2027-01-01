@@ -6,13 +6,16 @@
 //! the actions. The demo workspace uses the same store and the same actions; only the calls to the
 //! server are left out.
 
+mod accounts;
 mod actions;
 mod bots;
 mod chat_actions;
 pub mod convert;
+mod custom_emoji;
 mod demo;
 mod files;
 pub mod host;
+mod invites;
 mod login;
 pub mod net;
 mod password;
@@ -24,8 +27,10 @@ mod stories;
 mod tests;
 mod updates;
 
+pub use accounts::{Account, Accounts, MOST_ACCOUNTS};
 pub use actions::{upload_key, MediaKind, SearchResult, SendOptions};
 pub use files::{FileState, Files};
+pub use invites::InviteRules;
 pub use login::{CodeKind, LoginState, LoginStep};
 pub use net::LinkState;
 pub use password::PasswordState;
@@ -96,10 +101,13 @@ pub struct Client {
     pub updating: Signal<bool>,
     pub login: Signal<LoginState>,
     pub settings: Signal<Settings>,
+    /// The accounts of this device.
+    pub accounts: Signal<Accounts>,
     pub notice: Signal<Option<Notice>>,
     /// The time, once a minute: for what says how long ago something was.
     pub minute: Signal<i64>,
     pub files: Files,
+    emoji: custom_emoji::CustomEmoji,
     position: RefCell<updates::Position>,
     /// The chat the user is looking at, which needs no notifications.
     active: Cell<Option<ThreadKey>>,
@@ -130,9 +138,9 @@ pub fn client() -> Rc<Client> {
 impl Client {
     pub fn new() -> Rc<Self> {
         let owner = Owner::new_root();
-        let session = Net::load_session().filter(|session| (1..=5).contains(&session.active_dc));
-        let session = session.unwrap_or_else(|| MtProtoSession::new(0, ""));
-        let net = Net::new(session);
+        let accounts = Accounts::load();
+        let session = Net::load_session(accounts.active).unwrap_or_else(|| MtProtoSession::new(0, ""));
+        let net = Net::new(session, accounts.active);
         let client = owner.with(|| {
             Rc::new_cyclic(|weak: &Weak<Client>| Client {
                 weak: weak.clone(),
@@ -144,9 +152,11 @@ impl Client {
                 updating: signal(false),
                 login: signal(LoginState::default()),
                 settings: signal(Settings::load()),
+                accounts: signal(accounts),
                 notice: signal(None),
                 minute: signal(time::now()),
                 files: Files::new(owner.clone()),
+                emoji: custom_emoji::CustomEmoji::new(owner.clone()),
                 position: RefCell::default(),
                 active: Cell::new(None),
                 watch_at: Cell::new(0),
@@ -380,10 +390,15 @@ impl Client {
             session.active_dc = dc;
         }
         self.net.save_session();
+        self.leave_account();
+        self.drop_account();
+    }
+
+    /// Clears what was loaded for an account, and lets the interface close what it shows of it.
+    fn leave_account(&self) {
         self.reset_store();
-        host().cache_clear();
         host().set_unread(0);
-        self.begin_login();
+        self.mode.set_if_changed(Mode::Login);
     }
 
     fn reset_store(&self) {
@@ -391,6 +406,7 @@ impl Client {
         *self.position.borrow_mut() = Default::default();
         self.asked.borrow_mut().clear();
         self.files.clear();
+        self.emoji.clear();
         self.active.set(None);
     }
 

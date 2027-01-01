@@ -407,7 +407,7 @@ impl Client {
 
     // ---- In and out -------------------------------------------------------------------------
 
-    fn signed_in(&self, authorization: &TlObject) {
+    pub(crate) fn signed_in(&self, authorization: &TlObject) {
         let Some(user) = authorization.obj("user").and_then(convert::user) else {
             return self.login_failed("Telegram answered without an account.");
         };

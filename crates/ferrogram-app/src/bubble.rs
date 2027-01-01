@@ -1,7 +1,7 @@
 //! One message in a chat: its bubble, its menu and its buttons.
 
 use crate::common::*;
-use crate::media::{inks, is_bare, is_wide, save_document, AlbumPart, MediaPart};
+use crate::media::{inks, is_bare, is_wide, save_document, AlbumPart, LargePictures, MediaPart, ReactionFace};
 use ferrogram_controls::{clear_selection, selected_text};
 use ferrogram_core::{
     emoji, ButtonAction, Keyboard, KeyboardButton, Reaction, ReactionKind, ReplyInfo, RichText, SendState,
@@ -192,16 +192,6 @@ fn ReplyPart(peer: PeerId, thread: ThreadKey, reply: ReplyInfo, outgoing: bool, 
     }
 }
 
-pub fn reaction_text(kind: &ReactionKind) -> String {
-    match kind {
-        // With the mark that makes an old character a picture.
-        ReactionKind::Emoji(emoji) if emoji.chars().count() == 1 => format!("{emoji}\u{fe0f}"),
-        ReactionKind::Emoji(emoji) => emoji.clone(),
-        ReactionKind::Paid => "\u{2b50}".into(),
-        ReactionKind::Custom(_) => "\u{2728}".into(),
-    }
-}
-
 /// The reactions of a message. A press adds or removes the own one.
 #[component(rerender)]
 fn ReactionsPart(peer: PeerId, id: MessageId, reactions: Vec<Reaction>, outgoing: bool, #[prop(default = false)] bare: bool) -> Element {
@@ -216,9 +206,8 @@ fn ReactionsPart(peer: PeerId, id: MessageId, reactions: Vec<Reaction>, outgoing
                 (false, true) => (p.service_bg, p.service_text),
                 (false, false) => (i.part, i.accent),
             };
-            let text = reaction_text(&reaction.kind);
-            let key = text.clone();
-            let kind = reaction.kind.clone();
+            let key = format!("{:?}", reaction.kind);
+            let (kind, face) = (reaction.kind.clone(), reaction.kind);
             rsx! {
                 Button {
                     key: key,
@@ -237,7 +226,7 @@ fn ReactionsPart(peer: PeerId, id: MessageId, reactions: Vec<Reaction>, outgoing
                         StackPanel {
                             orientation: Orientation::Horizontal,
                             spacing: 5.0,
-                            { line(text, 15.0, ink) }
+                            ReactionFace { kind: face, size: 15.0, ink }
                             { strong(time::compact_count(reaction.count), Font::CAPTION, ink) }
                         }
                     }
@@ -690,7 +679,10 @@ fn BubbleBody(
             2 => 52.0,
             _ => 44.0,
         };
-        parts.push(line(body.text.trim(), scale, p.text_primary).margin((4.0, 0.0)).into_element());
+        parts.push(match body.only_pictures(3) {
+            Some(ids) => rsx! { LargePictures { ids, size: scale * 1.7 } },
+            None => line(body.text.trim(), scale, p.text_primary).margin((4.0, 0.0)).into_element(),
+        });
     } else if has_text {
         let mut text_look = TextLook::bubble(theme, size, outgoing);
         if meta_in_text {
@@ -936,14 +928,14 @@ pub fn ask_delete(peer: PeerId, ids: Vec<MessageId>) {
 
 /// The quick reactions above the menu of a message.
 fn reaction_row(peer: PeerId, id: MessageId, p: Palette) -> Element {
-    let chosen: Vec<String> = client()
+    let chosen: Vec<ReactionKind> = client()
         .store
         .borrow()
         .message(peer, id)
-        .map(|message| message.reactions.iter().filter(|known| known.chosen).map(|known| reaction_text(&known.kind)).collect())
+        .map(|message| message.reactions.iter().filter(|known| known.chosen).map(|known| known.kind.clone()).collect())
         .unwrap_or_default();
     let button = move |text: &'static str| {
-        let on = chosen.contains(&reaction_text(&ReactionKind::emoji(text)));
+        let on = chosen.contains(&ReactionKind::emoji(text));
         rsx! {
             Button {
                 class: "plain",

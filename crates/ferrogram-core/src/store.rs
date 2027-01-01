@@ -27,6 +27,9 @@ pub struct Store {
     /// What is known about the comments of posts, by their thread in the discussion group.
     pub comments: HashMap<ThreadKey, Comments>,
     pub scheduled: HashMap<PeerId, Vec<MessageRef>>,
+    /// The links to join a chat, and the people who ask to.
+    pub invites: HashMap<PeerId, Vec<InviteLink>>,
+    pub requests: HashMap<PeerId, Vec<JoinRequest>>,
     pub folders: Vec<Folder>,
     pub contacts: Vec<i64>,
     pub blocked: Vec<i64>,

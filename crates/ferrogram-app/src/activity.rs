@@ -1,7 +1,8 @@
 //! Who did what: the readers of a message, the viewers of a story, the recent actions of
 //! administrators, and the dialog that posts a story.
 
-use crate::bubble::{reaction_text, ChatLook, MessageRow};
+use crate::bubble::{ChatLook, MessageRow};
+use crate::media::ReactionFace;
 use crate::common::*;
 use crate::dialogs::{close, Sheet};
 use crate::people::{PeerAction, PeerRow};
@@ -76,17 +77,17 @@ pub fn StoryViewersDialog(id: i32) -> Element {
     let rows: Vec<Element> = found
         .into_iter()
         .map(|viewer| {
-            let sign = viewer.reaction.as_ref().map(reaction_text).unwrap_or_default();
             rsx! {
                 Grid {
                     key: viewer.user,
                     PeerRow { peer: PeerId::user(viewer.user), own: true, below: Some(time::full(viewer.date)), press: to_person() }
-                    {
-                        line(sign, 20.0, p.text_primary)
-                            .horizontal_alignment(HorizontalAlignment::Right)
-                            .vertical_alignment(VerticalAlignment::Center)
-                            .margin((0.0, 0.0, 14.0, 0.0))
-                            .is_hit_test_visible(false)
+                    if let Some(kind) = viewer.reaction {
+                        Decorator {
+                            horizontal_alignment: HorizontalAlignment::Right,
+                            margin: (0.0, 0.0, 14.0, 0.0),
+                            is_hit_test_visible: false,
+                            ReactionFace { kind, size: 20.0, ink: p.text_primary }
+                        }
                     }
                 }
             }

@@ -11,6 +11,7 @@ mod common;
 mod composer;
 mod dialogs;
 mod info;
+mod invites;
 mod login;
 mod media;
 mod message_list;
@@ -131,6 +132,7 @@ impl ApplicationImpl for FerroGramApp {
             let pixels = |picture: Decoded| Pixels { width: picture.width as i32, height: picture.height as i32, data: picture.rgba };
             host().decode_image(bytes, side, Box::new(move |picture| done(picture.map(pixels))));
         })));
+        ferrogram_controls::set_picture_source(media::small_sticker);
         host().on_files(Rc::new(composer::files_dropped));
         host().on_seen(Rc::new(|| ui().seen.update(|times| *times += 1)));
         host().on_notification(Rc::new(|tag| {

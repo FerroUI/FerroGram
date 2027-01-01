@@ -36,7 +36,9 @@ pub fn is_main_window(window: &Ref<TopLevel>) -> bool {
 pub fn Shell() -> Element {
     let size = ui().size;
     let mode = client().mode;
-    let signed_in = memo(move |_| mode.get() != Mode::Login);
+    let accounts = client().accounts;
+    // Another account is another window: nothing of the one before is kept.
+    let account = memo(move |_| (mode.get() != Mode::Login).then(|| accounts.with(|accounts| accounts.active)));
     rsx! {
         Grid {
             background: move || color(ui().theme.get().palette().window_bg),
@@ -62,7 +64,10 @@ pub fn Shell() -> Element {
                 .detach();
                 let _ = root.add_handler_with(ferroui_base::input::InputElement::key_down_event(), |_, e| keys(e), RoutingStrategies::BUBBLE, false);
             }),
-            { show_else(move || signed_in.get(), || rsx! { Main {} }, || rsx! { LoginPage {} }) }
+            { dynamic(move || match account.get() {
+                Some(slot) => rsx! { Main { key: slot as i64 } },
+                None => rsx! { LoginPage { key: -1 } },
+            }) }
             Dialogs {}
             Notices {}
         }
@@ -650,10 +655,31 @@ fn panel_menu(left: bool) -> Vec<Entry> {
         .collect()
 }
 
+/// The accounts of this device, when there is more than the one that is open.
+fn accounts() -> Vec<(u32, String, bool)> {
+    client().accounts.with(|accounts| {
+        let all = accounts.list.iter().map(|one| (one.slot, one.name.clone(), one.slot == accounts.active));
+        if accounts.list.len() > 1 { all.collect() } else { Vec::new() }
+    })
+}
+
+fn can_add_account() -> bool {
+    client().accounts.with(|accounts| accounts.list.len() < ferrogram_client::MOST_ACCOUNTS)
+}
+
 fn account_menu() -> Vec<Entry> {
     let me = PeerId::user(client().me());
     let dark = ui().theme.get_untracked().dark;
-    vec![
+    let mut entries: Vec<Entry> = untrack(accounts)
+        .into_iter()
+        .map(|(slot, name, open)| check(name, open, move || client().switch_account(slot)))
+        .collect();
+    if untrack(can_add_account) {
+        let text = if client().is_demo() { "Log in to your account" } else { "Add account" };
+        entries.push(entry(icons::PLUS, text, || client().add_account()));
+    }
+    entries.push(Entry::Line);
+    entries.extend([
         entry(icons::BOOKMARK, "Saved Messages", move || ui().open_peer(me)),
         entry(icons::PERSON, "My profile", || ui().push_left(LeftPage::Settings(Section::Profile))),
         entry(icons::PEOPLE, "Contacts", || ui().push_left(LeftPage::Contacts)),
@@ -667,7 +693,8 @@ fn account_menu() -> Vec<Entry> {
             client().set(|settings| settings.theme = if dark { ferrogram_client::ThemeChoice::Light } else { ferrogram_client::ThemeChoice::Dark });
         }),
         entry(icons::SETTINGS, "Settings", || ui().push_left(LeftPage::Settings(Section::Main))),
-    ]
+    ]);
+    entries
 }
 
 // ---- A phone --------------------------------------------------------------------------------
@@ -716,6 +743,12 @@ fn Drawer() -> Element {
             rsx! { LinkRow { key: id as i64, icon, title, value: if count > 0 { count.to_string() } else if id == now { "\u{2713}".to_string() } else { String::new() }, press: act(move || open_folder(id)) } }
         })
         .collect();
+    let known: Vec<Element> = accounts()
+        .into_iter()
+        .filter(|(.., open)| !open)
+        .map(|(slot, name, _)| rsx! { LinkRow { key: slot as i64, icon: icons::PERSON, title: name, press: act(move || client().switch_account(slot)) } })
+        .collect();
+    let more = can_add_account();
     let dark = theme().dark;
     rsx! {
         Grid {
@@ -742,6 +775,11 @@ fn Drawer() -> Element {
                         horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
                         StackPanel {
                             margin: (0.0, 6.0),
+                            { in_order(known) }
+                            if more {
+                                LinkRow { icon: icons::PLUS, title: if client().is_demo() { "Log in to your account" } else { "Add account" }, press: act(|| client().add_account()) }
+                            }
+                            Border { height: 1.0, margin: (0.0, 6.0), background: color(p.divider) }
                             { in_order(lists) }
                             Border { height: 1.0, margin: (0.0, 6.0), background: color(p.divider) }
                             LinkRow { icon: icons::BOOKMARK, title: "Saved Messages", press: act(move || { close(); ui().open_peer(me); }) }

@@ -102,6 +102,7 @@ impl Client {
                     user.bio = bio;
                 }
             });
+            client.note_account();
         });
     }
 

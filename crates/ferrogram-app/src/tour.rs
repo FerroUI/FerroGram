@@ -98,7 +98,7 @@ pub fn go(place: &str) -> bool {
             let Some(section) = all.into_iter().find(|section| format!("{section:?}").eq_ignore_ascii_case(wanted)) else { return false };
             ui.push_left(LeftPage::Settings(section));
         }
-        "info" | "shared" | "members" | "edit" | "permissions" | "add-members" | "member" => {
+        "info" | "shared" | "members" | "edit" | "permissions" | "add-members" | "member" | "links" | "requests" => {
             let Some(key) = current else { return false };
             let peer = key.peer;
             let page = match name {
@@ -110,6 +110,8 @@ pub fn go(place: &str) -> bool {
                 "edit" => RightPage::Edit(peer),
                 "permissions" => RightPage::Permissions(peer),
                 "add-members" => RightPage::AddMembers(peer),
+                "links" => RightPage::Links(peer),
+                "requests" => RightPage::Requests(peer),
                 "member" => {
                     let member = client.store.borrow().chats.get(&peer).and_then(|chat| chat.members.get(rest.parse().unwrap_or(1)).map(|member| member.user));
                     let Some(member) = member else { return false };
@@ -218,6 +220,13 @@ pub fn go(place: &str) -> bool {
                 ("report", _) => Dialog::Report(key.peer),
                 ("schedule", _) => Dialog::Schedule { key, text: "Good morning".into() },
                 ("topic", _) => Dialog::Topic(key.peer),
+                ("link", _) => Dialog::Link { peer: key.peer, link: None },
+                ("link-edit", _) => {
+                    let store = client.store.borrow();
+                    let link = store.invites.get(&key.peer).and_then(|links| links.iter().find(|link| link.expires > 0)).map(|link| link.link.clone());
+                    Dialog::Link { peer: key.peer, link }
+                }
+                ("code", _) => Dialog::Code("https://t.me/ferroui_team".into()),
                 ("date", _) => Dialog::JumpToDate(key),
                 ("pinned", _) => Dialog::Pinned(key),
                 ("scheduled", _) => Dialog::Scheduled(key),

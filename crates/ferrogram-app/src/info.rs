@@ -2,6 +2,7 @@
 
 use crate::chat_list::{mute_entries, removal_entries};
 use crate::common::*;
+use crate::invites::{LinksPage, RequestsPage};
 use crate::media::{picture_size, FilePart, SoundPart};
 use crate::people::{PeerAction, PeerMenu, PeerRow, PeoplePicker, PhotoButton};
 use ferrogram_client::host::PickedFile;
@@ -24,6 +25,8 @@ pub fn InfoPanel() -> Element {
         RightPage::AddMembers(peer) => rsx! { AddMembersPage { key: format!("a{}", peer.0), peer } },
         RightPage::Edit(peer) => rsx! { EditPage { key: format!("e{}", peer.0), peer } },
         RightPage::Permissions(peer) => rsx! { PermissionsPage { key: format!("p{}", peer.0), peer } },
+        RightPage::Links(peer) => rsx! { LinksPage { key: format!("l{}", peer.0), peer } },
+        RightPage::Requests(peer) => rsx! { RequestsPage { key: format!("r{}", peer.0), peer } },
         RightPage::Member(peer, user) => rsx! { MemberPage { key: format!("u{}:{user}", peer.0), peer, user } },
     }
 }
@@ -434,7 +437,9 @@ fn more_entries(peer: PeerId) -> Vec<Entry> {
         let link = format!("https://t.me/{}", shown.username);
         let shared = link.clone();
         entries.push(entry(icons::FORWARD, "Share link", move || ui().show(Dialog::Share(shared.clone()))));
+        let drawn = link.clone();
         entries.push(entry(icons::LINK, "Copy link", move || client().copy(&link, "The link")));
+        entries.push(entry(icons::QR, "QR code", move || ui().show(Dialog::Code(drawn.clone()))));
     }
     if shown.user && !shown.own {
         let (first, last) = {
@@ -1143,11 +1148,17 @@ fn EditPage(peer: PeerId) -> Element {
                             value: period(chat.auto_delete),
                             press: act(move || ui().show(Dialog::AutoDelete(peer))),
                         }
-                        LinkRow {
-                            icon: icons::LINK,
-                            title: "Revoke invite link",
-                            below: "Creates a new link",
-                            press: act(move || ui().ask("Revoke this link?", "The current invite link will stop working and a new one will be created.", "Revoke", false, move || client().renew_invite_link(peer))),
+                        if chat.can_manage_links() {
+                            LinkRow { icon: icons::LINK, title: "Invite links", leads: true, press: act(move || ui().push_right(RightPage::Links(peer))) }
+                            if chat.join_requests > 0 {
+                                LinkRow {
+                                    icon: icons::PERSON_ADD,
+                                    title: "Join requests",
+                                    value: chat.join_requests.to_string(),
+                                    leads: true,
+                                    press: act(move || ui().push_right(RightPage::Requests(peer))),
+                                }
+                            }
                         }
                     }
                 }

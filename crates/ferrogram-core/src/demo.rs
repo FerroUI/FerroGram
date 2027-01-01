@@ -21,6 +21,9 @@ const LEO: i64 = 1005;
 const SARA: i64 = 1006;
 const OMAR: i64 = 1007;
 const YUKI: i64 = 1008;
+/// Two people who ask to join the team.
+const ASKS_FIRST: i64 = 1009;
+const ASKS_SECOND: i64 = 1010;
 pub const DEMO_BOT: i64 = 1020;
 const SERVICE: i64 = 777_000;
 
@@ -60,12 +63,22 @@ fn document(id: i64, name: &str, mime: &str, bytes: impl Into<std::rc::Rc<[u8]>>
     }
 }
 
+fn sticker_id(mood: Mood) -> i64 {
+    7000 + mood as i64
+}
+
+/// A sticker in place of an emoji of a text.
+fn in_text(mood: Mood) -> String {
+    let (_, emoji) = Mood::ALL.into_iter().find(|(known, _)| *known == mood).expect("every mood has an emoji");
+    format!("![{emoji}](tg://emoji?id={})", sticker_id(mood))
+}
+
 pub fn sticker(mood: Mood) -> Document {
     let (_, emoji) = Mood::ALL.into_iter().find(|(known, _)| *known == mood).expect("every mood has an emoji");
     let art = art::sticker(mood, 256);
     let (width, height) = (art.width, art.height);
     let moving = crate::robot::moving_sticker(mood);
-    let mut document = document(7000 + mood as i64, "sticker.tgs", "application/x-tgsticker", moving);
+    let mut document = document(sticker_id(mood), "sticker.tgs", "application/x-tgsticker", moving);
     document.thumb = Some(picture(&format!("sticker-{}", mood as i64), art));
     document.width = width;
     document.height = height;
@@ -264,6 +277,11 @@ pub fn fill(store: &mut Store, now: i64) {
         store.upsert_user(person);
         store.contacts.push(id);
     }
+    for (id, name, seen) in [(ASKS_FIRST, "Nina Kovacs", 20 * MINUTE), (ASKS_SECOND, "Pavel Horak", 5 * HOUR)] {
+        let mut person = user(id, name, "", Presence::Offline { was_online: now - seen });
+        (person.is_contact, person.is_mutual) = (false, false);
+        store.upsert_user(person);
+    }
     let mut bot = user(DEMO_BOT, "Build Bot", "ferro_build_bot", Presence::Hidden);
     bot.is_bot = true;
     bot.is_contact = false;
@@ -327,6 +345,31 @@ fn add_groups(store: &mut Store, now: i64) {
         member(LEO, MemberRole::Member, ""),
         member(YUKI, MemberRole::Member, ""),
     ];
+    team.join_requests = 2;
+    let link = |link: &str, title: &str, used: i32| InviteLink {
+        link: format!("https://t.me/+{link}"),
+        title: title.into(),
+        creator: DEMO_ME,
+        date: now - 20 * DAY,
+        used,
+        ..InviteLink::default()
+    };
+    store.invites.insert(
+        DEMO_TEAM,
+        vec![
+            InviteLink { permanent: true, ..link("ferroui-team", "", 4) },
+            InviteLink { approval: true, waiting: 2, ..link("ferroui-review", "For reviewers", 1) },
+            InviteLink { expires: now + 3 * DAY, limit: 10, ..link("ferroui-sprint", "Sprint guests", 6) },
+            InviteLink { revoked: true, ..link("ferroui-meetup", "Meetup in May", 12) },
+        ],
+    );
+    store.requests.insert(
+        DEMO_TEAM,
+        vec![
+            JoinRequest { user: ASKS_FIRST, about: "I wrote the text shaping tests and would like to help with reviews.".into(), date: now - 2 * HOUR },
+            JoinRequest { user: ASKS_SECOND, about: String::new(), date: now - 26 * HOUR },
+        ],
+    );
     store.upsert_chat(team, false);
 
     let mut news = Chat::new(NEWS, ChatKind::Channel, "FerroUI News");
@@ -466,7 +509,8 @@ fn add_team_talk(store: &mut Store, now: i64) {
     talk.say(ADA, 9 * MINUTE, "").media = Some(Media::Document(sticker(Mood::Cool)));
     talk.say(ADA, 8 * MINUTE, "New shader for the blur is in, twice as fast on the small GPU.").reactions =
         vec![reaction("🔥", 5, true), reaction("👏", 2, false)];
-    talk.say(MAYA, 3 * MINUTE, "Then we can tag tonight. Anything still open?");
+    let ready = talk.say(MAYA, 3 * MINUTE, &format!("Then we can tag tonight {}. Anything still open?", in_text(Mood::Happy)));
+    ready.reactions = vec![Reaction { kind: ReactionKind::Custom(sticker_id(Mood::Love)), count: 2, chosen: false }];
     talk.finish(store, 2);
 }
 

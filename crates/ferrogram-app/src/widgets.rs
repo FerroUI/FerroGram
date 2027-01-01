@@ -746,8 +746,7 @@ fn show_menu_at(target: &Ref<Control>, place: PlacementMode, entries: Vec<Entry>
         let entries: Vec<Element> = entries.into_iter().map(|entry| menu_entry(entry, p)).collect();
         context_menu()
             .min_width(200.0)
-            // Dense enough for its icons to be seen over a bright picture.
-            .background(color(with_alpha(p.surface_elevated, 0xEB)))
+            .background(color(p.surface_elevated))
             .placement(place)
             .on_closed(|_| {
                 ui().covered.update(|count| *count = count.saturating_sub(1));

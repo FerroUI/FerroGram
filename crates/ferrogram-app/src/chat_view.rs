@@ -4,6 +4,7 @@ use crate::bubble::{ask_delete, ChatLook};
 use crate::chat_list::{mute_entries, removal_entries};
 use crate::common::*;
 use crate::composer::Composer;
+use crate::invites::RequestsBar;
 use crate::message_list::MessageList;
 use crate::swipe::SwipeArea;
 use ferrogram_client::SearchResult;
@@ -58,7 +59,11 @@ pub fn ChatView(thread: ThreadKey) -> Element {
             ChatHead { thread, look }
             Decorator { Grid.row: 1, SearchBar { thread } }
             if !topics {
-                Decorator { Grid.row: 2, PinnedBar { peer, thread } }
+                StackPanel {
+                    Grid.row: 2,
+                    PinnedBar { peer, thread }
+                    RequestsBar { peer }
+                }
             }
             Grid {
                 Grid.row: 3,

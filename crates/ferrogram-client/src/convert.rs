@@ -242,6 +242,31 @@ pub fn muted_until(settings: Option<&TlObject>) -> i64 {
     settings.and_then(|settings| settings.int("mute_until")).unwrap_or(0) as u32 as i64
 }
 
+pub fn invite_link(object: &TlObject) -> Option<InviteLink> {
+    // The other kind is that people ask without a link.
+    (object.name == "chatInviteExported").then(|| InviteLink {
+        link: text(object, "link"),
+        title: text(object, "title"),
+        creator: object.long("admin_id").unwrap_or(0),
+        date: object.int("date").unwrap_or(0).into(),
+        expires: object.int("expire_date").unwrap_or(0).into(),
+        limit: object.int("usage_limit").unwrap_or(0),
+        used: object.int("usage").unwrap_or(0),
+        approval: object.flag("request_needed"),
+        waiting: object.int("requested").unwrap_or(0),
+        permanent: object.flag("permanent"),
+        revoked: object.flag("revoked"),
+    })
+}
+
+pub fn join_request(object: &TlObject) -> Option<JoinRequest> {
+    Some(JoinRequest {
+        user: object.long("user_id")?,
+        about: text(object, "about"),
+        date: object.int("date").unwrap_or(0).into(),
+    })
+}
+
 pub fn member(object: &TlObject) -> Option<Member> {
     let user = object.long("user_id").or_else(|| peer_of(object, "peer").map(PeerId::bare))?;
     let (role, rights) = match object.name {
@@ -291,6 +316,7 @@ pub fn rich_text(body: &str, entities: &[TlValue]) -> RichText {
             "messageEntityMentionName" => EntityKind::MentionUser(entity.long("user_id").unwrap_or(0)),
             "messageEntityHashtag" | "messageEntityCashtag" => EntityKind::Hashtag,
             "messageEntityBotCommand" => EntityKind::Command,
+            "messageEntityCustomEmoji" => EntityKind::CustomEmoji(entity.long("document_id").unwrap_or(0)),
             _ => continue,
         };
         let offset = entity.int("offset").unwrap_or(0).max(0) as usize;
@@ -321,6 +347,7 @@ pub fn entities_tl(body: &RichText) -> Option<Vec<Tl>> {
                 EntityKind::Pre(_) => "messageEntityPre",
                 EntityKind::Quote => "messageEntityBlockquote",
                 EntityKind::TextUrl(_) => "messageEntityTextUrl",
+                EntityKind::CustomEmoji(_) => "messageEntityCustomEmoji",
                 _ => return None,
             };
             let offset = utf16_len(&body.text[..entity.start]) as i32;
@@ -329,6 +356,7 @@ pub fn entities_tl(body: &RichText) -> Option<Vec<Tl>> {
             Some(match &entity.kind {
                 EntityKind::Pre(language) => value.arg("language", language),
                 EntityKind::TextUrl(link) => value.arg("url", text::with_scheme(link)),
+                EntityKind::CustomEmoji(id) => value.arg("document_id", *id),
                 _ => value,
             })
         })
@@ -1406,6 +1434,10 @@ mod tests {
         let second = entities[1].clone().into_object();
         assert_eq!(Some("https://ferroui.com"), second.str("url"));
         assert!(entities_tl(&text::parse_markup("see https://ferroui.com")).is_none());
+        // A picture in the text goes there and back.
+        let body = text::parse_markup("so ![😎](tg://emoji?id=77)");
+        let sent: Vec<TlValue> = entities_tl(&body).unwrap().into_iter().map(|one| TlValue::Object(one.into_object())).collect();
+        assert_eq!(body, rich_text(&body.text, &sent));
     }
 
     #[test]

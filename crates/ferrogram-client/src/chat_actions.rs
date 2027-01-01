@@ -913,6 +913,7 @@ impl Client {
             chat.about = convert::text(full, "about");
             chat.commands = commands;
             chat.invite_link = full.obj("exported_invite").map(|link| convert::text(link, "link")).unwrap_or_default();
+            chat.join_requests = full.int("requests_pending").unwrap_or(0);
             chat.linked_chat = full.long("linked_chat_id").map(PeerId::channel);
             chat.slow_mode = full.int("slowmode_seconds").unwrap_or(0);
             chat.online_count = full.int("online_count").unwrap_or(0);

@@ -394,6 +394,8 @@ pub enum EntityKind {
     MentionUser(i64),
     Hashtag,
     Command,
+    /// A picture stands in place of this emoji.
+    CustomEmoji(i64),
 }
 
 /// A part of a text with a meaning or a look. Offsets count bytes.
@@ -424,6 +426,28 @@ impl RichText {
 
     pub fn is_empty(&self) -> bool {
         self.text.is_empty()
+    }
+
+    /// The text as it may be shown where nothing can be opened: with its hidden parts covered.
+    pub fn covered(&self) -> String {
+        let hidden = |at: usize| self.entities.iter().any(|entity| entity.kind == EntityKind::Spoiler && entity.start <= at && at < entity.end());
+        self.text.char_indices().map(|(at, ch)| if !ch.is_whitespace() && hidden(at) { '\u{2022}' } else { ch }).collect()
+    }
+
+    /// The pictures of a text that is nothing but pictures, and not more than `most`.
+    pub fn only_pictures(&self, most: usize) -> Option<Vec<i64>> {
+        let mut found = Vec::new();
+        let mut at = 0;
+        for entity in &self.entities {
+            let EntityKind::CustomEmoji(id) = entity.kind else { return None };
+            if !self.text.get(at..entity.start)?.trim().is_empty() {
+                return None;
+            }
+            at = entity.end();
+            found.push(id);
+        }
+        let complete = !found.is_empty() && found.len() <= most && self.text.get(at..)?.trim().is_empty();
+        complete.then_some(found)
     }
 
     /// The addresses of the links in the text.
@@ -659,7 +683,7 @@ impl Message {
             return service.clone();
         }
         let label = self.media_label();
-        let text = first_line(&self.body.text);
+        let text = first_line(&self.body.covered());
         match (label.is_empty(), text.is_empty()) {
             (true, _) => text,
             (false, true) => label,
@@ -942,6 +966,8 @@ pub struct Chat {
     pub full_loaded: bool,
     pub about: String,
     pub invite_link: String,
+    /// How many people ask to join.
+    pub join_requests: i32,
     pub linked_chat: Option<PeerId>,
     pub slow_mode: i32,
     pub members: Vec<Member>,
@@ -970,6 +996,41 @@ pub struct Chat {
     pub pts: i32,
 }
 
+/// A link that lets people join a chat.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InviteLink {
+    pub link: String,
+    pub title: String,
+    pub creator: i64,
+    pub date: i64,
+    /// When it ends, or 0.
+    pub expires: i64,
+    /// How many may use it, or 0.
+    pub limit: i32,
+    pub used: i32,
+    /// An administrator has to agree, and so many wait for that.
+    pub approval: bool,
+    pub waiting: i32,
+    /// The main link of its administrator, which never ends by itself.
+    pub permanent: bool,
+    pub revoked: bool,
+}
+
+impl InviteLink {
+    /// Nobody can join with it any more.
+    pub fn is_over(&self, now: i64) -> bool {
+        self.revoked || self.expires > 0 && self.expires <= now || self.limit > 0 && self.used >= self.limit
+    }
+}
+
+/// Somebody who asks to join a chat.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JoinRequest {
+    pub user: i64,
+    pub about: String,
+    pub date: i64,
+}
+
 impl Chat {
     pub fn new(id: PeerId, kind: ChatKind, title: impl Into<String>) -> Self {
         Self {
@@ -995,6 +1056,7 @@ impl Chat {
             full_loaded: false,
             about: String::new(),
             invite_link: String::new(),
+            join_requests: 0,
             linked_chat: None,
             slow_mode: 0,
             members: Vec::new(),
@@ -1089,6 +1151,11 @@ impl Chat {
         self.creator
             || self.admin.is_some_and(|rights| rights.invite_users)
             || (self.is_group() && !self.default_restrictions.invite_users)
+    }
+
+    /// May make links to join the chat, and let in those who ask.
+    pub fn can_manage_links(&self) -> bool {
+        !self.left && (self.is_group() || self.is_broadcast()) && (self.creator || self.admin.is_some_and(|rights| rights.invite_users))
     }
 
     pub fn can_delete_of_others(&self) -> bool {
@@ -1368,6 +1435,10 @@ mod tests {
     #[test]
     fn a_summary_names_the_media_or_shows_the_text() {
         let mut message = Message::new(MessageId::server(1), PeerId::user(5), 0);
+        // What is hidden in the message is hidden in the list of chats too.
+        message.body = crate::text::parse_markup("It is ||the cat|| again");
+        assert_eq!("It is \u{2022}\u{2022}\u{2022} \u{2022}\u{2022}\u{2022} again", message.summary());
+        message.body = RichText::default();
         message.body.text = "first\nsecond".into();
         assert_eq!("first second", message.summary());
         message.media = Some(Media::Dice { emoji: "🎲".into(), value: 4 });

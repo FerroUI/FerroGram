@@ -5,7 +5,7 @@ use crate::ui::is_sound;
 use ferrogram_client::host::{after, host};
 use ferrogram_controls::lottie::Animation;
 use ferrogram_controls::{Moving, Seek, Waveform};
-use ferrogram_core::{PreviewKind, Poll, SendState, StickerFormat, WebPage};
+use ferrogram_core::{Poll, PreviewKind, ReactionKind, SendState, StickerFormat, WebPage};
 use ferroui_base::CornerRadius as Corners;
 use std::time::Duration;
 
@@ -344,6 +344,59 @@ pub fn StickerPart(document: Document, #[prop(default = 176.0)] size: f64, #[pro
                 { line(emoji, size * 0.3, with_alpha(p.text_primary, 0x80)).horizontal_alignment(HorizontalAlignment::Center) }
             } else {
                 Picture { source, small: tiny.clone(), fit: Fit::Contain }
+            }
+        }
+    }
+}
+
+/// The still picture of a sticker that stands in a line of text, once it is loaded.
+pub fn small_sticker(id: i64) -> Option<PictureKey> {
+    let client = client();
+    let document = client.custom_emoji(id).get()?;
+    let file = match (&document.thumb, &document.kind) {
+        (_, DocumentKind::Sticker { format: StickerFormat::Image, .. }) | (None, _) => document.file.clone(),
+        (Some(thumb), _) => thumb.file.clone(),
+    };
+    client.load_file(&file, None);
+    client.file(&file).with(|state| state.blob().map(|blob| PictureKey::new(blob, 96)))
+}
+
+/// A message of nothing but pictures: they are large, and move.
+#[component(rerender)]
+pub fn LargePictures(ids: Vec<i64>, size: f64) -> Element {
+    let parts: Vec<Element> = ids
+        .into_iter()
+        .enumerate()
+        .map(|(at, id)| match client().custom_emoji(id).get() {
+            Some(document) => rsx! { StickerPart { key: at, document, size, moving: true } },
+            None => rsx! { Border { key: at, width: size, height: size } },
+        })
+        .collect();
+    rsx! { StackPanel { orientation: Orientation::Horizontal, spacing: 4.0, { in_order(parts) } } }
+}
+
+/// What somebody reacted with: an emoji or a picture.
+#[component(rerender)]
+pub fn ReactionFace(kind: ReactionKind, size: f64, ink: u32) -> Element {
+    let picture = match kind {
+        ReactionKind::Custom(id) => small_sticker(id),
+        _ => None,
+    };
+    let text = match &kind {
+        // With the mark that makes an old character a picture.
+        ReactionKind::Emoji(emoji) if emoji.chars().count() == 1 => format!("{emoji}\u{fe0f}"),
+        ReactionKind::Emoji(emoji) => emoji.clone(),
+        ReactionKind::Paid => "\u{2b50}".into(),
+        ReactionKind::Custom(_) => "\u{2728}".into(),
+    };
+    rsx! {
+        Decorator {
+            is_hit_test_visible: false,
+            vertical_alignment: VerticalAlignment::Center,
+            if picture.is_some() {
+                Decorator { width: size * 1.3, height: size * 1.3, Picture { source: picture, fit: Fit::Contain } }
+            } else {
+                { line(text, size, ink) }
             }
         }
     }
