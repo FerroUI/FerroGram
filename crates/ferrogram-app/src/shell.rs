@@ -810,9 +810,10 @@ fn PlayerBar() -> Element {
     let Some(Playing { message, state }) = ui().playing.get() else { return border().is_visible(false).into_element() };
     let Some(document) = message.document().cloned() else { return border().is_visible(false).into_element() };
     let voice = matches!(document.kind, DocumentKind::Voice { .. });
+    let phone = ui().is_phone();
     let (title, second) = match &document.kind {
         DocumentKind::Audio { title, performer } => (if title.is_empty() { document.name.clone() } else { title.clone() }, performer.clone()),
-        _ => (client().read(Part::CHATS, |store| store.sender_name(&message)), time::full(message.date)),
+        _ => (client().read(Part::CHATS, |store| store.sender_name(&message)), if phone { time::short(message.date, time::now()) } else { time::full(message.date) }),
     };
     let rate = client().settings.with(|settings| settings.voice_rate);
     let length = if state.duration > 0.0 { state.duration } else { document.duration };
@@ -834,14 +835,20 @@ fn PlayerBar() -> Element {
                         Grid.column: 1,
                         class: "plain",
                         horizontal_alignment: HorizontalAlignment::Stretch,
-                        horizontal_content_alignment: HorizontalAlignment::Left,
+                        horizontal_content_alignment: HorizontalAlignment::Stretch,
                         ToolTip.tip: "Show in chat",
                         on_click: move |_| ui().open_message(shown.key(), shown.id),
-                        StackPanel {
-                            orientation: Orientation::Horizontal,
-                            spacing: 8.0,
-                            { strong(title, Font::BODY - 0.5, p.text_primary).max_width(240.0) }
-                            { line(second, Font::CAPTION, p.text_secondary).max_width(200.0) }
+                        // A phone has no room for both beside each other.
+                        Grid {
+                            column_definitions: if phone { "*" } else { "Auto,*" },
+                            row_definitions: if phone { "Auto,Auto" } else { "Auto" },
+                            { strong(title, Font::BODY - 0.5, p.text_primary).max_width(if phone { f64::INFINITY } else { 240.0 }).horizontal_alignment(HorizontalAlignment::Left) }
+                            Decorator {
+                                Grid.column: if phone { 0 } else { 1 },
+                                Grid.row: if phone { 1 } else { 0 },
+                                margin: (if phone { 0.0 } else { 8.0 }, 0.0, 8.0, 0.0),
+                                { line(second, Font::CAPTION, p.text_secondary).horizontal_alignment(HorizontalAlignment::Left) }
+                            }
                         }
                     }
                     StackPanel {

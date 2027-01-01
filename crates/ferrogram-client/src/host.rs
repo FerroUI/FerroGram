@@ -119,6 +119,10 @@ pub trait Host {
     fn has_documents(&self) -> bool {
         false
     }
+    /// Whether that viewer shows no more than the first page.
+    fn shows_one_page(&self) -> bool {
+        false
+    }
     fn document_show(&self, _bytes: Rc<[u8]>, _mime: &str, _bounds: [f64; 4]) {}
     fn document_move(&self, _bounds: [f64; 4]) {}
     fn document_hide(&self) {}

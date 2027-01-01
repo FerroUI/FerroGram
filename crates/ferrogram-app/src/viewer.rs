@@ -9,6 +9,7 @@ use ferrogram_client::FileState;
 use ferrogram_code::CodeView;
 use ferrogram_core::{code_language, FileSource, PreviewKind, Story};
 use ferrogram_markdown::MarkdownView;
+use ferroui_base::input::gesture_recognizers::PinchGestureRecognizer;
 use ferroui_base::reactive::Subscription;
 use ferroui_base::{Point, Visual};
 use ferroui_controls::TopLevel;
@@ -179,16 +180,6 @@ pub fn Viewer() -> Element {
     };
     let count = viewing.count();
     let at = viewing.at;
-    let step = move |by: isize| {
-        ui().viewing.update(|viewing| {
-            if let Some(viewing) = viewing {
-                let to = viewing.at as isize + by;
-                if (0..viewing.count() as isize).contains(&to) {
-                    viewing.at = to as usize;
-                }
-            }
-        });
-    };
     let document = match (&message, &loose) {
         (Some(message), _) => match &message.media {
             Some(Media::Photo(photo)) => Some(Document::of_photo(photo, format!("photo_{}.jpg", message.id.0))),
@@ -327,6 +318,18 @@ pub fn Viewer() -> Element {
     }
 }
 
+/// Goes to another picture of the viewer.
+fn step(by: isize) {
+    ui().viewing.update(|viewing| {
+        if let Some(viewing) = viewing {
+            let to = viewing.at as isize + by;
+            if (0..viewing.count() as isize).contains(&to) {
+                viewing.at = to as usize;
+            }
+        }
+    });
+}
+
 /// How a picture lies in the room it has: its size before the zoom.
 fn fitted(size: (i32, i32), room: (f64, f64)) -> (f64, f64) {
     let (width, height) = (size.0 as f64, size.1 as f64);
@@ -359,6 +362,7 @@ fn PhotoPage(file: Option<FileRef>, small: Option<PictureKey>, size: (i32, i32),
     };
     let base = fitted(size, room);
     let scale = zoom.get();
+    ui().zoomed.set(scale);
     let (width, height) = (base.0 * scale, base.1 * scale);
     let (x, y) = offset.get();
     let (x, y) = (held(x, width, room.0), held(y, height, room.1));
@@ -374,12 +378,13 @@ fn PhotoPage(file: Option<FileRef>, small: Option<PictureKey>, size: (i32, i32),
             offset.set((held(px - (px - x) * part, base.0 * to, room.0), held(py - (py - y) * part, base.1 * to, room.1)));
         });
     };
-    let (pressed, moved, released) = (drag.clone(), drag.clone(), drag);
+    let (pressed, moved, released, dropped) = (drag.clone(), drag.clone(), drag.clone(), drag);
     let (pinched, pinch_end) = (pinch.clone(), pinch);
     rsx! {
         Grid {
             Canvas {
                 node_ref(node),
+                with(|canvas| canvas.gesture_recognizers().add(PinchGestureRecognizer::new())),
                 background: color(0),
                 clip_to_bounds: true,
                 on_pointer_wheel_changed: move |e| {
@@ -395,12 +400,14 @@ fn PhotoPage(file: Option<FileRef>, small: Option<PictureKey>, size: (i32, i32),
                     }
                 },
                 on_pinch: move |e| {
+                    // Two fingers neither push the picture nor go to the next one.
+                    dropped.set(None);
                     let start = pinched.get().unwrap_or_else(|| {
                         let now = zoom.get_untracked();
                         pinched.set(Some(now));
                         now
                     });
-                    zoom_to(start * e.scale(), Point::new(room.0 / 2.0, room.1 / 2.0));
+                    zoom_to(start * e.scale(), e.scale_origin());
                 },
                 on_pinch_ended: move |_| pinch_end.set(None),
                 on_pointer_pressed: move |e| {
@@ -426,15 +433,7 @@ fn PhotoPage(file: Option<FileRef>, small: Option<PictureKey>, size: (i32, i32),
                         // A swipe over a picture that is not enlarged goes to the next one.
                         let moved = end.x - start.x;
                         if scale <= 1.01 && moved.abs() > 70.0 {
-                            ui().viewing.update(|viewing| {
-                                if let Some(viewing) = viewing {
-                                    match moved > 0.0 {
-                                        true => viewing.at = viewing.at.saturating_sub(1),
-                                        false if viewing.at + 1 < viewing.items.len() => viewing.at += 1,
-                                        false => {}
-                                    }
-                                }
-                            });
+                            step(if moved > 0.0 { -1 } else { 1 });
                         }
                         return;
                     }
@@ -831,6 +830,18 @@ pub fn FilePreview(id: String) -> Element {
     }
     let read = text.get();
     let as_document = kind == PreviewKind::Markdown && !source.get();
+    let open = blob.as_ref().map(|blob| {
+        let (document, bytes) = (document.clone(), blob.0.clone());
+        act(move || {
+            // Not every sender tells what a document is.
+            let mime = if kind == PreviewKind::Pdf { "application/pdf" } else { &document.mime };
+            if !host().open_file(&document.name, mime, bytes.clone()) {
+                save_document(&document, origin);
+            }
+        })
+    });
+    let whole = open.clone().filter(|_| kind == PreviewKind::Pdf);
+    let one_page = whole.clone().filter(|_| host().has_documents() && host().shows_one_page());
     let content = match (&blob, kind, &read) {
         (Some(_), PreviewKind::Markdown, Some(read)) if as_document => rsx! {
             ScrollViewer {
@@ -858,9 +869,8 @@ pub fn FilePreview(id: String) -> Element {
             let phone = ui().is_phone();
             rsx! { HostPlace { surface, viewer: phone } }
         }
-        (Some(blob), ..) => {
+        (Some(_), ..) => {
             let saved = document.clone();
-            let (opened, bytes) = (document.clone(), blob.0.clone());
             rsx! {
                 StackPanel {
                     vertical_alignment: VerticalAlignment::Center,
@@ -870,14 +880,8 @@ pub fn FilePreview(id: String) -> Element {
                         orientation: Orientation::Horizontal,
                         horizontal_alignment: HorizontalAlignment::Center,
                         spacing: 8.0,
-                        WordButton {
-                            text: "Open",
-                            icon: icons::OPEN,
-                            press: act(move || {
-                                if !host().open_file(&opened.name, &opened.mime, bytes.clone()) {
-                                    save_document(&opened, origin);
-                                }
-                            }),
+                        if let Some(open) = open {
+                            WordButton { text: "Open", icon: icons::OPEN, press: open }
                         }
                         WordButton { text: "Save", icon: icons::DOWNLOAD, look: "soft", press: act(move || save_document(&saved, origin)) }
                     }
@@ -950,6 +954,9 @@ pub fn FilePreview(id: String) -> Element {
                                 }),
                             }
                         }
+                        if let Some(open) = whole {
+                            IconButton { icon: icons::OPEN, tip: "Open outside", press: open }
+                        }
                         IconButton { icon: icons::DOWNLOAD, tip: "Save", press: act(move || save_document(&saved, origin)) }
                         if let Some((peer, message)) = origin {
                             IconButton {
@@ -972,6 +979,18 @@ pub fn FilePreview(id: String) -> Element {
                     background: color(p.accent_subtle),
                     padding: (16.0, 6.0),
                     { line(format!("Only the first {} are shown.", time::file_size(LONGEST_TEXT as i64)), Font::CAPTION, p.text_primary) }
+                }
+            }
+            if let Some(open) = one_page {
+                Border {
+                    Grid.row: 1,
+                    background: color(p.accent_subtle),
+                    padding: (16.0, 0.0, 4.0, 0.0),
+                    Grid {
+                        column_definitions: "*,Auto",
+                        { line("This is the first page.", Font::CAPTION, p.text_primary).vertical_alignment(VerticalAlignment::Center) }
+                        Decorator { Grid.column: 1, WordButton { text: "Open all pages", look: "link", press: open } }
+                    }
                 }
             }
             Decorator { Grid.row: 2, { content } }

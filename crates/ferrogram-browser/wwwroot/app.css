@@ -153,6 +153,7 @@ html, body {
     border: 0;
     background: #000;
     object-fit: contain;
+    transform-origin: 0 0;
 }
 
 iframe.layer {

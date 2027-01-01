@@ -53,6 +53,8 @@ extern "C" {
     fn draw_glyphs(id: u32, wanted: &str);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = hasDocuments)]
     fn has_documents() -> bool;
+    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = showsOnePage)]
+    fn shows_one_page() -> bool;
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = documentShow)]
     fn document_show(bytes: &[u8], x: f64, y: f64, width: f64, height: f64);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = documentMove)]
@@ -307,6 +309,10 @@ impl Host for Page {
     fn has_documents(&self) -> bool {
         has_documents()
     }
+    fn shows_one_page(&self) -> bool {
+        shows_one_page()
+    }
+
     fn document_show(&self, bytes: Rc<[u8]>, _mime: &str, [x, y, width, height]: [f64; 4]) {
         document_show(&bytes, x, y, width, height);
     }

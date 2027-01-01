@@ -445,6 +445,17 @@ try {
         await go("chat:Ada Lovett", 700);
         assert.equal((await swipe(300, 260, "11-phone-swipe-short")).replying, false, "a short swipe answers nothing");
         assert.equal((await swipe(300, 160, "11-phone-swipe-reply")).replying, true, "a swipe answers a message");
+        // Two fingers enlarge a photo.
+        assert.equal((await go("view:photo", 700)).viewing, true);
+        const fingers = (apart) => [{ x: 195 - apart, y: 400, id: 1 }, { x: 195 + apart, y: 400, id: 2 }];
+        await touch("touchStart", fingers(40).slice(0, 1));
+        await touch("touchStart", fingers(40));
+        for (const apart of [60, 80, 100, 120]) { await touch("touchMove", fingers(apart)); }
+        await until("the larger photo", ({ zoom }) => zoom > 2);
+        await touch("touchEnd", []);
+        await shoot("11-phone-pinch");
+        assert.equal((await state()).viewing, true, "lifting the fingers leaves the photo open");
+        await go("back");
         assert.equal((await swipe(100, 300, "11-phone-swipe-back")).chat, "", "a swipe goes back");
         // In the chats they go from folder to folder, and not further than the first one.
         const all = (await state()).folder;
