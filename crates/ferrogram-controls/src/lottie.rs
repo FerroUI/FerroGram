@@ -21,6 +21,10 @@ use std::rc::Rc;
 
 /// How deep groups and layers may lie in each other.
 const DEEPEST: usize = 24;
+/// The most work a frame may be: the corners of its lines, and some for each paint. Layers can be
+/// used many times in each other, so a small file can ask for a picture that never gets done.
+const MOST_WORK: usize = 16_000;
+const WORK_OF_PAINT: usize = 8;
 
 type Spot = [f64; 2];
 
@@ -815,6 +819,38 @@ fn settle(items: &mut [Item], outer: bool) {
     }
 }
 
+fn work_of_items(items: &[Item]) -> usize {
+    let work = |item: &Item| match item {
+        Item::Group(inner, _) => work_of_items(inner),
+        Item::Path(Track::Still(corners), _) => corners.len() / 6,
+        Item::Path(Track::Moving(keys), _) => keys.iter().map(|key| key.from.len() / 6).max().unwrap_or(0),
+        Item::Paint(_) => WORK_OF_PAINT,
+        Item::Ellipse(..) | Item::Rectangle(..) => 4,
+        Item::Trim { .. } => 1,
+    };
+    items.iter().map(work).fold(0, usize::saturating_add)
+}
+
+/// The work of layers with everything inside them. Each list is counted once, however often it is used.
+fn work_of(layers: &[Layer], known: &mut HashMap<*const Layer, usize>) -> usize {
+    let mut sum = 0_usize;
+    for layer in layers {
+        sum = sum.saturating_add(match &layer.content {
+            Content::Nothing => 1,
+            Content::Shapes(items) => work_of_items(items),
+            Content::Layers(inner) => match known.get(&inner.as_ptr()) {
+                Some(work) => *work,
+                None => {
+                    let work = work_of(inner, known);
+                    known.insert(inner.as_ptr(), work);
+                    work
+                }
+            },
+        });
+    }
+    sum
+}
+
 struct Reader<'a> {
     assets: HashMap<&'a str, &'a Value>,
     known: HashMap<&'a str, Rc<Vec<Layer>>>,
@@ -894,6 +930,9 @@ impl Animation {
         let assets = document.get("assets").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
         let assets = assets.iter().filter_map(|asset| Some((asset.get("id")?.as_str()?, asset))).collect();
         let layers = Reader { assets, known: HashMap::new() }.layers(&document, 0)?;
+        if work_of(&layers, &mut HashMap::new()) > MOST_WORK {
+            return None;
+        }
         let (width, height) = (field("w")?, field("h")?);
         let (first, last, rate) = (field("ip").unwrap_or(0.0), field("op")?, field("fr")?);
         let sound = width > 0.0 && height > 0.0 && last > first && rate >= 1.0;
@@ -1092,7 +1131,7 @@ fn color(rgb: &[f64], alpha: f64) -> Color {
 
 /// The colours of a gradient: places with three parts each, then places with an opacity each.
 fn gradient_stops(values: &[f64], count: usize) -> Vec<ImmutableGradientStop> {
-    let (colors, clear) = values.split_at((count * 4).min(values.len()));
+    let (colors, clear) = values.split_at(count.saturating_mul(4).min(values.len()));
     let colors: Vec<&[f64]> = colors.chunks_exact(4).collect();
     let clear: Vec<&[f64]> = clear.chunks_exact(2).collect();
     let read = |list: &[&[f64]], at: f64, part: usize| {
@@ -1179,9 +1218,10 @@ impl Line {
         if width <= 0.0 {
             return None;
         }
-        // The dashes of a pen count in its widths.
-        let dashes = (!self.dashes.is_empty()).then(|| {
-            let dashes: Vec<f64> = self.dashes.iter().map(|dash| dash.one(frame).max(0.0) / width).collect();
+        // The dashes of a pen count in its widths. Those too short to be seen make a whole line.
+        let dashes: Vec<f64> = self.dashes.iter().map(|dash| dash.one(frame).max(0.0)).collect();
+        let dashes = (dashes.iter().sum::<f64>() >= 1.0).then(|| {
+            let dashes: Vec<f64> = dashes.iter().map(|dash| dash / width).collect();
             let shift = self.shift.as_ref().map_or(0.0, |shift| shift.one(frame));
             Rc::new(ImmutableDashStyle::new(Some(&dashes), shift / width))
         });
@@ -1339,5 +1379,16 @@ mod tests {
         // A layer that contains itself.
         let round = r#"{"w":1,"h":1,"fr":60,"ip":0,"op":9,"assets":[{"id":"a","layers":[{"ty":0,"refId":"a"}]}],"layers":[{"ty":0,"refId":"a"}]}"#;
         assert!(Animation::read(round).is_none());
+        // Ten layers of ten layers of ten layers: a small file, and a million shapes.
+        let list = |name: &str| vec![format!(r#"{{"ty":0,"refId":"{name}"}}"#); 10].join(",");
+        let shape = r#"{"ty":4,"shapes":[{"ty":"el","s":{"k":[9,9]}},{"ty":"fl"}]}"#;
+        let document = |depth: usize| {
+            let mut assets = vec![format!(r#"{{"id":"0","layers":[{shape}]}}"#)];
+            assets.extend((1..depth).map(|at| format!(r#"{{"id":"{at}","layers":[{}]}}"#, list(&(at - 1).to_string()))));
+            format!(r#"{{"w":1,"h":1,"fr":60,"ip":0,"op":9,"assets":[{}],"layers":[{}]}}"#, assets.join(","), list(&(depth - 1).to_string()))
+        };
+        assert!(Animation::read(&document(2)).is_some());
+        assert!(Animation::read(&document(6)).is_none());
+        assert!(Animation::read(&document(20)).is_none());
     }
 }
