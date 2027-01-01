@@ -644,6 +644,7 @@ globalThis.ferrogramHost = {
         quietly(() => (count > 0 ? navigator.setAppBadge?.(count) : navigator.clearAppBadge?.())?.catch(() => {}));
     },
     playMessageSound: () => quietly(chime),
+    hasScreenKeyboard: () => matchMedia("(hover: none) and (pointer: coarse)").matches,
     setDark(dark) {
         document.documentElement.dataset.theme = dark ? "dark" : "light";
         // The bars of the browser around the page, whatever the system prefers.

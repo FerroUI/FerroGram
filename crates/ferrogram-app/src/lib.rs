@@ -27,6 +27,7 @@ mod widgets;
 
 pub use ui::{ui, Ui};
 
+use crate::common::color;
 use crate::shell::Shell;
 use ferrogram_client::client;
 use ferrogram_client::host::{host, Decoded};
@@ -37,7 +38,7 @@ use ferroui_base::media::fonts::EmbeddedFontCollection;
 use ferroui_base::media::{FontFallback, FontFamily, FontManagerOptions, UnicodeRange};
 use ferroui_base::utilities::UriRef;
 use ferroui_base::{ferro_class, ferro_class_info, ferro_impl_classes, instantiate, FerroObjectImpl, Ref};
-use ferroui_controls::{AppBuilder, Application, ApplicationImpl, ApplicationImplExt, Control, NewApplication, Window};
+use ferroui_controls::{AppBuilder, Application, ApplicationImpl, ApplicationImplExt, Control, NewApplication, TopLevel, Window};
 use ferroui_view::prelude::*;
 use ferroui_view::reactive::Owner;
 use std::cell::RefCell;
@@ -74,6 +75,19 @@ pub fn configure_ferrogram_fonts(builder: AppBuilder) -> AppBuilder {
             }]),
             ..FontManagerOptions::default()
         }))
+}
+
+/// What a window holds.
+#[component]
+fn Root() -> Element {
+    rsx! {
+        Border {
+            background: move || color(ui().theme.get().palette().window_bg),
+            // The page of the browser keeps clear of a notch and of rounded corners already.
+            with(|view| TopLevel::set_auto_safe_area_padding(view, false)),
+            Shell {}
+        }
+    }
 }
 
 /// The application of both hosts.
@@ -159,7 +173,7 @@ impl ApplicationImpl for FerroGramApp {
                     .height(860.0)
                     .min_width(300.0)
                     .min_height(280.0)
-                    .child(rsx! { Shell {} })
+                    .child(rsx! { Root {} })
                     .into_element()
                     .mount()
                     .cast::<Window>()
@@ -175,7 +189,7 @@ impl ApplicationImpl for FerroGramApp {
                 .detach();
             desktop.set_main_window(Some(window));
         } else if let Some(single) = lifetime.as_ref().and_then(|l| l.as_single_view_application_lifetime()) {
-            let root: Ref<Control> = owner.with(|| rsx! { Shell {} }.mount());
+            let root: Ref<Control> = owner.with(|| rsx! { Root {} }.mount());
             single.set_main_view(Some(root));
         }
         Self::parent_on_framework_initialization_completed(this);

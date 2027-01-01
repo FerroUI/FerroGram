@@ -206,6 +206,11 @@ impl PartialEq for Pen {
     }
 }
 
+/// Whether an input takes the focus by itself. A keyboard on the screen would cover the messages.
+fn types_at_once() -> bool {
+    !ui().is_phone() && !host().has_screen_keyboard()
+}
+
 impl Pen {
     fn text(&self) -> String {
         self.writing.with_untracked(|writing| writing.text.clone())
@@ -563,12 +568,11 @@ fn InputRow(pen: Pen, hint: String) -> Element {
                 input.set_caret_index(end as i32);
                 pen.caret.set_if_changed(end);
             }
-            if version.get_untracked() > 0 && !ui().is_phone() {
+            if version.get_untracked() > 0 && types_at_once() {
                 input.focus();
             }
         }
     });
-    let phone = ui().is_phone();
     let input = text_box()
         .class("bare")
         .node_ref(pen.input)
@@ -607,7 +611,7 @@ fn InputRow(pen: Pen, hint: String) -> Element {
                 ferroui_base::interactivity::RoutingStrategies::TUNNEL,
                 false,
             );
-            if !phone {
+            if types_at_once() {
                 focus_soon(input);
             }
         });

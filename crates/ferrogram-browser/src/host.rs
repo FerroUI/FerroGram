@@ -89,6 +89,8 @@ extern "C" {
     fn notify(title: &str, text: &str, tag: &str);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = setUnread)]
     fn set_unread(count: i32);
+    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = hasScreenKeyboard)]
+    fn has_screen_keyboard() -> bool;
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = setDark)]
     fn set_dark(dark: bool);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = playMessageSound)]
@@ -405,6 +407,9 @@ impl Host for Page {
     }
     fn set_unread(&self, count: i32) {
         set_unread(count);
+    }
+    fn has_screen_keyboard(&self) -> bool {
+        has_screen_keyboard()
     }
     fn set_dark(&self, dark: bool) {
         set_dark(dark);
