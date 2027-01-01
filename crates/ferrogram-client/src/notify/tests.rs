@@ -388,8 +388,22 @@ fn a_window_in_front_tells_it_itself() {
     scene.update(tl("updateDeleteChannelMessages").arg("channel_id", TEAM).arg("messages", vec![9]));
     assert_eq!(banner(), None, "the message is gone");
 
-    client.set(|settings| settings.in_app_banners = false);
+    // Its time begins when it is on the screen, and is not the time of the next one.
     scene.writes_in_team(news(10, in_team(), ADA, "Lunch?"));
+    let first = banner().expect("a banner");
+    scene.wait();
+    assert_eq!(banner(), Some(first.clone()), "not drawn yet");
+    client.banner_is_drawn(first.id);
+    scene.writes_in_team(news(11, in_team(), ADA, "Or dinner?"));
+    let second = banner().expect("a banner");
+    scene.wait();
+    assert_eq!(banner(), Some(second.clone()), "the newer one stays");
+    client.banner_is_drawn(second.id);
+    scene.wait();
+    assert_eq!(banner(), None);
+
+    client.set(|settings| settings.in_app_banners = false);
+    scene.writes_in_team(news(12, in_team(), ADA, "Lunch?"));
     assert_eq!(banner(), None);
 }
 

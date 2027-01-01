@@ -10,6 +10,7 @@ pub use pages::{AddExceptionPage, NotificationsPage, ReactionNotices, ScopePage,
 use crate::common::*;
 use ferrogram_client::{Banner, Target};
 use ferrogram_core::{NotifyPlace, NotifyScope, NotifySettings, Tone, FOREVER};
+use ferroui_base::media::MediaContext;
 use ferroui_controls::{Window, WindowState};
 
 /// Opens what the user chooses in a notification, and tells the client when the user is back.
@@ -187,22 +188,28 @@ fn open_section(section: Section) -> Act {
 
 // ---- The banner -----------------------------------------------------------------------------
 
+/// Runs something after the next pictures of the screen.
+fn after_pictures(count: u32, run: impl FnOnce() + 'static) {
+    MediaContext::instance().request_animation_frame(move |_| if count > 1 { after_pictures(count - 1, run) } else { run() });
+}
+
 /// A new message of another chat, above the one that is open. It goes by itself.
 #[component(rerender)]
 pub fn NewsBanner() -> Element {
     let banner = client().banner().get();
     let shown = use_signal(|| false);
     use_effect_with(banner.as_ref().map(|banner| banner.id), move |id: &Option<u64>| {
-        let moves = id.is_some() && !shown.get_untracked();
-        if id.is_none() {
-            shown.set(false);
-        } else if moves {
-            ferrogram_client::host::after(std::time::Duration::from_millis(20), move || {
-                if shown.is_alive() {
-                    shown.set(true);
-                }
-            });
+        let Some(id) = *id else { return shown.set(false) };
+        let drawn = move || after_pictures(3, move || client().banner_is_drawn(id));
+        if shown.get_untracked() {
+            return drawn();
         }
+        ferrogram_client::host::after(std::time::Duration::from_millis(20), move || {
+            if shown.is_alive() {
+                shown.set(true);
+            }
+            drawn();
+        });
     });
     let Some(banner) = banner else { return border().is_visible(false).into_element() };
     let p = theme().palette();

@@ -427,6 +427,10 @@ impl Client {
         let id = self.notifier.banners.get() + 1;
         self.notifier.banners.set(id);
         self.notifier.banner.set(Some(Banner { id, face: event.face, title, text, picture, target: event.target }));
+    }
+
+    /// Counts the time of a banner, from when it is on the screen: a slow device may take long for that.
+    pub fn banner_is_drawn(&self, id: u64) {
         let client = self.rc();
         after(BANNER, move || client.close_banner(id));
     }

@@ -457,6 +457,7 @@ try {
         await sleep(500);
         await shoot("21-banner-picture");
         // A press leads to the chat.
+        await drawn();
         await page.click(1160, 98);
         const opened = await until("the chat of the banner", ({ chat }) => chat === "Tatra weekend");
         assert.equal(opened.banner, "");
