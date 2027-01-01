@@ -172,6 +172,8 @@ pub struct Ui {
     pub unpinned: Signal<HashMap<PeerId, MessageId>>,
     /// A menu is open, which has to lie above what the system draws over the window.
     pub covered: Signal<u32>,
+    /// Grows when the user comes back to the window.
+    pub seen: Signal<u32>,
     writing: RefCell<HashMap<ThreadKey, Signal<Writing>>>,
     files: RefCell<HashMap<String, (Document, Option<(PeerId, MessageId)>)>>,
     pub documents: RefCell<Option<Rc<Documents>>>,
@@ -237,6 +239,7 @@ impl Ui {
                 flat: signal(BTreeSet::new()),
                 unpinned: signal(HashMap::new()),
                 covered: signal(0),
+                seen: signal(0),
                 writing: RefCell::default(),
                 files: RefCell::default(),
                 documents: RefCell::new(None),

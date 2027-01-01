@@ -435,10 +435,10 @@ version = "0.1.0"
 dependencies = [
  "ferrodock",
  "ferrogram-app",
+ "ferrogram-client",
+ "ferrogram-controls",
  "ferrogram-core",
- "ferrogram-dock",
  "ferrogram-mtproto",
- "ferrogram-theme",
  "ferroui-base",
  "ferroui-browser",
  "ferroui-controls",
@@ -486,6 +486,7 @@ dependencies = [
  "ferroui-base",
  "ferroui-controls",
  "ferroui-view",
+ "url",
 ]
 
 [[package]]
@@ -502,6 +503,7 @@ version = "0.1.0"
 dependencies = [
  "ferrogram-app",
  "ferrogram-client",
+ "ferrogram-controls",
  "ferrogram-mtproto",
  "ferroui-base",
  "ferroui-controls",

@@ -14,6 +14,7 @@ use ferroui_base::utilities::DateTime;
 #[component(rerender)]
 pub fn Dialogs() -> Element {
     let p = theme().palette();
+    let veil: NodeRef<Border> = use_hook(NodeRef::new);
     let Some(dialog) = ui().dialog.get() else { return border().is_visible(false).into_element() };
     let (width, height) = ui().size.get();
     let content = match dialog {
@@ -38,7 +39,6 @@ pub fn Dialogs() -> Element {
         Dialog::Pinned(thread) => rsx! { MessagesDialog { thread, pinned: true } },
         Dialog::Scheduled(thread) => rsx! { MessagesDialog { thread, pinned: false } },
     };
-    let veil: NodeRef<Border> = use_hook(NodeRef::new);
     let most = (width - 24.0).clamp(260.0, 440.0);
     rsx! {
         Grid {
@@ -858,6 +858,7 @@ fn InviteDialog(invite: ferrogram_client::Invite) -> Element {
 fn StickersDialog(id: i64, access_hash: i64) -> Element {
     let p = theme().palette();
     let set = use_signal(|| None::<(StickerSet, bool)>);
+    let target = use_hook(|| untrack(|| ui().current()));
     use_hook(move || {
         client().load_sticker_set(id, access_hash, move |loaded, installed| {
             if set.is_alive() {
@@ -868,7 +869,6 @@ fn StickersDialog(id: i64, access_hash: i64) -> Element {
     let Some((known, installed)) = set.get() else {
         return rsx! { Sheet { title: "Stickers", Decorator { height: 220.0, Spinner {} } } };
     };
-    let target = use_hook(|| untrack(|| ui().current()));
     let columns = if ui().is_phone() { 4 } else { 5 };
     let side = 78.0;
     let cells: Vec<Element> = known

@@ -162,6 +162,7 @@ fn VeilButton(icon: &'static str, tip: &'static str, press: Act, #[prop(default 
 
 #[component(rerender)]
 pub fn Viewer() -> Element {
+    let node: NodeRef<Grid> = use_hook(NodeRef::new);
     let Some(viewing) = ui().viewing.get() else { return border().is_visible(false).into_element() };
     let (width, height) = ui().size.get();
     let message = viewing.items.get(viewing.at).cloned();
@@ -220,7 +221,6 @@ pub fn Viewer() -> Element {
     let show = message.clone();
     let forwarded = message.clone();
     let saved = document.clone();
-    let node: NodeRef<Grid> = use_hook(NodeRef::new);
     rsx! {
         Grid {
             node_ref(node),
@@ -772,15 +772,15 @@ pub fn FilePreview(id: String) -> Element {
     let theme = theme();
     let p = theme.palette();
     let known = use_hook(|| ui().document(&id));
+    let source = use_signal(|| false);
+    let wrap = use_signal(|| false);
+    let size = use_signal(|| 13.0_f64);
+    let text = use_signal(|| None::<Rc<(String, bool)>>);
     let Some((document, origin)) = known else {
         return rsx! { Empty { icon: icons::FILE, title: "This file is no longer open" } };
     };
     let kind = document.preview_kind();
     let state = client().file(&document.file).get();
-    let source = use_signal(|| false);
-    let wrap = use_signal(|| false);
-    let size = use_signal(|| 13.0_f64);
-    let text = use_signal(|| None::<Rc<(String, bool)>>);
     let blob = state.blob().cloned();
     if text.with_untracked(Option::is_none) && matches!(kind, PreviewKind::Code | PreviewKind::Markdown) {
         if let Some(read) = blob.as_ref().and_then(|blob| read_text(&blob.0)) {

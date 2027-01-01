@@ -901,12 +901,14 @@ fn MemberPage(peer: PeerId, user: i64) -> Element {
         let may_ban = chat.creator || chat.admin.is_some_and(|rights| rights.ban_users);
         Some((member, may_promote, may_ban, chat.is_broadcast(), chat.forum))
     });
+    let rights = use_signal(|| match &known {
+        Some((member, ..)) if member.role == MemberRole::Admin => member.rights,
+        _ => AdminRights { add_admins: false, ..AdminRights::ALL },
+    });
+    let title = use_signal(|| known.as_ref().map(|(member, ..)| member.title.clone()).unwrap_or_default());
+    let limits = use_signal(Restrictions::default);
     let Some((member, may_promote, may_ban, broadcast, forum)) = known else { return border().into_element() };
     let admin = member.role == MemberRole::Admin;
-    let start_rights = if admin { member.rights } else { AdminRights { add_admins: false, ..AdminRights::ALL } };
-    let rights = use_signal(|| start_rights);
-    let title = use_signal(|| member.title.clone());
-    let limits = use_signal(Restrictions::default);
     let name = client().read(Part::CHATS, |store| store.peer_name(who));
     let owner = member.role == MemberRole::Owner;
 
@@ -1078,11 +1080,11 @@ fn PermissionsPage(peer: PeerId) -> Element {
 #[component(rerender)]
 fn EditPage(peer: PeerId) -> Element {
     let known = client().read(Part::CHATS, |store| store.chats.get(&peer).cloned());
-    let Some(chat) = known else { return border().into_element() };
-    let title = use_signal(|| chat.title.clone());
-    let about = use_signal(|| chat.about.clone());
-    let username = use_signal(|| chat.username.clone());
+    let title = use_signal(|| known.as_ref().map(|chat| chat.title.clone()).unwrap_or_default());
+    let about = use_signal(|| known.as_ref().map(|chat| chat.about.clone()).unwrap_or_default());
+    let username = use_signal(|| known.as_ref().map(|chat| chat.username.clone()).unwrap_or_default());
     let photo = use_signal(|| None::<PickedFile>);
+    let Some(chat) = known else { return border().into_element() };
     let (group, creator, has_photo) = (chat.is_group(), chat.creator, chat.photo.is_some());
     let before = (chat.title.clone(), chat.about.clone(), chat.username.clone());
     let look = face(peer);

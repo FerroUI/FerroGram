@@ -162,6 +162,9 @@ impl Client {
     /// Starts the clock, and the account that was signed in before.
     pub fn start(&self) {
         self.tick_later();
+        if self.is_demo() {
+            return;
+        }
         if self.net.session.borrow().authorized {
             self.start_live();
         } else {

@@ -26,7 +26,8 @@ pub use ui::{ui, Ui};
 use crate::shell::Shell;
 use ferrogram_client::client;
 use ferrogram_client::host::{host, Decoded};
-use ferrogram_controls::Pixels;
+use ferrogram_controls::{device_fonts, Pixels};
+use ferrogram_core::{PeerId, ThreadKey};
 use ferroui_base::media::fonts::EmbeddedFontCollection;
 use ferroui_base::media::{FontFallback, FontFamily, FontManagerOptions, UnicodeRange};
 use ferroui_base::utilities::UriRef;
@@ -37,52 +38,32 @@ use ferroui_view::reactive::Owner;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// Adds the fonts of the application: Inter for text, Noto Mono for code and Noto Color Emoji.
-/// Call it after `.with_inter_font()`.
+/// Adds the fonts of the application: Inter for text and Noto Mono for code. The fonts of the
+/// system have the rest, and in a browser [`device_fonts`]. Call it after `.with_inter_font()`.
 pub fn configure_ferrogram_fonts(builder: AppBuilder) -> AppBuilder {
     builder
         .configure_fonts(|manager| {
             ferroui_base::platform::register_assets(
                 "FerroGram.Fonts",
-                &[
-                    (
-                        "/Assets/NotoMono-Regular.ttf",
-                        include_bytes!(
-                            "../../../FerroUI/samples/EditorDemo.Browser/Assets/NotoMono-Regular.ttf"
-                        ),
-                    ),
-                    (
-                        "/Assets/NotoColorEmoji-Catalog.ttf",
-                        include_bytes!(
-                            "../../../FerroUI/samples/ControlCatalog/Assets/FallbackFonts/NotoColorEmoji-Catalog.ttf"
-                        ),
-                    ),
-                ],
+                &[(
+                    "/Assets/NotoMono-Regular.ttf",
+                    include_bytes!("../../../FerroUI/samples/EditorDemo.Browser/Assets/NotoMono-Regular.ttf"),
+                )],
             );
             manager.add_font_collection(Rc::new(EmbeddedFontCollection::new(
                 UriRef::parse_absolute("fonts:FerroGram").expect("valid font collection key"),
-                UriRef::parse_absolute("ferres://FerroGram.Fonts/Assets")
-                    .expect("valid font asset source"),
+                UriRef::parse_absolute("ferres://FerroGram.Fonts/Assets").expect("valid font asset source"),
             )));
+            if device_fonts::is_installed() {
+                manager.add_font_collection(device_fonts::collection());
+            }
         })
         .with(Rc::new(FontManagerOptions {
             default_family_name: Some("fonts:Inter#Inter".to_string()),
-            font_fallbacks: Some(vec![
-                FontFallback {
-                    font_family: FontFamily::parse("fonts:FerroGram#Noto Color Emoji")
-                        .expect("valid emoji font family"),
-                    unicode_range: UnicodeRange::parse(
-                        "U+200D, U+2795-2796, U+2B50, U+1F3FB-1F3FF, U+1F44C, U+1F466-1F46A, U+1F600, U+1F980",
-                    )
-                    .expect("valid emoji unicode range"),
-                },
-                FontFallback {
-                    font_family: FontFamily::parse("fonts:FerroGram#Noto Mono")
-                        .expect("valid mono fallback family"),
-                    unicode_range: UnicodeRange::parse("U+2500-257F, U+2580-259F")
-                        .expect("valid box-drawing unicode range"),
-                },
-            ]),
+            font_fallbacks: Some(vec![FontFallback {
+                font_family: FontFamily::parse("fonts:FerroGram#Noto Mono").expect("valid mono fallback family"),
+                unicode_range: UnicodeRange::parse("U+2500-257F, U+2580-259F").expect("valid box-drawing unicode range"),
+            }]),
             ..FontManagerOptions::default()
         }))
 }
@@ -144,6 +125,12 @@ impl ApplicationImpl for FerroGramApp {
             host().decode_image(bytes, side, Box::new(move |picture| done(picture.map(pixels))));
         })));
         host().on_files(Rc::new(composer::files_dropped));
+        host().on_seen(Rc::new(|| ui().seen.update(|times| *times += 1)));
+        host().on_notification(Rc::new(|tag| {
+            if let Ok(peer) = tag.parse() {
+                ui().open_chat(ThreadKey::chat(PeerId(peer)));
+            }
+        }));
 
         let owner = Owner::new_root();
         let app: Ref<FerroGramApp> = this.to_ref();

@@ -750,22 +750,6 @@ impl BigUint {
         res
     }
 
-    pub fn from_hex(hex: &str) -> Self {
-        let bytes = hex_decode(hex).expect("valid hex big integer");
-        Self::from_bytes_be(&bytes)
-    }
-
-    pub fn from_decimal(dec: &str) -> Self {
-        let mut acc = Self::zero();
-        for ch in dec.bytes() {
-            if !ch.is_ascii_digit() {
-                continue;
-            }
-            acc = acc.mul_u32(10).add_u32((ch - b'0') as u32);
-        }
-        acc
-    }
-
     pub fn to_bytes_be(&self) -> Vec<u8> {
         if self.limbs.is_empty() {
             return vec![0];
@@ -1252,21 +1236,6 @@ pub fn rsa_key_from_hex(n_hex: &str, e_hex: &str) -> RsaPublicKey {
         fingerprint: fp,
         n: BigUint::from_bytes_be(&n_bytes),
         e: BigUint::from_bytes_be(&e_bytes),
-    }
-}
-
-pub fn rsa_key_from_decimal(n_dec: &str, e_dec: &str) -> RsaPublicKey {
-    let n = BigUint::from_decimal(n_dec);
-    let e = BigUint::from_decimal(e_dec);
-    let mut tl = Vec::new();
-    tl.extend_from_slice(&tl_bytes_for_fingerprint(&n.to_bytes_be()));
-    tl.extend_from_slice(&tl_bytes_for_fingerprint(&e.to_bytes_be()));
-    let digest = sha1(&tl);
-    let fp = i64::from_le_bytes(digest[12..20].try_into().unwrap());
-    RsaPublicKey {
-        fingerprint: fp,
-        n,
-        e,
     }
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "ferrogram-core"
-description = "Core Telegram domain model, reactive workspace store, search index, sample PDF generator, and live Bot API / MTProto gateway bridge for FerroGram"
+description = "The model of FerroGram: chats, messages, text, drafts, search and the demo workspace"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

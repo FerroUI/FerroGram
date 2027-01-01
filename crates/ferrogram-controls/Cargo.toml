@@ -15,3 +15,4 @@ ferrogram-theme = { workspace = true }
 ferroui-base = { workspace = true }
 ferroui-controls = { workspace = true }
 ferroui-view = { workspace = true }
+url = { workspace = true }

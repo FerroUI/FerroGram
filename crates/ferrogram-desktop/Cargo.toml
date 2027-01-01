@@ -24,6 +24,9 @@ ferroui-progpu = { workspace = true }
 ferroui-progpu-integration = { workspace = true, features = ["progpu"] }
 ferroui-fonts-inter = { path = "../../FerroUI/src/FerroUI.Fonts.Inter", default-features = false }
 
+[dev-dependencies]
+ferrogram-controls = { workspace = true }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 ferroui-x11 = { workspace = true }
 ferroui-platform-integration = { workspace = true, features = ["x11"] }

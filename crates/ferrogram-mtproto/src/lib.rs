@@ -1,8 +1,5 @@
-//! `ferrogram-mtproto`: Pure-Rust Telegram MTProto 2.0 protocol, cryptographic engine,
-//! Layer 222 schema-driven TL codec, Obfuscated2 framing, and ISO/IEC 18004 QR Code generator.
-//!
-//! Designed for both native desktop (TCP port 443) and WebAssembly browser
-//! (`wss://*.web.telegram.org/apiws`) with zero native OpenSSL or heavy crypto crate bloat.
+//! The MTProto 2.0 protocol of Telegram in Rust: the exchange of keys, encrypted messages, the schema
+//! of layer 222, the obfuscated transport for TCP and web sockets, the second password and QR codes.
 
 pub mod build;
 pub mod client;

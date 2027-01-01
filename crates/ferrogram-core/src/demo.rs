@@ -583,7 +583,7 @@ fn add_private_talks(store: &mut Store, now: i64) {
     talk.say(MAYA, DAY + 3 * HOUR, "Could you check the notes for the release?");
     talk.say(DEMO_ME, DAY + 2 * HOUR, "Done, two small changes. The rest reads well.");
     talk.say(MAYA, DAY + HOUR, "").media = Some(voice(6030, &[523, 494, 440, 392, 440, 523], 3.6));
-    let trailer = talk.say(MAYA, 80 * MINUTE, "The film I told you about");
+    let trailer = talk.say(MAYA, 80 * MINUTE, "This is the film I told you about: Sintel, © Blender Foundation, CC BY 3.0. https://durian.blender.org/");
     let mut film = document(6031, "sintel-sample.mp4", "video/mp4", Vec::new());
     film.file = FileRef {
         key: "demo/sintel-sample.mp4".into(),
@@ -591,10 +591,10 @@ fn add_private_talks(store: &mut Store, now: i64) {
         dc: 0,
         size: 423_728,
     };
-    film.width = 854;
-    film.height = 364;
+    film.width = 640;
+    film.height = 360;
     film.duration = 12.0;
-    film.thumb = Some(picture("film-thumb", art::landscape(2, 427, 182)));
+    film.thumb = Some(picture("film-thumb", art::landscape(2, 480, 270)));
     film.kind = DocumentKind::Video { round: false };
     trailer.media = Some(Media::Document(film));
     talk.say(DEMO_ME, 70 * MINUTE, "Watching it tonight!");

@@ -297,6 +297,18 @@ impl TextView {
         instantiate(Self::construct())
     }
 
+    /// Whether the text of this view is one of those.
+    pub(crate) fn shows(&self, these: impl Fn(&str) -> bool) -> bool {
+        these(&self.body.borrow().text)
+    }
+
+    /// Lays the text out again, for fonts that have changed.
+    pub(crate) fn forget_layout(&self) {
+        self.measured.set(None);
+        self.invalidate_measure();
+        self.invalidate_visual();
+    }
+
     pub fn show(&self, body: &RichText, look: &TextLook, find: &str) {
         let same_body = *self.body.borrow() == *body;
         let same_look = self.look.borrow().as_ref() == Some(look);

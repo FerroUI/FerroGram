@@ -1,57 +1,100 @@
 # FerroGram
 
-**FerroGram** is a full-featured Telegram workstation built 100% in Rust with [**FerroUI**](https://github.com/wieslawsoltes/FerroUI) declarative UI (`rsx!`, `#[component(rerender)]`, fine-grained signals, hooks), **ProGPU** (WebGPU in the browser, native GPU on desktop), and a custom modern theme layered over **WinUI 3** (`ferroui-themes-winui`).
+A Telegram client written in Rust with [FerroUI](https://github.com/wieslawsoltes/FerroUI). It runs in the
+browser and on macOS, Linux and Windows, talks to Telegram directly and draws everything on the GPU.
 
-**Live Browser Version (GitHub Pages · ProGPU WebGPU + Brotli WASM):** https://ferroui.com/FerroGram/
+**Open it:** https://ferroui.com/FerroGram/ &nbsp;·&nbsp; **With the demo workspace:** https://ferroui.com/FerroGram/?demo=1
 
-## Showcase Highlights
+There is no server between the client and Telegram. The protocol, its encryption and the sign-in are part of
+this repository, and the session stays on the device.
 
-- **Declarative FerroUI (`ferroui-view`)**: Built end-to-end with `rsx!`, `#[component(rerender)]`, signals, hooks, and typed styles — zero XAML files required in application code.
-- **ProGPU-Only Rendering**: Strictly verified (`scripts/check-renderer.sh`) to link **ProGPU** with zero Skia, Vello, HarfBuzz, or wgpu in WebAssembly browser builds.
-- **Custom WinUI 3 Theme (`ferrogram-theme`)**: Five curated WinUI 3 palettes (*Cobalt Dark*, *Daylight Mica*, *AMOLED Obsidian*, *Emerald Graphite*, *High Contrast*) + *Normal/Compact* density bridging WinUI 3, FerroDock, TreeDataGrid, MarkdownTextBlock, PdfView, and FerroText dynamically.
-- **Multi-Pane `FerroDock` Workspace (`ferrogram-dock`)**: Drag-and-drop split docking, tabbed chats/documents, edge-pinned auto-hide tools, floating windows, and 4 one-click layout presets (*Telegram Classic*, *Developer IDE*, *PDF & Docs Studio*, *Focus Mode*).
-- **5 Extensive `TreeDataGrid` Views (`ferrogram-controls`)**:
-  1. Hierarchical **Chats & Supergroup Forum Topics** (`HierarchicalTreeDataGridSource` + custom WinUI avatar/badge templates + folder filters)
-  2. Sortable **Contacts Directory**
-  3. Hierarchical **Chat Inspector & Shared Files / PDFs / Code / Members**
-  4. **Global Full-Text Message & Artifact Search**
-  5. **Live ProGPU & Telegram Protocol Telemetry Log**
-- **FerroText Code Workbench (`ferrogram-code`)**: Declarative wrapper over `ferroui-edit::TextEditor` + bundled `ferroui-textmate` grammars (50+ languages), line numbers, word wrap, folding, theme sync, and direct **Send to Chat** publishing.
-- **Cross-Platform PDF Viewer (`ferrogram-pdf`)**: Uses native PDFium GPU (`ferroui-controls-pdf`) on desktop and a pure-Rust PDF 1.4 vector/text engine rendered natively via ProGPU `DrawingContext` in the browser — with zoom, outline bookmarks, page list, and full-text search highlights.
-- **Telegram Markdown & Live Split Studio (`ferrogram-markdown`)**: `MarkdownTextBlock` with GFM tables, alerts, task lists, spoilers, and TextMate code highlighting, plus a live side-by-side **FerroText ↔ MarkdownTextBlock** studio.
-- **Full Telegram Client UX + Live Bot API / MTProto Gateway (`ferrogram-core`)**: Instant zero-network workspace with interactive `@FerroBot` slash commands (`/help`, `/code`, `/pdf`, `/poll`, `/stats`), inline keyboards, polls, reactions, replies, editing, pinning, forwarding, scheduled messages, ProGPU voice waveforms & Voice Stage, plus live **Telegram Bot API** HTTPS connectivity (`getMe`, `getUpdates`, `sendMessage`).
+## Sign in
 
-## Workspace Crates
+Telegram asks every client for an API id of its own. Create one at https://my.telegram.org, under
+*API development tools*, and enter the `api_id` and the `api_hash` on the first page. Then scan the QR code
+with Telegram on a phone, or use a phone number or a bot token. Accounts with a second password are supported.
 
-| Crate | Purpose |
+The demo workspace needs no account: its people and messages are invented, and nothing of it leaves the device.
+
+## What it does
+
+| | |
 | :--- | :--- |
-| `crates/ferrogram-core` | Pure-Rust Telegram domain model, reactive store, search engine, PDF 1.4 generator, live Bot API transport |
-| `crates/ferrogram-theme` | Custom WinUI 3 design system (5 palettes, Compact density, Dock/TreeDataGrid/Markdown/PDF resource bridge) |
-| `crates/ferrogram-pdf` | Cross-platform declarative PDF viewer (PDFium + pure-Rust ProGPU vector canvas) |
-| `crates/ferrogram-code` | Declarative FerroText (`ferroui-edit` + `ferroui-textmate`) code workbench control |
-| `crates/ferrogram-markdown` | Declarative Telegram Markdown viewer & live FerroText split studio |
-| `crates/ferrogram-controls` | Reusable WinUI 3 Telegram controls (`AvatarBadge`, `AudioWaveformControl`, `MessageBubble`, `MessageComposer`, `ChatThreadView`, `PollCard`, `VoiceStagePanel`, and 5 `TreeDataGrid` panels) |
-| `crates/ferrogram-dock` | Reusable declarative `FerroDock` orchestrator bridging `DockControl` with `ComponentHost` panes |
-| `crates/ferrogram-app` | Main `FerroGramApp` composition root, WinUI 3 command bar, modals, and status bar |
-| `crates/ferrogram-desktop` | Native ProGPU desktop executable |
-| `crates/ferrogram-browser` | ProGPU WebGPU WebAssembly host packaged with Brotli-11 for GitHub Pages |
+| **Chats** | Folders, archive, pinned and muted chats, unread marks, drafts kept on all devices, search in all chats and in one |
+| **Messages** | Text with formatting, replies with quotes, edits, forwards, reactions, pins, links between messages, scheduled and silent messages |
+| **Media** | Photos and albums, video, voice messages with waveform and recording, music, files, stickers, GIFs, stories |
+| **More content** | Polls and quizzes, contacts, places, dice, checklists, previews of links, buttons and commands of bots |
+| **Groups and channels** | Topics, comments, members, administrators, permissions, slow mode, invite links, creation and editing |
+| **People** | Contacts, profiles, blocking, groups in common, reports |
+| **Settings** | Profile, notifications, privacy, devices, storage, appearance, folders, stickers |
+| **Previews** | Source code with colours, Markdown and PDF files open from the chat they are in |
 
-## Building & Running
+Two panels stand beside the chats: the list on the left, the details on the right. Each one is pinned, waits at
+the edge of the window or is hidden. Chats and documents open as tabs that can be moved, split and floated. On a
+phone the same views are shown one at a time.
+
+### What it does not do
+
+- Calls, group calls and live streams.
+- Secret chats, which exist only between two devices.
+- Mini apps, games and payments of bots. They are shown, and open in Telegram.
+- Moving stickers are shown as their still picture.
+- Posting stories. They can be watched and answered with a reaction.
+- In the browser, files above 500 MB.
+
+## Build
 
 ```bash
-# Run unit & component tests
-cargo test --workspace --exclude ferrogram-browser
+git clone --recurse-submodules https://github.com/FerroUI/FerroGram
+cd FerroGram
 
-# Run native ProGPU desktop app
-cargo run --profile fast-release -p ferrogram-desktop
+# The desktop
+cargo run --release -p ferrogram-desktop
 
-# Build ProGPU WebGPU browser bundle (with Brotli for GitHub Pages)
-source ~/browser-tools/env.sh
+# The site, in target/browser/ferrogram-browser
 FERROUI_BROWSER_WORKSPACE=$PWD FerroUI/scripts/build-browser.sh ferrogram-browser --brotli
+```
 
-# Verify strictly ProGPU-only dependency graph
+The tools for the browser are described in `FerroUI/docs/apps.md`. A build that has
+`FERROGRAM_API_ID` and `FERROGRAM_API_HASH` in its environment starts with the QR code.
+
+The address of the site takes the parameters `demo=1`, `theme=light` or `theme=dark`, `api_id` and `api_hash`.
+
+### Checks
+
+```bash
+cargo test --workspace --exclude ferrogram-browser -- --test-threads=1
 bash scripts/check-renderer.sh wasm32-unknown-emscripten
-
-# Run headless Chrome browser smoke test
 node tests/browser-smoke.mjs target/browser/ferrogram-browser
 ```
+
+`ferrogram-desktop --shot` draws any place of the interface to a picture without a window, for example:
+
+```bash
+cargo run --release -p ferrogram-desktop -- --shot chat.png --size=1440x900 --go=demo --go=chat:0 --go=info
+```
+
+## How it is made
+
+| Crate | What it is |
+| :--- | :--- |
+| `ferrogram-mtproto` | MTProto 2.0: the exchange of keys, encrypted messages, the schema, the second password, QR codes |
+| `ferrogram-core` | The model and its store, formatted text, search, and the demo workspace |
+| `ferrogram-client` | The client: connections, sign-in, updates, files and every action, on top of a `Host` |
+| `ferrogram-theme` | Colours, sizes and styles on the WinUI 3 theme |
+| `ferrogram-controls` | Avatars, pictures, message text, lists, icons, and glyphs drawn with the fonts of the device |
+| `ferrogram-dock` | The side panels and the tabs |
+| `ferrogram-code`, `ferrogram-markdown` | The previews of source code and Markdown |
+| `ferrogram-app` | The views |
+| `ferrogram-desktop`, `ferrogram-browser` | The two hosts: sockets, storage, files, sound, video and notifications |
+
+The views are declarative FerroUI components that read signals, so a change redraws only what shows it.
+ProGPU draws them with Metal, Vulkan, Direct3D or WebGPU. In the browser the site brings the letters of most
+European languages, and takes emoji and all other writing systems from the fonts of the device.
+
+Every push to `main` is tested and deployed by [the workflow](.github/workflows/ci.yml).
+
+## License
+
+MIT, see [LICENSE](LICENSE). Third-party parts are listed in [NOTICE.md](NOTICE.md). FerroGram is an independent
+client that uses the Telegram API. It is not made or endorsed by Telegram.

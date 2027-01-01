@@ -271,29 +271,6 @@ impl MtProtoClient {
         self.time_offset
     }
 
-    /// Forgets a query, so a late answer to it is dropped.
-    pub fn cancel_rpc(&mut self, req_id: u64) {
-        self.pending.retain(|_, pending| pending.req_id != req_id);
-    }
-
-    /// Updates `api_id` on an existing client and ensures `invokeWithLayer(initConnection(...))`
-    /// is sent on the next RPC call if the API ID changed.
-    pub fn set_api_id(&mut self, api_id: i32) {
-        if self.api_id != api_id {
-            self.api_id = api_id;
-            self.connection_initialized = false;
-        }
-    }
-
-    /// Returns Telegram server time in Unix seconds using the negotiated `time_offset`.
-    pub fn server_unix_secs(&self) -> i64 {
-        let local_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(1_767_139_200);
-        local_secs + (self.time_offset as i64)
-    }
-
     /// Drains all encrypted transport frames ready to be sent over WebSocket or TCP.
     pub fn drain_outbound(&mut self) -> Vec<Vec<u8>> {
         if !self.pending_acks.is_empty() && self.is_ready() {

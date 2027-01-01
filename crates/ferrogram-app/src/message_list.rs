@@ -2,7 +2,7 @@
 
 use crate::bubble::{ChatLook, MessageRow, NotePart, ServiceRow, UnreadRow};
 use crate::common::*;
-use ferrogram_client::host::after;
+use ferrogram_client::host::{after, host};
 use ferrogram_core::{thread_rows, Row};
 use ferroui_base::reactive::Subscription;
 use ferroui_base::Vector;
@@ -283,7 +283,7 @@ impl ListState {
 
     /// Tells the server what has been seen.
     fn read(&self, offset: f64, viewport: f64) {
-        let Some(panel) = self.panel.get() else { return };
+        let Some(panel) = self.panel.get().filter(|_| host().is_visible()) else { return };
         let (top, children) = (self.top(), panel.children());
         let shown = self.shown.borrow();
         let seen = (0..children.count().min(shown.len())).rev().find_map(|at| {
@@ -463,6 +463,16 @@ pub fn MessageList(look: ChatLook) -> Element {
         state
     });
 
+    let back = state.clone();
+    use_hook(move || {
+        effect(move || {
+            if ui().seen.get() > 0 {
+                if let Some((offset, _, viewport)) = back.height() {
+                    untrack(|| back.read(offset, viewport));
+                }
+            }
+        });
+    });
     let jump = state.clone();
     use_hook(move || {
         effect(move || {

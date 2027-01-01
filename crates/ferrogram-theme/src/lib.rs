@@ -375,6 +375,11 @@ fn classes() -> Vec<Ref<Style>> {
             .set(min_height, 0.0)
             .nested(bare_part(nesting().pointer_over()))
             .nested(bare_part(nesting().focus()))
+            // Its own button empties it, also without the focus.
+            .nested(
+                style(nesting().focus().template().of::<Button>().name("DeleteButton"))
+                    .set(ferroui_base::Visual::is_visible_property(), false),
+            )
             .build(),
         // A row of a menu with a view of its own, such as the quick reactions.
         style(of::<MenuItem>().class("own"))

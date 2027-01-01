@@ -9,6 +9,7 @@ pub mod sample_pdfs;
 pub mod store;
 pub mod text;
 pub mod time;
+pub mod voice;
 
 pub use model::*;
 pub use store::{presence_text, thread_rows, LoadedPart, Row, Store};

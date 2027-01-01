@@ -43,6 +43,10 @@ impl Default for LoginState {
     }
 }
 
+fn is_api_hash(hash: &str) -> bool {
+    hash.len() == 32 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 impl Client {
     /// The API id and hash the application was built with.
     fn built_in_credentials() -> Option<(i32, String)> {
@@ -86,13 +90,24 @@ impl Client {
         });
     }
 
+    /// Takes an API id and hash from outside, such as the address of the page. Those the user has
+    /// entered stay. It comes before the client starts.
+    pub fn suggest_credentials(&self, id: &str, hash: &str) {
+        let id = id.trim().parse::<i32>().unwrap_or(0);
+        if id > 0 && is_api_hash(hash) && !self.net.has_credentials() {
+            let mut session = self.net.session.borrow_mut();
+            session.api_id = id;
+            session.api_hash = hash.to_string();
+        }
+    }
+
     /// Takes the API id and hash the user entered.
     pub fn use_credentials(&self, id: &str, hash: &str) {
         let (id, hash) = (id.trim().parse::<i32>().unwrap_or(0), hash.trim());
         if id <= 0 {
             return self.login_failed("The api_id must be a number.");
         }
-        if hash.len() != 32 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        if !is_api_hash(hash) {
             return self.login_failed("The api_hash must have 32 characters.");
         }
         {

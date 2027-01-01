@@ -33,27 +33,27 @@ pub const ACCENTS: [Accent; 6] = [
 pub const WALLPAPERS: [Wallpaper; 5] = [
     Wallpaper {
         name: "Sky",
-        light: [0xFFCFE0EE, 0xFFDDE9F1, 0x50A9CBEA, 0x40B9DCCB],
+        light: [0xFFB4CEE4, 0xFFC9DDE9, 0x6094BDE6, 0x50A3D2BE],
         dark: [0xFF0D1620, 0xFF101C29, 0x302B6CA8, 0x223C4FA0],
     },
     Wallpaper {
         name: "Meadow",
-        light: [0xFFD3E5CF, 0xFFE3EBD2, 0x50A8D2A0, 0x45DAE3A0],
+        light: [0xFFBCD8B8, 0xFFD3E1BC, 0x6093C78C, 0x50CBD98A],
         dark: [0xFF0E1714, 0xFF121F19, 0x302F7D5C, 0x22668045],
     },
     Wallpaper {
         name: "Dusk",
-        light: [0xFFEEDCD5, 0xFFF0E4D6, 0x50EBB7A0, 0x40DDB5CC],
+        light: [0xFFE6C8BC, 0xFFEBD5BF, 0x60E5A58A, 0x50D5A3BE],
         dark: [0xFF181316, 0xFF211A1C, 0x30A0523F, 0x226B3B74],
     },
     Wallpaper {
         name: "Lilac",
-        light: [0xFFDDD9EF, 0xFFE8E2F1, 0x50BDB0E8, 0x40B3CDEA],
+        light: [0xFFCAC3E6, 0xFFD9D0EA, 0x60AA9BE2, 0x50A0C0E4],
         dark: [0xFF13121F, 0xFF1A182A, 0x30594BA8, 0x22386B9C],
     },
     Wallpaper {
         name: "Plain",
-        light: [0xFFE9EDF0, 0xFFE9EDF0, 0, 0],
+        light: [0xFFDCE3E9, 0xFFDCE3E9, 0, 0],
         dark: [0xFF0F141A, 0xFF0F141A, 0, 0],
     },
 ];

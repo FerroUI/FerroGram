@@ -6,13 +6,15 @@
 mod host;
 
 use ferrogram_app::{configure_ferrogram_fonts, tour, FerroGramApp};
+use ferrogram_client::host::after;
 use ferroui_base::logging::LogEventLevel;
-use ferroui_base::threading::Dispatcher;
+use ferroui_base::threading::{CancellationToken, Dispatcher};
 use ferroui_controls::AppBuilder;
 use ferroui_fonts_inter::AppBuilderExtension;
 use ferroui_progpu_integration::ProGpuApplicationExtensions;
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 fn base_builder() -> AppBuilder {
     configure_ferrogram_fonts(AppBuilder::configure::<FerroGramApp>().with_inter_font()).log_to_text_writer(
@@ -85,13 +87,15 @@ fn shot(path: &str, size: (f64, f64), places: &[&str]) -> Result<(), Box<dyn std
     window.set_width(size.0);
     window.set_height(size.1);
     window.show();
-    // Timers run while the dispatcher is given time.
+    // The event loop runs in slices, with a frame after each: that is what fires the timers.
     let settle = |milliseconds: u64| {
-        let end = std::time::Instant::now() + std::time::Duration::from_millis(milliseconds);
-        while std::time::Instant::now() < end {
-            Dispatcher::ui_thread().run_jobs(None);
+        let end = Instant::now() + Duration::from_millis(milliseconds);
+        while Instant::now() < end {
+            let slice = CancellationToken::new();
+            let over = slice.clone();
+            after(Duration::from_millis(8), move || over.cancel());
+            Dispatcher::ui_thread().main_loop(&slice);
             FerroHeadlessPlatform::force_render_timer_tick(1);
-            std::thread::sleep(std::time::Duration::from_millis(4));
         }
     };
     settle(200);
@@ -141,4 +145,39 @@ fn main() -> ExitCode {
     let software = arguments.iter().any(|argument| argument == "--software");
     let builder = with_platform(base_builder().use_progpu(), software);
     ExitCode::from(builder.start_with_classic_desktop_lifetime(&arguments) as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use ferrogram_controls::font_file::{font_file, FontFace, FontGlyph, GlyphPicture};
+    use ferroui_base::media::{FontSimulations, GlyphTypeface};
+
+    /// The renderer reads the fonts that are made of drawn glyphs.
+    #[test]
+    fn a_font_of_drawn_glyphs_is_read() {
+        let square = vec![(100, 0), (100, 900), (1000, 900), (1000, 0)];
+        let hole = vec![(300, 200), (800, 200), (800, 600), (300, 600)];
+        let glyphs = [
+            FontGlyph { advance: 1024, ..FontGlyph::default() },
+            FontGlyph { advance: 1100, outline: vec![square, hole], picture: None },
+            FontGlyph {
+                advance: 2400,
+                outline: Vec::new(),
+                picture: Some(GlyphPicture { left: 2, bottom: -10, png: vec![1, 2, 3] }),
+            },
+        ];
+        let face = FontFace { family: "Drawn", bold: false, characters: &[(0x4E00, 0x9FFF), (0x1F600, 0x1F63F)], pixels: 96 };
+        let file = font_file(&face, &glyphs);
+        let (_, fonts, _) = ferroui_progpu::create_standalone();
+        let typeface =
+            fonts.try_create_glyph_typeface_from_stream(&mut file.as_slice(), FontSimulations::None).expect("a typeface");
+        let face = GlyphTypeface::try_create(typeface, FontSimulations::None).expect("its tables are complete");
+        assert_eq!(face.family_name(), "Drawn");
+        assert_eq!(face.glyph_count(), 3);
+        assert_eq!(face.character_to_glyph_map().try_get_glyph(0x4E2D), Some(1));
+        assert_eq!(face.character_to_glyph_map().try_get_glyph(0x1F602), Some(1));
+        assert_eq!(face.character_to_glyph_map().try_get_glyph(0x41), None);
+        assert_eq!(face.try_get_horizontal_glyph_advance(2), Some(2400));
+        assert_eq!(face.metrics().design_em_height, 2048);
+    }
 }

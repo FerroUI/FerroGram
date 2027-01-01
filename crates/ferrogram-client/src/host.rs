@@ -156,12 +156,18 @@ pub trait Host {
     fn set_unread(&self, _count: i32) {}
     fn play_message_sound(&self) {}
 
+    /// Tells when the user opens a notification, with its tag.
+    fn on_notification(&self, _opened: Rc<dyn Fn(&str)>) {}
+
     fn utc_offset(&self) -> i64 {
         0
     }
+    /// Whether the user looks at the window.
     fn is_visible(&self) -> bool {
         true
     }
+    /// Tells when the user comes back to the window.
+    fn on_seen(&self, _seen: Rc<dyn Fn()>) {}
     /// The names of the device and of the system, for the list of sessions.
     fn device(&self) -> (String, String) {
         ("Computer".into(), "Unknown".into())
