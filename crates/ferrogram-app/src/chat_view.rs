@@ -119,7 +119,8 @@ fn TitleHead(thread: ThreadKey) -> Element {
         })
     });
     let phone = ui().is_phone();
-    let chats_hidden = ui().chats_place() != PanelPlace::Pinned;
+    // The strip at the edge has a button of its own.
+    let chats_hidden = ui().chats_place() == PanelPlace::Hidden;
     let info_shown = use_memo(move || {
         let ui = ui();
         let open = ui.info_place() == PanelPlace::Pinned || ui.right_open.get();

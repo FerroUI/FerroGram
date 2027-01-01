@@ -374,7 +374,7 @@ pub fn ChatsPage() -> Element {
                 if has_query {
                     SearchPage { query }
                 } else {
-                    ChatRows { folder }
+                    ChatRows { key: folder, folder }
                 }
             }
         }
@@ -466,6 +466,7 @@ pub fn PanelButtons(left: bool) -> Element {
     }
 }
 
+/// The chats of one folder. It is made once for a folder, so another one needs another key.
 #[component(rerender)]
 pub fn ChatRows(folder: i32) -> Element {
     let peers = use_memo(move || {

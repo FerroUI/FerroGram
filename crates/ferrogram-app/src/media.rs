@@ -476,7 +476,7 @@ pub fn SoundPart(message: MessageRef, document: Document, outgoing: bool) -> Ele
     let client = client();
     let mine = message.clone();
     let playing = use_memo(move || {
-        ui().playing.with(|playing| playing.as_ref().filter(|playing| playing.message == mine).map(|playing| playing.state))
+        ui().playing.with(|playing| playing.as_ref().filter(|playing| playing.message.is_same(&mine)).map(|playing| playing.state))
     });
     let playing = playing.get();
     let state = client.file(&document.file).get();
@@ -490,7 +490,7 @@ pub fn SoundPart(message: MessageRef, document: Document, outgoing: bool) -> Ele
     let pressed = message.clone();
     let seeker = message.clone();
     let seek = Seek(Rc::new(move |part: f64| {
-        let is_mine = ui().playing.with_untracked(|playing| playing.as_ref().is_some_and(|playing| playing.message == seeker));
+        let is_mine = ui().playing.with_untracked(|playing| playing.as_ref().is_some_and(|playing| playing.message.is_same(&seeker)));
         if is_mine {
             host().audio_seek(part * duration);
         } else {

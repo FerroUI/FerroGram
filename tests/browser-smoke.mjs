@@ -47,6 +47,9 @@ const until = async (what, holds, limit = 15000) => {
 const shoot = async (name) => {
     if (pictures) { await page.screenshot(path.join(pictures, `${name}.png`)); }
 };
+/** A part of the page as a picture, to see whether something changes there. */
+const look = async (x, y, width, height) =>
+    (await page.send("Page.captureScreenshot", { format: "png", clip: { x, y, width, height, scale: 1 } })).data;
 const resize = async (width, height, mobile = false) => {
     await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
     return until("the new size", ({ size }) => Math.abs(size[0] - width) < 2);
@@ -105,12 +108,23 @@ try {
         for (let at = 0; at < 4; at += 1) {
             await sleep(450);
             // Only the place of the sticker: elsewhere the cursor of the input blinks.
-            const clip = { x: 470, y: 450, width: 170, height: 170, scale: 1 };
-            const look = await page.send("Page.captureScreenshot", { format: "png", clip });
-            looks.add(look.data);
-            if (pictures) { fs.writeFileSync(path.join(pictures, `02-sticker-${at}.png`), Buffer.from(look.data, "base64")); }
+            const data = await look(470, 450, 170, 170);
+            looks.add(data);
+            if (pictures) { fs.writeFileSync(path.join(pictures, `02-sticker-${at}.png`), Buffer.from(data, "base64")); }
         }
         assert(looks.size > 1, "nothing moved in the chat");
+    });
+
+    await check("every folder shows its own chats", async () => {
+        const looks = new Map();
+        for (const folder of [2, 3, 4]) {
+            await go(`folder:${folder}`, 500);
+            // Only the rows: the name of the folder is above them.
+            looks.set(await look(72, 120, 300, 560), folder);
+            await shoot(`02-folder-${folder}`);
+        }
+        assert.equal(looks.size, 3, "the list stays as it is when the folder changes");
+        await go("folder:0");
     });
 
     await check("a message is sent, and the chat follows it", async () => {
@@ -181,6 +195,15 @@ try {
                 }
             }
         }
+        // A file in front belongs to the chat it was opened from.
+        await go("panel:right:edge", 500);
+        const chat = await look(1396, 0, 44, 260);
+        const file = await go("open:md", 800);
+        assert(file.documents > 1, JSON.stringify(file));
+        await shoot("04-right-edge-file");
+        assert.equal(await look(1396, 0, 44, 260), chat, "the strip at the edge changes with a file in front");
+        await go("panel:right:pinned");
+        await go("chat:0");
     });
 
     await check("the pages of the left panel", async () => {

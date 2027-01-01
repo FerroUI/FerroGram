@@ -448,6 +448,11 @@ impl Ui {
         }
     }
 
+    /// Whether there is a chat the information could be about. Without one its panel takes no room.
+    pub fn has_info(&self) -> bool {
+        self.chat.with(Option::is_some) || self.current().is_some() || !self.right.with(Vec::is_empty)
+    }
+
     pub fn place_chats(&self, place: PanelPlace) {
         self.left_open.set(false);
         client().set(|settings| settings.chats_panel = place);
@@ -710,7 +715,7 @@ impl Ui {
         let Some(document) = message.document() else { return };
         client().heard(message.peer, &[message.id]);
         if let Some(playing) = self.playing.get_untracked() {
-            if playing.message.id == message.id && playing.message.peer == message.peer && !playing.state.ended {
+            if playing.message.is_same(message) && !playing.state.ended {
                 host().audio_pause(playing.state.playing);
                 return;
             }
@@ -727,7 +732,7 @@ impl Ui {
     }
 
     fn play_when_ready(&self, message: MessageRef, file: Signal<ferrogram_client::FileState>, turn: u32) {
-        let wanted = self.playing.with_untracked(|playing| playing.as_ref().is_some_and(|p| p.message == message));
+        let wanted = self.playing.with_untracked(|playing| playing.as_ref().is_some_and(|p| p.message.is_same(&message)));
         if !wanted {
             return;
         }
@@ -743,7 +748,7 @@ impl Ui {
                     rate,
                     Box::new(move |state| {
                         let ui = ui();
-                        let same = ui.playing.with_untracked(|p| p.as_ref().is_some_and(|p| p.message == mine));
+                        let same = ui.playing.with_untracked(|p| p.as_ref().is_some_and(|p| p.message.is_same(&mine)));
                         if !same {
                             return;
                         }

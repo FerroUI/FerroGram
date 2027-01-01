@@ -498,7 +498,8 @@ fn Offers(pen: Pen) -> Element {
             };
             rsx! {
                 Button {
-                    key: index as i64,
+                    // The picture belongs to who is offered, and not to the place in the list.
+                    key: format!("{index}:{first}:{second}"),
                     class: "row",
                     height: 38.0,
                     corner_radius: Radius::CONTROL,

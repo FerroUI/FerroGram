@@ -224,7 +224,7 @@ fn Wide(documents: Rc<Documents>) -> Element {
         strip: Rc::new(|| rsx! { LeftStrip {} }),
     };
     let right = Panel {
-        place: memo(|_| place_of(ui().info_place())),
+        place: memo(|_| if ui().has_info() { place_of(ui().info_place()) } else { Place::Hidden }),
         width: memo(move |_| settings.with(|settings| settings.info_width)),
         least: 280.0,
         most: 460.0,
@@ -336,8 +336,11 @@ fn LeftStrip() -> Element {
 /// The pages of the information, at the edge.
 #[component(rerender)]
 fn RightStrip() -> Element {
-    let Some(key) = ui().current() else { return border().into_element() };
-    let peer = key.peer;
+    // A file in front has no chat: the panel keeps showing the one it was opened from.
+    let shown = ui().current().or(ui().chat.get()).map(|key| key.peer);
+    let Some(peer) = shown.or_else(|| ui().right.with(|pages| pages.first().map(|page| page.peer()))) else {
+        return border().into_element();
+    };
     let group = client().read(Part::CHATS, |store| store.chats.get(&peer).is_some_and(Chat::is_group));
     let show = move |page: RightPage| {
         act(move || ui().show_right(if page == RightPage::Info(peer) { vec![page] } else { vec![RightPage::Info(peer), page] }))

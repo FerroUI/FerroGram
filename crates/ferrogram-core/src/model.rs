@@ -695,6 +695,11 @@ impl MessageRef {
     pub fn new(message: Message) -> Self {
         Self(Rc::new(message))
     }
+
+    /// Whether both are one message, in whatever version.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.peer == other.peer && self.id == other.id
+    }
 }
 
 impl PartialEq for MessageRef {
@@ -1310,6 +1315,14 @@ pub fn initials(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_version_of_a_message_is_the_same_message() {
+        let message = MessageRef::new(Message::new(MessageId::server(7), PeerId::user(1), 0));
+        let edited = MessageRef::new(Message { edited: Some(5), ..(*message).clone() });
+        let other = MessageRef::new(Message { id: MessageId::server(8), ..(*message).clone() });
+        assert!(message != edited && message.is_same(&edited) && !message.is_same(&other));
+    }
 
     #[test]
     fn peer_ids_keep_their_kind_and_number() {

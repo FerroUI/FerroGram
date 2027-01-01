@@ -42,16 +42,33 @@ fn highlighter(dark: bool) -> Option<MarkdownCodeHighlighter> {
     }
 }
 
+/// The mark and the words of a line of a task list.
+fn task(line: &str) -> Option<(&'static str, &str)> {
+    let rest = line.strip_prefix("- ").or_else(|| line.strip_prefix("* "))?;
+    match rest.strip_prefix("[x] ").or_else(|| rest.strip_prefix("[X] ")) {
+        Some(words) => Some(("**✓**", words)),
+        None => rest.strip_prefix("[ ] ").map(|words| ("○", words)),
+    }
+}
+
 /// Turns hidden parts (`||text||`) and task lists into what every Markdown view shows. Fenced code
-/// stays as it is.
+/// stays as it is. A task is a line of its own with its mark, as an entry of a list would have a
+/// bullet beside the mark.
 pub fn normalize_telegram_markdown(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 32);
     let mut in_fence = false;
+    let mut in_tasks = false;
     for (idx, line) in input.lines().enumerate() {
         if idx > 0 {
             out.push('\n');
         }
         let trimmed = line.trim_start();
+        let found = if in_fence { None } else { task(trimmed) };
+        // The tasks are one paragraph, apart from what is before and after them.
+        if in_tasks != found.is_some() && !trimmed.is_empty() && idx > 0 {
+            out.push('\n');
+        }
+        in_tasks = found.is_some();
         if trimmed.starts_with("```") {
             in_fence = !in_fence;
             out.push_str(line);
@@ -62,21 +79,10 @@ pub fn normalize_telegram_markdown(input: &str) -> String {
             continue;
         }
         let line_owned: String;
-        let effective_line = if let Some(rest) = trimmed
-            .strip_prefix("- [x] ")
-            .or_else(|| trimmed.strip_prefix("- [X] "))
-            .or_else(|| trimmed.strip_prefix("* [x] "))
-            .or_else(|| trimmed.strip_prefix("* [X] "))
-        {
-            let indent_len = line.len() - trimmed.len();
-            line_owned = format!("{}- **✓** {rest}", &line[..indent_len]);
-            line_owned.as_str()
-        } else if let Some(rest) = trimmed
-            .strip_prefix("- [ ] ")
-            .or_else(|| trimmed.strip_prefix("* [ ] "))
-        {
-            let indent_len = line.len() - trimmed.len();
-            line_owned = format!("{}- ○ {rest}", &line[..indent_len]);
+        let effective_line = if let Some((mark, words)) = found {
+            let depth = (line.len() - trimmed.len()).div_ceil(2);
+            // Two spaces at the end keep the next task on a line of its own.
+            line_owned = format!("{}{mark} {}  ", "\u{2003}".repeat(depth), words.trim_end());
             line_owned.as_str()
         } else {
             line
@@ -137,9 +143,15 @@ mod tests {
         let src = "Hello ||secret|| world\n- [x] Ship ProGPU\n- [ ] Next sprint\n```rust\nlet x = a || b;\n// - [x] literal\n```";
         let out = normalize_telegram_markdown(src);
         assert!(out.contains("*`secret`*"));
-        assert!(out.contains("- **✓** Ship ProGPU"));
-        assert!(out.contains("- ○ Next sprint"));
+        assert!(out.contains("world\n\n**✓** Ship ProGPU  \n○ Next sprint  \n\n```rust"));
         assert!(out.contains("let x = a || b;"));
         assert!(out.contains("// - [x] literal"));
+    }
+
+    #[test]
+    fn tasks_are_lines_of_their_own() {
+        let src = "- plain\n- [x] One\n  - [ ] Inner\n\nAfter\n* [X] Two\n- plain";
+        let out = normalize_telegram_markdown(src);
+        assert_eq!(out, "- plain\n\n**✓** One  \n\u{2003}○ Inner  \n\nAfter\n\n**✓** Two  \n\n- plain");
     }
 }
