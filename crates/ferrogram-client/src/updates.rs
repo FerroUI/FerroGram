@@ -750,7 +750,7 @@ impl Client {
                 if update.flag("unconfirmed") {
                     let device = convert::text(update, "device");
                     let place = convert::text(update, "location");
-                    self.say(format!("New sign-in to your account: {device}, {place}"));
+                    self.say(format!("New login to your account: {device}, {place}"));
                 }
                 self.load_sessions();
             }

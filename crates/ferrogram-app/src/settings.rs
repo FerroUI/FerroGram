@@ -61,8 +61,8 @@ fn MainPage() -> Element {
     let demo = client().mode.get() == Mode::Demo;
     let leave = act(move || {
         let (title, text, yes) = match demo {
-            true => ("Leave the demo", "You come back to the sign-in page.", "Leave"),
-            false => ("Sign out", "This device forgets the account and its messages. They stay on Telegram.", "Sign out"),
+            true => ("Leave demo", "You will return to the login screen.", "Leave"),
+            false => ("Log out", "Your account and messages will be removed from this device. They stay on Telegram.", "Log out"),
         };
         ui().ask(title, text, yes, !demo, || client().sign_out());
     });
@@ -109,7 +109,7 @@ fn MainPage() -> Element {
                 Card {
                     StackPanel {
                         LinkRow { icon: icons::INFO, title: "About FerroGram", leads: true, press: open(Section::About) }
-                        LinkRow { icon: icons::EXIT, title: if demo { "Leave the demo" } else { "Sign out" }, danger: !demo, press: leave }
+                        LinkRow { icon: icons::EXIT, title: if demo { "Leave demo" } else { "Log out" }, danger: !demo, press: leave }
                     }
                 }
             }
@@ -151,9 +151,9 @@ fn ProfilePage() -> Element {
         }
     });
     let (note, ink) = match verdict.get() {
-        Some(Ok(())) => ("This name is free.".to_string(), p.success),
+        Some(Ok(())) => ("This username is available.".to_string(), p.success),
         Some(Err(error)) => (error, p.danger),
-        None => ("People can find you by this name without knowing your phone number.".to_string(), p.text_secondary),
+        None => ("People can find you by your username without knowing your phone number.".to_string(), p.text_secondary),
     };
     let phone = if user.phone.is_empty() { String::new() } else { format!("+{}", user.phone) };
     let before = (user.first_name.clone(), user.last_name.clone(), user.bio.clone());
@@ -181,7 +181,7 @@ fn ProfilePage() -> Element {
                 if has_photo {
                     Decorator {
                         horizontal_alignment: HorizontalAlignment::Center,
-                        WordButton { text: "Remove the picture", look: "link", press: act(|| client().delete_profile_photo()) }
+                        WordButton { text: "Remove photo", look: "link", press: act(|| client().delete_profile_photo()) }
                     }
                 }
                 Field { value: first, label: "First name", most: 64 }
@@ -233,8 +233,8 @@ fn NotificationsPage() -> Element {
             StackPanel {
                 Card {
                     StackPanel {
-                        SwitchRow { title: "Notifications", below: "Show new messages while the window is in the background", on, change }
-                        { device_switch("Show the text", "Otherwise only who wrote is shown", |s| s.notification_text, |s, on| s.notification_text = on) }
+                        SwitchRow { title: "Notifications", below: "Show new messages when the app is in the background", on, change }
+                        { device_switch("Message preview", "Show the message text in notifications", |s| s.notification_text, |s, on| s.notification_text = on) }
                         { device_switch("Sounds", "Play a sound for new messages", |s| s.sounds, |s, on| s.sounds = on) }
                     }
                 }
@@ -243,9 +243,9 @@ fn NotificationsPage() -> Element {
                         StackPanel {
                             margin: (14.0, 12.0),
                             spacing: 10.0,
-                            { words("The browser or the system does not let this application show notifications. Allow them there, then ask again.", Font::BODY - 0.5, p.text_primary) }
+                            { words("Notifications are blocked by your browser or system. Allow them there, then try again.", Font::BODY - 0.5, p.text_primary) }
                             WordButton {
-                                text: "Ask again",
+                                text: "Try again",
                                 look: "soft",
                                 press: act(move || host().notifications_allowed(true, Box::new(move |yes| {
                                     if allowed.is_alive() {
@@ -256,7 +256,7 @@ fn NotificationsPage() -> Element {
                         }
                     }
                 }
-                { words("Mute a single chat from its menu in the list.", Font::CAPTION, p.text_secondary).margin((12.0, 0.0)) }
+                { words("Right-click a chat in the list to mute it.", Font::CAPTION, p.text_secondary).margin((12.0, 0.0)) }
             }
         }
     }
@@ -301,12 +301,12 @@ fn PrivacyPage() -> Element {
             back: back(),
             StackPanel {
                 Card {
-                    title: "Who can see or do this",
-                    StackPanel { node_ref(target), { rows } }
+                    title: "Who can see my info",
+                    StackPanel { node_ref(target), { in_order(rows) } }
                 }
                 Card {
                     StackPanel {
-                        LinkRow { icon: icons::BLOCK, title: "Blocked people", value: blocked.to_string(), leads: true, press: open(Section::Blocked) }
+                        LinkRow { icon: icons::BLOCK, title: "Blocked users", value: blocked.to_string(), leads: true, press: open(Section::Blocked) }
                         LinkRow { icon: icons::DEVICES, title: "Devices", leads: true, press: open(Section::Sessions) }
                     }
                 }
@@ -321,20 +321,20 @@ fn BlockedPage() -> Element {
     let empty = blocked.is_empty();
     rsx! {
         Page {
-            title: "Blocked people",
+            title: "Blocked users",
             back: back(),
             if empty {
-                Empty { icon: icons::BLOCK, title: "Nobody is blocked", text: "Blocked people cannot write to you. Block somebody from the menu of their chat." }
+                Empty { icon: icons::BLOCK, title: "No blocked users", text: "Blocked users can't message you. You can block someone from their chat menu." }
             } else {
                 Card {
-                    note: "Press somebody to unblock them.",
+                    note: "Press a user to unblock them.",
                     StackPanel {
                         for peer in blocked {
                             PeerRow {
                                 key: peer.0,
                                 peer,
                                 press: PeerAction(Rc::new(|peer| {
-                                    let text = format!("{} will be able to write to you again.", client().chat_title(peer));
+                                    let text = format!("{} will be able to message you again.", client().chat_title(peer));
                                     ui().ask("Unblock", &text, "Unblock", false, move || client().block(peer, false));
                                 })),
                             }
@@ -367,20 +367,20 @@ fn DataPage() -> Element {
             back: back(),
             StackPanel {
                 Card {
-                    { device_switch("Download photos by themselves", "", |s| s.load_photos, |s, on| s.load_photos = on) }
+                    { device_switch("Download photos automatically", "", |s| s.load_photos, |s, on| s.load_photos = on) }
                 }
-                Card { title: "Download files by themselves", StackPanel { { sizes } } }
+                Card { title: "Download files automatically", StackPanel { { in_order(sizes) } } }
                 Card {
                     title: "Storage",
-                    note: "Files you opened are kept on this device and come from Telegram again when they are needed.",
+                    note: "Downloaded files are cached on this device. They stay in the Telegram cloud and can be downloaded again.",
                     StackPanel {
-                        LinkRow { icon: icons::FILE, title: "In use now", value: format!("{} in {} files", time::file_size(used as i64), kept), press: act(|| {}) }
+                        LinkRow { icon: icons::FILE, title: "Cache size", value: format!("{} in {} files", time::file_size(used as i64), kept), press: act(|| {}) }
                         LinkRow {
                             icon: icons::TRASH,
-                            title: "Forget the downloaded files",
-                            press: act(|| ui().ask("Forget the downloaded files?", "They stay on Telegram and are downloaded again when you open them.", "Forget", false, || {
+                            title: "Clear cache",
+                            press: act(|| ui().ask("Clear the cache?", "Files stay in the Telegram cloud and are downloaded again when you open them.", "Clear", false, || {
                                 host().cache_clear();
-                                client().say("The downloaded files were removed.");
+                                client().say("The cache was cleared.");
                             })),
                         }
                     }
@@ -438,7 +438,7 @@ fn ThemeTile(title: &'static str, dark: Option<bool>, chosen: bool, press: Act) 
                     clip_to_bounds: true,
                     border_thickness: 2.0,
                     border_brush: color(if chosen { p.accent } else { p.border_subtle }),
-                    UniformGrid { rows: 1, columns: halves, { parts } }
+                    UniformGrid { rows: 1, columns: halves, { in_order(parts) } }
                 }
                 { line(title, Font::CAPTION + 0.5, if chosen { p.accent_light } else { p.text_secondary }).horizontal_alignment(HorizontalAlignment::Center) }
             }
@@ -529,15 +529,15 @@ fn AppearancePage() -> Element {
                     }
                 }
                 Card {
-                    title: "Colour",
-                    StackPanel { orientation: Orientation::Horizontal, spacing: 8.0, margin: 12.0, { accents } }
+                    title: "Accent color",
+                    StackPanel { orientation: Orientation::Horizontal, spacing: 8.0, margin: 12.0, { in_order(accents) } }
                 }
                 Card {
-                    title: "Background of chats",
-                    UniformGrid { columns: 3, column_spacing: 10.0, row_spacing: 10.0, margin: 12.0, { wallpapers } }
+                    title: "Chat background",
+                    UniformGrid { columns: 3, column_spacing: 10.0, row_spacing: 10.0, margin: 12.0, { in_order(wallpapers) } }
                 }
                 Card {
-                    title: "Size of messages",
+                    title: "Message text size",
                     StackPanel {
                         margin: (14.0, 12.0),
                         spacing: 10.0,
@@ -549,7 +549,7 @@ fn AppearancePage() -> Element {
                             padding: (11.0, 7.0),
                             horizontal_alignment: HorizontalAlignment::Left,
                             FormattedText {
-                                body: ferrogram_core::text::parse_markup("This is how a message looks. **Strong**, __slanted__ and `code`."),
+                                body: ferrogram_core::text::parse_markup("This is how messages look. **Bold**, __italic__ and `code`."),
                                 look: sample_look,
                                 find: String::new(),
                             }
@@ -577,9 +577,9 @@ fn AppearancePage() -> Element {
                     }
                 }
                 Card {
-                    title: "Writing",
+                    title: "Keyboard",
                     StackPanel {
-                        { device_switch("Enter sends the message", "Shift and Enter starts a new line", |s| s.enter_sends, |s, on| s.enter_sends = on) }
+                        { device_switch("Send with Enter", "Use Shift+Enter for a new line", |s| s.enter_sends, |s, on| s.enter_sends = on) }
                     }
                 }
                 PanelsCard {}
@@ -594,8 +594,8 @@ fn PanelsCard() -> Element {
     let now = client().settings.with(|settings| (settings.chats_panel, settings.info_panel));
     let target: NodeRef<ferroui_controls::StackPanel> = use_hook(NodeRef::new);
     let word = |place: PanelPlace| match place {
-        PanelPlace::Pinned => "Beside the chat",
-        PanelPlace::AutoHide => "At the edge",
+        PanelPlace::Pinned => "Pinned",
+        PanelPlace::AutoHide => "Auto-hide",
         PanelPlace::Hidden => "Hidden",
     };
     let choose = move |left: bool, now: PanelPlace| {
@@ -614,7 +614,7 @@ fn PanelsCard() -> Element {
     rsx! {
         Card {
             title: "Panels",
-            note: "A panel at the edge leaves a narrow strip that opens it over the chat. A hidden one opens from the buttons above the chat.",
+            note: "Pinned panels stay beside the chat. Auto-hide leaves a narrow strip at the edge that opens the panel over the chat. Hidden panels open from the buttons above the chat.",
             StackPanel {
                 node_ref(target),
                 LinkRow { icon: icons::PANEL_LEFT, title: "Chats", value: word(now.0), press: choose(true, now.0) }
@@ -654,9 +654,9 @@ fn FoldersPage() -> Element {
             back: back(),
             StackPanel {
                 if count > 0 {
-                    Card { StackPanel { { rows } } }
+                    Card { StackPanel { { in_order(rows) } } }
                 } else {
-                    { words("Folders keep chats of one kind together, such as work or family. They appear beside the list of chats.", Font::BODY, p.text_secondary).margin((12.0, 0.0, 12.0, 14.0)) }
+                    { words("Create folders for different groups of chats and switch between them from the side bar.", Font::BODY, p.text_secondary).margin((12.0, 0.0, 12.0, 14.0)) }
                 }
                 WordButton { text: "New folder", icon: icons::PLUS, look: "soft", wide: true, press: act(|| ui().push_left(LeftPage::Folder(0))) }
             }
@@ -686,14 +686,14 @@ pub fn FolderPage(id: i32) -> Element {
     };
     let kinds = vec![
         switch("Contacts", |f| f.contacts, |f, on| f.contacts = on),
-        switch("Other people", |f| f.non_contacts, |f, on| f.non_contacts = on),
+        switch("Non-contacts", |f| f.non_contacts, |f, on| f.non_contacts = on),
         switch("Groups", |f| f.groups, |f, on| f.groups = on),
         switch("Channels", |f| f.channels, |f, on| f.channels = on),
         switch("Bots", |f| f.bots, |f, on| f.bots = on),
     ];
     let without = vec![
-        switch("Muted chats", |f| f.exclude_muted, |f, on| f.exclude_muted = on),
-        switch("Chats without new messages", |f| f.exclude_read, |f, on| f.exclude_read = on),
+        switch("Muted", |f| f.exclude_muted, |f, on| f.exclude_muted = on),
+        switch("Read", |f| f.exclude_read, |f, on| f.exclude_read = on),
         switch("Archived chats", |f| f.exclude_archived, |f, on| f.exclude_archived = on),
     ];
     let words = query.get();
@@ -713,7 +713,7 @@ pub fn FolderPage(id: i32) -> Element {
         ui().pop_left();
     });
     let remove = act(move || {
-        ui().ask("Delete the folder", "The chats in it stay.", "Delete", true, move || {
+        ui().ask("Delete folder", "The chats in this folder will not be deleted.", "Delete", true, move || {
             client().delete_folder(id);
             if ui().folder.get_untracked() == id {
                 ui().folder.set(0);
@@ -727,10 +727,10 @@ pub fn FolderPage(id: i32) -> Element {
             back: back(),
             StackPanel {
                 Decorator { margin: (0.0, 0.0, 0.0, 14.0), Field { value: title, label: "Name", focus: fresh, most: 12 } }
-                Card { title: "It holds all", StackPanel { { kinds } } }
-                Card { title: "But not", StackPanel { { without } } }
+                Card { title: "Included chat types", StackPanel { { in_order(kinds) } } }
+                Card { title: "Excluded chats", StackPanel { { in_order(without) } } }
                 Card {
-                    title: "And these chats",
+                    title: "Included chats",
                     StackPanel {
                         Decorator { margin: 10.0, SearchField { value: query, hint: "Search chats" } }
                         for peer in chats {
@@ -754,7 +754,7 @@ pub fn FolderPage(id: i32) -> Element {
                     spacing: 8.0,
                     WordButton { text: "Save", wide: true, enabled: has_any && title.with(|title| !title.trim().is_empty()), press: save }
                     if !fresh {
-                        WordButton { text: "Delete the folder", look: "danger", wide: true, press: remove }
+                        WordButton { text: "Delete folder", look: "danger", wide: true, press: remove }
                     }
                 }
             }
@@ -780,10 +780,11 @@ fn SessionsPage() -> Element {
                 key: hash,
                 class: "row",
                 corner_radius: 0.0,
-                is_enabled: !current,
+                is_hit_test_visible: !current,
+                focusable: !current,
                 on_click: move |_| {
-                    let text = format!("{name} will be signed out.");
-                    ui().ask("End this session", &text, "End", true, move || client().end_session(hash));
+                    let text = format!("{name} will be logged out.");
+                    ui().ask("Terminate session", &text, "Terminate", true, move || client().end_session(hash));
                 },
                 Grid {
                     column_definitions: "Auto,*",
@@ -820,15 +821,15 @@ fn SessionsPage() -> Element {
                     Spinner {}
                 }
                 if !mine.is_empty() {
-                    Card { title: "This device", StackPanel { { mine } } }
+                    Card { title: "This device", StackPanel { { in_order(mine) } } }
                 }
                 if others > 0 {
-                    Card { title: "Other devices", note: "Press a device to sign it out.", StackPanel { { rest } } }
+                    Card { title: "Other devices", note: "Press a device to log it out.", StackPanel { { in_order(rest) } } }
                     WordButton {
-                        text: "Sign out all other devices",
+                        text: "Terminate all other sessions",
                         look: "danger",
                         wide: true,
-                        press: act(|| ui().ask("Sign out all other devices?", "Only this device stays signed in.", "Sign out", true, || client().end_other_sessions())),
+                        press: act(|| ui().ask("Terminate all other sessions?", "Only this device will stay logged in.", "Log out", true, || client().end_other_sessions())),
                     }
                 }
             }
@@ -888,7 +889,7 @@ fn StickersPage() -> Element {
             if empty {
                 Empty { icon: icons::STICKER, title: "No sticker sets", text: "Press a sticker in a chat to add its set." }
             } else {
-                Card { StackPanel { { rows } } }
+                Card { StackPanel { { in_order(rows) } } }
             }
         }
     }
@@ -926,15 +927,15 @@ fn AboutPage() -> Element {
                 }
                 {
                     words(
-                        "An independent client for Telegram, written in Rust with FerroUI. It talks to Telegram directly, without a server in between. Your keys and your messages stay on this device.",
+                        "An independent client for Telegram, written in Rust with FerroUI. It connects directly to Telegram with no server in between. Your keys and messages stay on this device.",
                         Font::BODY,
                         p.text_secondary,
                     )
                     .text_alignment(TextAlignment::Center)
                     .margin((10.0, 0.0, 10.0, 18.0))
                 }
-                Card { StackPanel { { links } } }
-                { words("FerroGram is not made by Telegram and uses its public interface for third-party clients.", Font::CAPTION, p.text_tertiary).margin((12.0, 0.0)) }
+                Card { StackPanel { { in_order(links) } } }
+                { words("FerroGram is not affiliated with Telegram. It uses the official Telegram API for third-party apps.", Font::CAPTION, p.text_tertiary).margin((12.0, 0.0)) }
             }
         }
     }

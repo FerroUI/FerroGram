@@ -61,7 +61,7 @@ fn row_look(store: &Store, peer: PeerId, folder: i32, now: i64) -> Option<RowLoo
             (!photo.spoiler).then(|| PictureKey::new(bytes, 64))
         });
     Some(RowLook {
-        title: store.peer_name(peer),
+        title: store.title(peer),
         kind: match chat.kind {
             ChatKind::Channel => icons::CHANNEL,
             ChatKind::Group | ChatKind::Supergroup if chat.forum => icons::HASH,
@@ -113,7 +113,7 @@ pub fn ChatRow(peer: PeerId, folder: i32) -> Element {
     rsx! {
         Button {
             node_ref(row),
-            class: if active { "accent" } else { "row" },
+            class: if active { "main" } else { "row" },
             padding: 0.0,
             min_height: 0.0,
             height: ROW - 2.0,
@@ -232,7 +232,7 @@ pub fn chat_menu(peer: PeerId, folder: i32) -> Vec<Entry> {
     let (muted, archived, unread) = (chat.is_muted(now), chat.archived, chat.has_unread());
     let mut entries = Vec::new();
     if !ui().is_phone() {
-        entries.push(entry(icons::OPEN, "Open in a new tab", move || ui().open_in_tab(ThreadKey::chat(peer))));
+        entries.push(entry(icons::OPEN, "Open in new tab", move || ui().open_in_tab(ThreadKey::chat(peer))));
         entries.push(Entry::Line);
     }
     entries.push(entry(icons::PIN, if pinned { "Unpin" } else { "Pin to the top" }, move || {
@@ -260,7 +260,7 @@ pub fn chat_menu(peer: PeerId, folder: i32) -> Vec<Entry> {
         move || crate::common::client().mark_unread(peer, !unread),
     ));
     if peer != store.self_peer() {
-        entries.push(entry(icons::ARCHIVE, if archived { "Move out of the archive" } else { "Archive" }, move || {
+        entries.push(entry(icons::ARCHIVE, if archived { "Unarchive" } else { "Archive" }, move || {
             crate::common::client().archive(peer, !archived)
         }));
     }
@@ -290,7 +290,7 @@ pub fn mute_entries(peer: PeerId) -> Vec<Entry> {
         until("For 1 hour", 3600),
         until("For 8 hours", 8 * 3600),
         until("For 2 days", 2 * 86_400),
-        entry(icons::BELL_OFF, "Until I turn it on", move || client().mute(peer, FOREVER)),
+        entry(icons::BELL_OFF, "Until I turn it back on", move || client().mute(peer, FOREVER)),
     ]
 }
 
@@ -302,23 +302,23 @@ pub fn removal_entries(peer: PeerId) -> Vec<Entry> {
     let client = client();
     let store = client.store.borrow();
     let Some(chat) = store.chats.get(&peer) else { return Vec::new() };
-    let title = store.peer_name(peer);
+    let title = store.title(peer);
     let mut entries = Vec::new();
     if !chat.is_broadcast() {
         let title = title.clone();
         let for_all = (peer.is_user() && peer != store.self_peer()).then(|| format!("Also delete for {title}"));
-        entries.push(danger(icons::TRASH, "Clear the history", move || {
+        entries.push(danger(icons::TRASH, "Clear history", move || {
             let text = format!("All messages of \u{201c}{title}\u{201d} will be deleted. This cannot be undone.");
-            ui().ask_with("Clear the history", &text, "Clear", for_all.clone(), move |all| {
+            ui().ask_with("Clear history", &text, "Clear", for_all.clone(), move |all| {
                 crate::common::client().clear_history(peer, all)
             });
         }));
     }
     if chat.kind != ChatKind::Saved {
         let (word, question) = match chat.kind {
-            ChatKind::Channel => ("Leave the channel", "You will no longer receive its posts."),
-            ChatKind::Group | ChatKind::Supergroup => ("Leave the group", "You will no longer receive its messages."),
-            _ => ("Delete the chat", "The chat and its messages will be deleted. This cannot be undone."),
+            ChatKind::Channel => ("Leave channel", "You will no longer receive its posts."),
+            ChatKind::Group | ChatKind::Supergroup => ("Leave group", "You will no longer receive its messages."),
+            _ => ("Delete chat", "The chat and its messages will be deleted. This cannot be undone."),
         };
         let for_all = peer.is_user().then(|| format!("Also delete for {title}"));
         let icon = if peer.is_user() { icons::TRASH } else { icons::EXIT };
@@ -447,7 +447,7 @@ pub fn PanelButtons(left: bool) -> Element {
             if !narrow {
                 IconButton {
                     icon: icons::PIN,
-                    tip: if pinned { "Unpin: keep this panel at the edge" } else { "Pin this panel beside the chat" },
+                    tip: if pinned { "Unpin this panel" } else { "Pin this panel beside the chat" },
                     active: pinned,
                     press: act(move || set(if pinned { PanelPlace::AutoHide } else { PanelPlace::Pinned })),
                 }
@@ -478,9 +478,9 @@ pub fn ChatRows(folder: i32) -> Element {
             rsx! { Spinner {} }
         } else {
             let (title, text) = match folder {
-                FOLDER_ALL => ("No chats yet", "Find a person or a group with the search above, or start a new chat."),
-                FOLDER_ARCHIVE => ("The archive is empty", "Chats you archive are kept here."),
-                _ => ("Nothing in this folder", "Add chats to it from their menu, or change the folder in the settings."),
+                FOLDER_ALL => ("No chats yet", "Search for people and groups above, or start a new chat."),
+                FOLDER_ARCHIVE => ("The archive is empty", "Archived chats appear here."),
+                _ => ("This folder is empty", "Right-click a chat to add it, or edit the folder in Settings."),
             };
             rsx! { Empty { icon: if folder == FOLDER_ARCHIVE { icons::ARCHIVE } else { icons::CHAT }, title, text } }
         };
@@ -514,7 +514,7 @@ fn AboveChats() -> Element {
         let now = client().minute.get();
         client().read(Part::CHATS, |store| {
             let chats = store.chat_list(FOLDER_ARCHIVE, now);
-            let names: Vec<String> = chats.iter().take(3).map(|peer| store.peer_name(*peer)).collect();
+            let names: Vec<String> = chats.iter().take(3).map(|peer| store.title(*peer)).collect();
             (chats.len(), names.join(", "), store.folder_unread(FOLDER_ARCHIVE, now).0)
         })
     });
@@ -574,7 +574,7 @@ fn StoryButton(peer: PeerId) -> Element {
             width: 66.0,
             height: 78.0,
             corner_radius: Radius::SURFACE,
-            ToolTip.tip: "Play the stories",
+            ToolTip.tip: "View stories",
             on_click: move |_| ui().story.set(Some((peer, 0))),
             StackPanel {
                 spacing: 5.0,
@@ -600,7 +600,8 @@ pub fn ArchivePage() -> Element {
 
 #[component(rerender)]
 fn SearchPage(query: Signal<String>) -> Element {
-    let found = use_signal(SearchResult::default);
+    // Nothing until the first answer.
+    let found = use_signal(|| None::<SearchResult>);
     let turn = use_hook(|| Rc::new(std::cell::Cell::new(0_u32)));
     let asked = turn.clone();
     use_effect_with(query.get(), move |text: &String| {
@@ -615,16 +616,16 @@ fn SearchPage(query: Signal<String>) -> Element {
             }
             client().search_everywhere(&text, move |result| {
                 if turn.get() == mine && found.is_alive() {
-                    found.set(result);
+                    found.set(Some(result));
                 }
             });
         });
     });
     let p = theme().palette();
-    let result = found.get();
+    let Some(result) = found.get() else { return rsx! { Spinner {} } };
     let nothing = result.peers.is_empty() && result.global.is_empty() && result.messages.is_empty();
     if nothing {
-        return if result.loading || found.with(|found| *found == SearchResult::default()) && query.with(|q| q.trim().len() == 1) {
+        return if result.loading {
             rsx! { Spinner {} }
         } else {
             rsx! { Empty { icon: icons::SEARCH, title: "Nothing found", text: "Try a name, a username or a word from a message." } }
@@ -645,7 +646,7 @@ fn SearchPage(query: Signal<String>) -> Element {
                     }
                 }
                 if !result.global.is_empty() {
-                    { strong("Everywhere on Telegram", Font::CAPTION, p.accent_light).margin((10.0, 10.0, 10.0, 6.0)) }
+                    { strong("Global search", Font::CAPTION, p.accent_light).margin((10.0, 10.0, 10.0, 6.0)) }
                     for peer in result.global.iter().take(20).copied() {
                         PeerRow { key: peer.0, peer, press: PeerAction(Rc::new(|peer| ui().open_peer(peer))) }
                     }
@@ -669,7 +670,7 @@ fn SearchPage(query: Signal<String>) -> Element {
 pub fn FoundMessage(message: MessageRef, text: String, #[prop(default = false)] named: bool) -> Element {
     let p = theme().palette();
     let now = client().minute.get();
-    let (chat, sender) = client().read(Part::CHATS, |store| (store.peer_name(message.peer), store.sender_name(&message)));
+    let (chat, sender) = client().read(Part::CHATS, |store| (store.title(message.peer), store.sender_name(&message)));
     let title = if named { chat } else { sender.clone() };
     let peer = if named { message.peer } else { message.sender.unwrap_or(message.peer) };
     let excerpt = excerpt(&message.summary(), &text);

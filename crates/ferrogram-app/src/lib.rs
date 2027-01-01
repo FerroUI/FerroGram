@@ -16,6 +16,7 @@ mod message_list;
 mod people;
 mod settings;
 mod shell;
+pub mod tour;
 mod ui;
 mod viewer;
 mod widgets;

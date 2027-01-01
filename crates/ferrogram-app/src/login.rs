@@ -133,7 +133,7 @@ fn other(text: &str, press: impl Fn() + 'static) -> Element {
 }
 
 fn demo_button() -> Element {
-    other("Look at the demo first", || client().open_demo())
+    other("Try the demo", || client().open_demo())
 }
 
 #[component(rerender)]
@@ -161,12 +161,12 @@ fn CredentialsForm() -> Element {
     let steps = vec![
         number("1", "Open my.telegram.org and sign in with your phone number."),
         number("2", "Choose \u{201C}API development tools\u{201D} and create an application."),
-        number("3", "Copy its api_id and api_hash here. They stay on this device."),
+        number("3", "Enter your api_id and api_hash below. They are stored only on this device."),
     ];
     rsx! {
         StackPanel {
-            Head { title: "Welcome to FerroGram", text: "Telegram asks every application for a key of its own. You need it once." }
-            StackPanel { spacing: 10.0, margin: (0.0, 0.0, 0.0, 6.0), { steps } }
+            Head { title: "Welcome to FerroGram", text: "Telegram requires every app to use its own API key. You only need to do this once." }
+            StackPanel { spacing: 10.0, margin: (0.0, 0.0, 0.0, 6.0), { in_order(steps) } }
             Decorator {
                 horizontal_alignment: HorizontalAlignment::Center,
                 margin: (0.0, 0.0, 0.0, 12.0),
@@ -175,7 +175,7 @@ fn CredentialsForm() -> Element {
             StackPanel {
                 spacing: 12.0,
                 Field { value: id, label: "api_id", hint: "1234567", most: 12 }
-                Field { value: hash, label: "api_hash", hint: "32 letters and digits", most: 40, enter: Some(go.clone()) }
+                Field { value: hash, label: "api_hash", hint: "32 characters", most: 40, enter: Some(go.clone()) }
                 WordButton { text: "Continue", wide: true, enabled: complete, press: go }
                 { demo_button() }
             }
@@ -191,7 +191,7 @@ fn QrForm(link: String) -> Element {
     let failed = client().login.with(|login| !login.error.is_empty());
     rsx! {
         StackPanel {
-            Head { title: "Sign in with your phone", text: "Open Telegram on your phone, go to Settings > Devices > Link Desktop Device, and scan this code." }
+            Head { title: "Log in by QR code", text: "Open Telegram on your phone, go to Settings > Devices > Link Desktop Device and scan this code." }
             Border {
                 width: 236.0,
                 height: 236.0,
@@ -216,10 +216,10 @@ fn QrForm(link: String) -> Element {
             StackPanel {
                 spacing: 2.0,
                 margin: (0.0, 18.0, 0.0, 0.0),
-                WordButton { text: "Sign in by phone number", look: "soft", wide: true, icon: icons::PHONE, press: act(|| client().choose_login(LoginStep::Phone)) }
+                WordButton { text: "Log in by phone number", look: "soft", wide: true, icon: icons::PHONE, press: act(|| client().choose_login(LoginStep::Phone)) }
                 Decorator { margin: (0.0, 6.0, 0.0, 0.0), { demo_button() } }
-                { other("Sign in as a bot", || client().choose_login(LoginStep::Bot)) }
-                { other("Use another api_id", || client().change_credentials()) }
+                { other("Log in as a bot", || client().choose_login(LoginStep::Bot)) }
+                { other("Change API key", || client().change_credentials()) }
             }
         }
     }
@@ -232,12 +232,12 @@ fn PhoneForm() -> Element {
     let complete = number.with(|number| number.chars().filter(char::is_ascii_digit).count() >= 7);
     rsx! {
         StackPanel {
-            Head { title: "Your phone number", text: "Enter it with the code of your country. Telegram sends a code to your other devices or as a text message." }
+            Head { title: "Your phone number", text: "Enter your number with the country code. Telegram will send you a login code." }
             StackPanel {
                 spacing: 12.0,
                 Field { value: number, label: "Phone number", hint: "+1 234 567 8900", focus: true, most: 24, enter: Some(go.clone()) }
                 WordButton { text: "Next", wide: true, enabled: complete, busy: busy(), press: go }
-                { other("Back to the QR code", || client().choose_login(LoginStep::Qr { link: String::new(), expires: 0 })) }
+                { other("Log in by QR code", || client().choose_login(LoginStep::Qr { link: String::new(), expires: 0 })) }
             }
         }
     }
@@ -266,17 +266,17 @@ fn CodeForm(phone: String, kind: CodeKind, length: i32, again_at: i64, can_resen
         }
     });
     let text = match kind {
-        CodeKind::App => "The code is in the Telegram application on your other device.".to_string(),
-        CodeKind::Sms => "The code comes as a text message.".to_string(),
-        CodeKind::Call => "Telegram calls you and says the code.".to_string(),
-        CodeKind::Email(address) if !address.is_empty() => format!("The code was sent to {address}."),
-        CodeKind::Email(_) => "The code was sent to your e-mail address.".to_string(),
+        CodeKind::App => "We've sent the code to the Telegram app on your other device.".to_string(),
+        CodeKind::Sms => "We've sent you a text message with the code.".to_string(),
+        CodeKind::Call => "Telegram will call you with the code.".to_string(),
+        CodeKind::Email(address) if !address.is_empty() => format!("We've sent the code to {address}."),
+        CodeKind::Email(_) => "We've sent the code to your email.".to_string(),
         CodeKind::Other(text) => text,
     };
     let left = (again_at - second.get()).max(0);
     let again = match left {
-        0 => "Send the code another way".to_string(),
-        left => format!("Send the code another way in {}", time::duration(left as f64)),
+        0 => "Resend the code".to_string(),
+        left => format!("Resend the code in {}", time::duration(left as f64)),
     };
     rsx! {
         StackPanel {
@@ -291,7 +291,7 @@ fn CodeForm(phone: String, kind: CodeKind, length: i32, again_at: i64, can_resen
                         WordButton { text: again, look: "link", enabled: left == 0, press: act(|| client().resend_code()) }
                     }
                 }
-                { other("Another phone number", || client().choose_login(LoginStep::Phone)) }
+                { other("Change phone number", || client().choose_login(LoginStep::Phone)) }
             }
         }
     }
@@ -302,8 +302,8 @@ fn PasswordForm(hint: String, can_recover: bool) -> Element {
     let password = use_signal(String::new);
     let go = act(move || client().submit_password(&password.get_untracked()));
     let text = match hint.is_empty() {
-        true => "Your account has a second password. Enter it to go on.".to_string(),
-        false => format!("Your account has a second password. Your hint: {hint}"),
+        true => "Your account is protected with two-step verification.".to_string(),
+        false => format!("Your account is protected with two-step verification. Hint: {hint}"),
     };
     rsx! {
         StackPanel {
@@ -311,11 +311,11 @@ fn PasswordForm(hint: String, can_recover: bool) -> Element {
             StackPanel {
                 spacing: 12.0,
                 Field { value: password, label: "Password", secret: true, focus: true, enter: Some(go.clone()) }
-                WordButton { text: "Sign in", wide: true, enabled: password.with(|password| !password.is_empty()), busy: busy(), press: go }
+                WordButton { text: "Log in", wide: true, enabled: password.with(|password| !password.is_empty()), busy: busy(), press: go }
                 if can_recover {
-                    { other("I forgot it", || client().recover_password()) }
+                    { other("Forgot password?", || client().recover_password()) }
                 }
-                { other("Start again", || client().choose_login(LoginStep::Qr { link: String::new(), expires: 0 })) }
+                { other("Start over", || client().choose_login(LoginStep::Qr { link: String::new(), expires: 0 })) }
             }
         }
     }
@@ -327,12 +327,12 @@ fn RecoveryForm(email: String) -> Element {
     let go = act(move || client().submit_recovery(&code.get_untracked()));
     rsx! {
         StackPanel {
-            Head { title: "Check your e-mail", text: format!("A code was sent to {email}. It signs you in and takes the second password off.") }
+            Head { title: "Check your email", text: format!("We've sent a code to {email}. It will log you in and turn off two-step verification.") }
             StackPanel {
                 spacing: 12.0,
                 Field { value: code, label: "Code", focus: true, most: 16, enter: Some(go.clone()) }
-                WordButton { text: "Sign in", wide: true, enabled: code.with(|code| !code.trim().is_empty()), busy: busy(), press: go }
-                { other("Start again", || client().choose_login(LoginStep::Qr { link: String::new(), expires: 0 })) }
+                WordButton { text: "Log in", wide: true, enabled: code.with(|code| !code.trim().is_empty()), busy: busy(), press: go }
+                { other("Start over", || client().choose_login(LoginStep::Qr { link: String::new(), expires: 0 })) }
             }
         }
     }
@@ -345,19 +345,19 @@ fn SignUpForm() -> Element {
     let go = act(move || client().sign_up(&first.get_untracked(), &last.get_untracked()));
     rsx! {
         StackPanel {
-            Head { title: "New on Telegram", text: "No account has this phone number yet. Enter your name to make one." }
+            Head { title: "Your name", text: "This number has no account yet. Enter your name to create one." }
             StackPanel {
                 spacing: 12.0,
                 Field { value: first, label: "First name", focus: true, most: 64 }
                 Field { value: last, label: "Last name", most: 64, enter: Some(go.clone()) }
-                WordButton { text: "Create the account", wide: true, enabled: first.with(|name| !name.trim().is_empty()), busy: busy(), press: go }
+                WordButton { text: "Create account", wide: true, enabled: first.with(|name| !name.trim().is_empty()), busy: busy(), press: go }
                 Button {
                     class: "link",
                     horizontal_alignment: HorizontalAlignment::Center,
                     on_click: |_| host().open_url("https://telegram.org/tos"),
-                    { line("The terms of Telegram apply", Font::CAPTION, p.accent_light) }
+                    { line("Telegram Terms of Service", Font::CAPTION, p.accent_light) }
                 }
-                { other("Another phone number", || client().choose_login(LoginStep::Phone)) }
+                { other("Change phone number", || client().choose_login(LoginStep::Phone)) }
             }
         }
     }
@@ -369,12 +369,12 @@ fn BotForm() -> Element {
     let go = act(move || client().sign_in_bot(&token.get_untracked()));
     rsx! {
         StackPanel {
-            Head { title: "Sign in as a bot", text: "@BotFather gives you the token of your bot. A bot sees only the messages that reach it from now on." }
+            Head { title: "Log in as a bot", text: "Enter the token you received from @BotFather. Bots only see new messages." }
             StackPanel {
                 spacing: 12.0,
                 Field { value: token, label: "Token", hint: "123456789:AA...", secret: true, focus: true, enter: Some(go.clone()) }
-                WordButton { text: "Sign in", wide: true, enabled: token.with(|token| !token.trim().is_empty()), busy: busy(), press: go }
-                { other("Back to the QR code", || client().choose_login(LoginStep::Qr { link: String::new(), expires: 0 })) }
+                WordButton { text: "Log in", wide: true, enabled: token.with(|token| !token.trim().is_empty()), busy: busy(), press: go }
+                { other("Log in by QR code", || client().choose_login(LoginStep::Qr { link: String::new(), expires: 0 })) }
             }
         }
     }

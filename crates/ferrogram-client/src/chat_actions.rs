@@ -98,7 +98,7 @@ impl Client {
                 chat.pinned = false;
             }
         });
-        self.say(if archived { "The chat was archived." } else { "The chat is back in the list." });
+        self.say(if archived { "The chat was archived." } else { "The chat was unarchived." });
         if self.is_live() {
             let entry =
                 tl("inputFolderPeer").arg("peer", self.input_peer(peer)).arg("folder_id", i32::from(archived));
@@ -957,7 +957,7 @@ impl Client {
                 .arg("peer", self.input_peer(peer))
                 .arg("reason", tl(reason))
                 .arg("message", comment.trim());
-            return self.ask(query, |client, _| client.say("Thank you. Telegram will look at it."));
+            return self.ask(query, |client, _| client.say("Thank you. Your report was sent."));
         }
         self.say("Nothing was reported: this is the demo.");
     }

@@ -461,7 +461,7 @@ impl Client {
                 }
                 Ok(_) => {
                     state.set(FileState::Away);
-                    upload.finish(client, Err("Telegram did not take the file.".into()));
+                    upload.finish(client, Err("The file could not be uploaded.".into()));
                 }
                 Err(error) => {
                     state.set(FileState::Away);

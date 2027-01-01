@@ -686,7 +686,7 @@ impl Ui {
             }
         }
         if !host().has_audio() {
-            return client().complain("This device cannot play sound here. Save the file to play it.");
+            return client().complain("Playback is not available here. Save the file to play it.");
         }
         let client = client();
         let file = client.file(&document.file);
@@ -798,7 +798,7 @@ pub fn title_of(key: ThreadKey) -> String {
         let topic = key.topic.and_then(|id| {
             store.chats.get(&key.peer)?.topics.iter().find(|topic| topic.id == id).map(|topic| topic.title.clone())
         });
-        topic.unwrap_or_else(|| store.peer_name(key.peer))
+        topic.unwrap_or_else(|| store.title(key.peer))
     })
 }
 

@@ -673,7 +673,7 @@ pub fn media(object: &TlObject, date: i64) -> Option<Media> {
             Some(Media::Unsupported(format!("Checklist: {title}")))
         }
         "messageMediaVideoStream" => unsupported("Live stream"),
-        _ => unsupported("A message this version cannot show"),
+        _ => unsupported("Unsupported message"),
     }
 }
 
@@ -836,7 +836,7 @@ pub fn message(object: &TlObject, store: &Store) -> Option<Message> {
         .map(|replies| replies.int("replies").unwrap_or(0));
     out.keyboard = object.obj("reply_markup").and_then(keyboard);
     if out.media.is_none() && out.body.is_empty() && object.obj("media").is_some_and(|m| m.name != "messageMediaEmpty") {
-        out.media = Some(Media::Unsupported("A message this version cannot show".into()));
+        out.media = Some(Media::Unsupported("Unsupported message".into()));
     }
     Some(out)
 }
@@ -913,7 +913,7 @@ fn service_text(action: &TlObject, actor: &str, sender: Option<PeerId>, store: &
         }
         "messageActionChatJoinedByLink" => format!("{actor} joined the {place} with an invite link"),
         "messageActionChatJoinedByRequest" => format!("{actor} was accepted to the {place}"),
-        "messageActionChatMigrateTo" | "messageActionChannelMigrateFrom" => "The group became a supergroup".into(),
+        "messageActionChatMigrateTo" | "messageActionChannelMigrateFrom" => "The group was upgraded to a supergroup".into(),
         "messageActionPinMessage" => format!("{actor} pinned a message"),
         "messageActionHistoryClear" => "The history was cleared".into(),
         "messageActionPhoneCall" => {
@@ -944,11 +944,11 @@ fn service_text(action: &TlObject, actor: &str, sender: Option<PeerId>, store: &
         "messageActionConferenceCall" => "Group call".into(),
         "messageActionScreenshotTaken" => format!("{actor} took a screenshot"),
         "messageActionCustomAction" => text(action, "message"),
-        "messageActionBotAllowed" => "The bot may now write to you".into(),
+        "messageActionBotAllowed" => "You allowed this bot to message you".into(),
         "messageActionContactSignUp" => format!("{actor} joined Telegram"),
         "messageActionSetMessagesTTL" => match action.int("period").unwrap_or(0) {
-            0 => format!("{actor} turned off automatic deletion"),
-            seconds => format!("{actor} set messages to be deleted after {}", period(seconds)),
+            0 => format!("{actor} disabled auto-delete"),
+            seconds => format!("{actor} set messages to auto-delete after {}", period(seconds)),
         },
         "messageActionSetChatTheme" => format!("{actor} changed the theme of the chat"),
         "messageActionSetChatWallPaper" => format!("{actor} changed the wallpaper of the chat"),
@@ -964,7 +964,7 @@ fn service_text(action: &TlObject, actor: &str, sender: Option<PeerId>, store: &
             "{actor} paid {}",
             money(action.long("total_amount").unwrap_or(0), action.str("currency").unwrap_or_default())
         ),
-        "messageActionPaymentRefunded" => "A payment was returned".into(),
+        "messageActionPaymentRefunded" => "A payment was refunded".into(),
         "messageActionGiftPremium" | "messageActionGiftCode" => format!("{actor} gave Telegram Premium"),
         "messageActionGiftStars" | "messageActionPrizeStars" => "Stars were received".into(),
         "messageActionStarGift" | "messageActionStarGiftUnique" => format!("{actor} sent a gift"),
@@ -973,7 +973,7 @@ fn service_text(action: &TlObject, actor: &str, sender: Option<PeerId>, store: &
         "messageActionBoostApply" => format!("{actor} boosted the {place}"),
         "messageActionWebViewDataSent" | "messageActionWebViewDataSentMe" => "Data was sent to the bot".into(),
         "messageActionSuggestProfilePhoto" => format!("{actor} suggested a profile photo"),
-        "messageActionGeoProximityReached" => "Two people are close to each other".into(),
+        "messageActionGeoProximityReached" => "A user is nearby".into(),
         "messageActionRequestedPeer" | "messageActionRequestedPeerSentMe" => "A chat was shared with the bot".into(),
         "messageActionTodoCompletions" | "messageActionTodoAppendTasks" => format!("{actor} changed the checklist"),
         "messageActionEmpty" => String::new(),
@@ -1219,7 +1219,7 @@ mod tests {
         assert_eq!("Ada added you", sentence(tl("messageActionChatAddUser").arg("users", vec![1i64]), 2));
         assert_eq!("You left the group", sentence(tl("messageActionChatDeleteUser").arg("user_id", 1i64), 1));
         assert_eq!(
-            "Ada set messages to be deleted after 1 week",
+            "Ada set messages to auto-delete after 1 week",
             sentence(tl("messageActionSetMessagesTTL").arg("period", 604_800), 2)
         );
     }

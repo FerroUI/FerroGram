@@ -17,7 +17,7 @@ use std::time::Duration;
 
 /// What the host draws over a part of the window.
 #[derive(Clone)]
-struct Surface {
+struct Overlay {
     show: Rc<dyn Fn([f64; 4])>,
     moved: Rc<dyn Fn([f64; 4])>,
     hide: Rc<dyn Fn()>,
@@ -38,7 +38,7 @@ fn is_covered(viewer: bool) -> bool {
 
 /// Keeps what the host draws at the place of this element, and hides it while something lies above.
 #[component]
-fn HostPlace(surface: Rc<dyn Fn() -> Surface>, viewer: bool) -> Element {
+fn HostPlace(surface: Rc<dyn Fn() -> Overlay>, viewer: bool) -> Element {
     let surface = surface();
     let node: NodeRef<Border> = NodeRef::new();
     let shown: Rc<Cell<Option<[f64; 4]>>> = Rc::default();
@@ -127,9 +127,9 @@ fn video_source(document: &Document) -> Option<VideoSource> {
 }
 
 fn video_place(source: VideoSource, looped: bool) -> Element {
-    let surface: Rc<dyn Fn() -> Surface> = Rc::new(move || {
+    let surface: Rc<dyn Fn() -> Overlay> = Rc::new(move || {
         let source = source.clone();
-        Surface {
+        Overlay {
             show: Rc::new(move |bounds| host().video_show(source.clone(), bounds, looped)),
             moved: Rc::new(|bounds| host().video_move(bounds)),
             hide: Rc::new(|| host().video_hide()),
@@ -263,7 +263,7 @@ pub fn Viewer() -> Element {
                     if let Some(message) = show {
                         VeilButton {
                             icon: icons::CHAT,
-                            tip: "Show in the chat",
+                            tip: "Show in chat",
                             size: 40.0,
                             press: act(move || {
                                 ui().viewing.set(None);
@@ -296,7 +296,7 @@ pub fn Viewer() -> Element {
                     horizontal_alignment: HorizontalAlignment::Left,
                     vertical_alignment: VerticalAlignment::Center,
                     margin: (if phone { 6.0 } else { 18.0 }, 0.0),
-                    VeilButton { icon: icons::LEFT, tip: "The one before", press: act(move || step(-1)) }
+                    VeilButton { icon: icons::LEFT, tip: "Previous", press: act(move || step(-1)) }
                 }
             }
             if at + 1 < count {
@@ -305,7 +305,7 @@ pub fn Viewer() -> Element {
                     horizontal_alignment: HorizontalAlignment::Right,
                     vertical_alignment: VerticalAlignment::Center,
                     margin: (if phone { 6.0 } else { 18.0 }, 0.0),
-                    VeilButton { icon: icons::RIGHT, tip: "The next one", press: act(move || step(1)) }
+                    VeilButton { icon: icons::RIGHT, tip: "Next", press: act(move || step(1)) }
                 }
             }
             if let Some(caption) = caption {
@@ -477,9 +477,9 @@ fn VideoPage(document: Document, origin: Option<(PeerId, MessageId)>) -> Element
                         padding: (18.0, 12.0),
                         corner_radius: Radius::SURFACE,
                         background: color(0xCC10161D),
-                        { words("This video opens in the player of your system.", Font::BODY, LIGHT).max_width(300.0).text_alignment(TextAlignment::Center) }
+                        { words("This video opens in your system's player.", Font::BODY, LIGHT).max_width(300.0).text_alignment(TextAlignment::Center) }
                     }
-                    Decorator { horizontal_alignment: HorizontalAlignment::Center, WordButton { text: "Save the video", icon: icons::DOWNLOAD, press: act(move || save_document(&saved, origin)) } }
+                    Decorator { horizontal_alignment: HorizontalAlignment::Center, WordButton { text: "Save video", icon: icons::DOWNLOAD, press: act(move || save_document(&saved, origin)) } }
                 }
             }
         };
@@ -585,7 +585,7 @@ fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize) -> Element {
             rsx! { Picture { source, small, fit: if phone { Fit::Contain } else { Fit::Cover }, radius: CornerRadius::uniform(if phone { 0.0 } else { 12.0 }) } }
         }
         Some(Media::Document(document)) => rsx! { Decorator { margin: (0.0, 64.0, 0.0, 74.0), VideoPage { document: document.clone(), origin: None } } },
-        _ => rsx! { Empty { icon: icons::PICTURE, title: "This story cannot be shown here" } },
+        _ => rsx! { Empty { icon: icons::PICTURE, title: "This story is not available" } },
     };
     let bars: Vec<Element> = (0..count)
         .map(|index| {
@@ -659,15 +659,15 @@ fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize) -> Element {
                     Grid {
                         Grid.row_span: 3,
                         column_definitions: "*,2*",
-                        Button { class: "veil", background: color(0), opacity: 0.0, horizontal_alignment: HorizontalAlignment::Stretch, vertical_alignment: VerticalAlignment::Stretch, ToolTip.tip: "The one before", on_click: |_| story_step(-1) }
-                        Button { Grid.column: 1, class: "veil", background: color(0), opacity: 0.0, horizontal_alignment: HorizontalAlignment::Stretch, vertical_alignment: VerticalAlignment::Stretch, ToolTip.tip: "The next one", on_click: |_| story_step(1) }
+                        Button { class: "veil", background: color(0), opacity: 0.0, horizontal_alignment: HorizontalAlignment::Stretch, vertical_alignment: VerticalAlignment::Stretch, ToolTip.tip: "Previous", on_click: |_| story_step(-1) }
+                        Button { Grid.column: 1, class: "veil", background: color(0), opacity: 0.0, horizontal_alignment: HorizontalAlignment::Stretch, vertical_alignment: VerticalAlignment::Stretch, ToolTip.tip: "Next", on_click: |_| story_step(1) }
                     }
                     Border {
                         padding: (12.0, 10.0, 8.0, 18.0),
                         background: fade(0x99000000, 0),
                         StackPanel {
                             spacing: 9.0,
-                            StackPanel { orientation: Orientation::Horizontal, spacing: 4.0, { bars } }
+                            StackPanel { orientation: Orientation::Horizontal, spacing: 4.0, { in_order(bars) } }
                             Grid {
                                 column_definitions: "Auto,*,Auto",
                                 Decorator { PeerFace { peer, size: 36.0, own: mine } }
@@ -692,7 +692,7 @@ fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize) -> Element {
                                 FormattedText { body: caption, look: TextLook::plain(Theme { dark: true, ..theme() }, Font::BODY + 0.5), find: String::new() }
                             }
                             if can_write {
-                                StackPanel { orientation: Orientation::Horizontal, horizontal_alignment: HorizontalAlignment::Center, { reactions } }
+                                StackPanel { orientation: Orientation::Horizontal, horizontal_alignment: HorizontalAlignment::Center, { in_order(reactions) } }
                             }
                             if mine && story.views > 0 {
                                 { line(format!("{} views", time::grouped(story.views)), Font::CAPTION, SOFT).horizontal_alignment(HorizontalAlignment::Left) }
@@ -714,7 +714,7 @@ fn StoryArrow(by: isize) -> Element {
     rsx! {
         VeilButton {
             icon: if by < 0 { icons::LEFT } else { icons::RIGHT },
-            tip: if by < 0 { "The one before" } else { "The next one" },
+            tip: if by < 0 { "Previous" } else { "Next" },
             press: act(move || story_step(by)),
         }
     }
@@ -773,7 +773,7 @@ pub fn FilePreview(id: String) -> Element {
     let p = theme.palette();
     let known = use_hook(|| ui().document(&id));
     let Some((document, origin)) = known else {
-        return rsx! { Empty { icon: icons::FILE, title: "This file is closed" } };
+        return rsx! { Empty { icon: icons::FILE, title: "This file is no longer open" } };
     };
     let kind = document.preview_kind();
     let state = client().file(&document.file).get();
@@ -805,9 +805,9 @@ pub fn FilePreview(id: String) -> Element {
         }
         (Some(blob), PreviewKind::Pdf, _) if host().has_documents() => {
             let bytes = blob.0.clone();
-            let surface: Rc<dyn Fn() -> Surface> = Rc::new(move || {
+            let surface: Rc<dyn Fn() -> Overlay> = Rc::new(move || {
                 let bytes = bytes.clone();
-                Surface {
+                Overlay {
                     show: Rc::new(move |bounds| host().document_show(bytes.clone(), "application/pdf", bounds)),
                     moved: Rc::new(|bounds| host().document_move(bounds)),
                     hide: Rc::new(|| host().document_hide()),
@@ -816,14 +816,29 @@ pub fn FilePreview(id: String) -> Element {
             let phone = ui().is_phone();
             rsx! { HostPlace { surface, viewer: phone } }
         }
-        (Some(_), ..) => {
+        (Some(blob), ..) => {
             let saved = document.clone();
+            let (opened, bytes) = (document.clone(), blob.0.clone());
             rsx! {
                 StackPanel {
                     vertical_alignment: VerticalAlignment::Center,
                     spacing: 14.0,
-                    Empty { icon: icons::FILE, title: document.name.clone(), text: "This file has no preview here. Save it to open it with another application." }
-                    Decorator { horizontal_alignment: HorizontalAlignment::Center, WordButton { text: "Save the file", icon: icons::DOWNLOAD, press: act(move || save_document(&saved, origin)) } }
+                    Empty { icon: icons::FILE, title: document.name.clone(), text: "No preview is available for this file." }
+                    StackPanel {
+                        orientation: Orientation::Horizontal,
+                        horizontal_alignment: HorizontalAlignment::Center,
+                        spacing: 8.0,
+                        WordButton {
+                            text: "Open",
+                            icon: icons::OPEN,
+                            press: act(move || {
+                                if !host().open_file(&opened.name, &opened.mime, bytes.clone()) {
+                                    save_document(&opened, origin);
+                                }
+                            }),
+                        }
+                        WordButton { text: "Save", icon: icons::DOWNLOAD, look: "soft", press: act(move || save_document(&saved, origin)) }
+                    }
                 }
             }
         }
@@ -874,11 +889,11 @@ pub fn FilePreview(id: String) -> Element {
                         orientation: Orientation::Horizontal,
                         vertical_alignment: VerticalAlignment::Center,
                         if kind == PreviewKind::Markdown && texts {
-                            IconButton { icon: if source.get() { icons::EYE } else { icons::CODE }, tip: if source.get() { "Show the document" } else { "Show the source" }, press: act(move || source.update(|on| *on = !*on)) }
+                            IconButton { icon: if source.get() { icons::EYE } else { icons::CODE }, tip: if source.get() { "Show preview" } else { "Show source" }, press: act(move || source.update(|on| *on = !*on)) }
                         }
                         if texts {
                             if !as_document {
-                                IconButton { icon: icons::KEYBOARD, tip: "Wrap long lines", active: wrap.get(), press: act(move || wrap.update(|on| *on = !*on)) }
+                                IconButton { icon: icons::KEYBOARD, tip: "Word wrap", active: wrap.get(), press: act(move || wrap.update(|on| *on = !*on)) }
                             }
                             if !phone {
                                 TextSize { size }
@@ -897,7 +912,7 @@ pub fn FilePreview(id: String) -> Element {
                         if let Some((peer, message)) = origin {
                             IconButton {
                                 icon: icons::CHAT,
-                                tip: "Show in the chat",
+                                tip: "Show in chat",
                                 press: act(move || {
                                     if ui().is_phone() {
                                         ui().file.set(None);
@@ -940,7 +955,7 @@ fn TextSize(size: Signal<f64>) -> Element {
         }
     };
     let buttons = vec![sign("A", "Smaller text", -1.0), sign("A", "Larger text", 1.0)];
-    rsx! { StackPanel { orientation: Orientation::Horizontal, { buttons } } }
+    rsx! { StackPanel { orientation: Orientation::Horizontal, { in_order(buttons) } } }
 }
 
 #[cfg(test)]

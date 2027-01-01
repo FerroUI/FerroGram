@@ -1,0 +1,297 @@
+//! Places of the interface by name, for the checks that look at every one of them.
+
+use crate::common::*;
+use crate::ui::is_visual;
+use ferrogram_client::{CodeKind, LoginStep, MediaKind, ThemeChoice};
+use ferrogram_core::{PreviewKind, FOLDER_ALL};
+use std::fmt::Write;
+
+/// Goes to a place, such as `chat:2`, `settings:Privacy` or `dialog:poll`. It tells whether there is
+/// one of that name.
+pub fn go(place: &str) -> bool {
+    let (name, rest) = place.split_once(':').unwrap_or((place, ""));
+    let ui = ui();
+    let client = client();
+    let current = untrack(|| ui.current());
+    match name {
+        "demo" => client.open_demo(),
+        "sign-out" => client.sign_out(),
+        "login" => {
+            let step = match rest {
+                "id" => LoginStep::Credentials,
+                "qr" => LoginStep::Qr { link: "tg://login?token=AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA".into(), expires: time::now() + 30 },
+                "phone" => LoginStep::Phone,
+                "code" => LoginStep::Code { phone: "+1 555 0100".into(), kind: CodeKind::App, length: 5, again_at: time::now() + 90, can_resend: true },
+                "password" => LoginStep::Password { hint: "the usual one".into(), can_recover: true },
+                "recovery" => LoginStep::Recovery { email: "a***@example.com".into() },
+                "name" => LoginStep::SignUp { phone: "+1 555 0100".into() },
+                "bot" => LoginStep::Bot,
+                _ => return false,
+            };
+            client.login.update(|login| {
+                login.step = step;
+                login.error.clear();
+            });
+        }
+        "theme" => client.set(|settings| {
+            settings.theme = match rest {
+                "dark" => ThemeChoice::Dark,
+                "light" => ThemeChoice::Light,
+                _ => ThemeChoice::System,
+            }
+        }),
+        "accent" => client.set(|settings| settings.accent = rest.parse().unwrap_or(0)),
+        "chats" => {
+            ui.left.set(vec![LeftPage::Chats]);
+            if untrack(|| ui.is_phone()) {
+                ui.close_chat();
+            }
+        }
+        "chat" => {
+            let list = client.store.borrow().chat_list(FOLDER_ALL, time::now());
+            let found = match rest.parse::<usize>() {
+                Ok(at) => list.get(at).copied(),
+                Err(_) => list.into_iter().find(|peer| client.chat_title(*peer).eq_ignore_ascii_case(rest)),
+            };
+            let Some(peer) = found else { return false };
+            ui.open_chat(ThreadKey::chat(peer));
+        }
+        "tab" => {
+            let list = client.store.borrow().chat_list(FOLDER_ALL, time::now());
+            let Some(peer) = rest.parse::<usize>().ok().and_then(|at| list.get(at).copied()) else { return false };
+            ui.open_in_tab(ThreadKey::chat(peer));
+        }
+        "folder" => ui.folder.set(rest.parse().unwrap_or(FOLDER_ALL)),
+        "search" => {
+            ui.left.set(vec![LeftPage::Chats]);
+            ui.query.set(rest.to_string());
+        }
+        "find" => {
+            let Some(key) = current else { return false };
+            ui.found.set(rest.to_string());
+            ui.searching.set(Some(key));
+        }
+        "contacts" => ui.push_left(LeftPage::Contacts),
+        "archive" => ui.push_left(LeftPage::Archive),
+        "new-group" => ui.push_left(LeftPage::NewGroup),
+        "new-channel" => ui.push_left(LeftPage::NewChannel { broadcast: true }),
+        "edit-folder" => ui.push_left(LeftPage::Folder(rest.parse().unwrap_or(0))),
+        "settings" => {
+            let all = [
+                Section::Main,
+                Section::Profile,
+                Section::Notifications,
+                Section::Privacy,
+                Section::Blocked,
+                Section::Data,
+                Section::Appearance,
+                Section::Folders,
+                Section::Sessions,
+                Section::Stickers,
+                Section::About,
+            ];
+            let wanted = if rest.is_empty() { "Main" } else { rest };
+            let Some(section) = all.into_iter().find(|section| format!("{section:?}").eq_ignore_ascii_case(wanted)) else { return false };
+            ui.push_left(LeftPage::Settings(section));
+        }
+        "info" | "shared" | "members" | "edit" | "permissions" | "add-members" | "member" => {
+            let Some(key) = current else { return false };
+            let peer = key.peer;
+            let page = match name {
+                "shared" => {
+                    let Some(kind) = MediaKind::ALL.into_iter().find(|kind| kind.label().eq_ignore_ascii_case(rest)) else { return false };
+                    RightPage::Shared(peer, kind)
+                }
+                "members" => RightPage::Members(peer),
+                "edit" => RightPage::Edit(peer),
+                "permissions" => RightPage::Permissions(peer),
+                "add-members" => RightPage::AddMembers(peer),
+                "member" => {
+                    let member = client.store.borrow().chats.get(&peer).and_then(|chat| chat.members.get(rest.parse().unwrap_or(1)).map(|member| member.user));
+                    let Some(member) = member else { return false };
+                    RightPage::Member(peer, member)
+                }
+                _ => RightPage::Info(peer),
+            };
+            ui.show_right(if page == RightPage::Info(peer) { vec![page] } else { vec![RightPage::Info(peer), page] });
+        }
+        "panel" => {
+            let Some((side, place)) = rest.split_once(':') else { return false };
+            let place = match place {
+                "pinned" => PanelPlace::Pinned,
+                "edge" => PanelPlace::AutoHide,
+                "hidden" => PanelPlace::Hidden,
+                "open" if side == "left" => {
+                    ui.left_open.set(true);
+                    return true;
+                }
+                "open" => {
+                    ui.fill_info();
+                    ui.right_open.set(true);
+                    return true;
+                }
+                _ => return false,
+            };
+            if side == "left" { ui.place_chats(place) } else { ui.place_info(place) }
+        }
+        "menu" => ui.menu.set(true),
+        "back" => {
+            ui.back();
+        }
+        "close" => while ui.back() {},
+        "view" | "play" | "open" => {
+            let Some(key) = current else { return false };
+            let messages: Vec<MessageRef> =
+                client.store.borrow().thread(key).map(|thread| thread.messages.values().cloned().collect()).unwrap_or_default();
+            let video = rest == "video";
+            let wanted = |message: &&MessageRef| match name {
+                "view" => is_visual(message) && message.document().is_some() == video,
+                "play" => crate::ui::is_sound(message),
+                _ => message.document().is_some_and(|document| document.extension() == rest && document.preview_kind() != PreviewKind::None),
+            };
+            let Some(message) = messages.iter().rev().find(wanted) else { return false };
+            match (name, message.document()) {
+                ("view", _) => ui.view(message),
+                ("play", _) => ui.play(message),
+                (_, Some(document)) => ui.open_document(document, Some(message)),
+                _ => return false,
+            }
+        }
+        "story" => {
+            let first = client.store.borrow().stories.first().map(|entry| entry.peer);
+            let Some(first) = first else { return false };
+            ui.story.set(Some((first, 0)));
+        }
+        "dialog" => {
+            let Some(key) = current else { return false };
+            let newest = client.store.borrow().thread(key).and_then(|thread| thread.messages.keys().next_back().copied());
+            let dialog = match (rest, newest) {
+                ("forward", Some(id)) => Dialog::Forward { from: key.peer, messages: vec![id] },
+                ("reactions", Some(id)) => Dialog::Reactions { peer: key.peer, id },
+                ("share", _) => Dialog::Share("https://ferroui.com".into()),
+                ("files", _) => {
+                    let file = |name: &str, mime: &str, size: usize| ferrogram_client::host::PickedFile {
+                        name: name.into(),
+                        mime: mime.into(),
+                        bytes: vec![32_u8; size].into(),
+                        width: 0,
+                        height: 0,
+                        duration: 0.0,
+                    };
+                    Dialog::Files { key, files: vec![file("notes.txt", "text/plain", 1800), file("report.pdf", "application/pdf", 240_000)] }
+                }
+                ("poll", _) => Dialog::Poll(key),
+                ("contact", _) => Dialog::Contact(key),
+                ("location", _) => Dialog::Location(key),
+                ("new-contact", _) => Dialog::NewContact,
+                ("edit-contact", _) => Dialog::EditContact(key.peer.bare()),
+                ("mute", _) => Dialog::Mute(key.peer),
+                ("auto-delete", _) => Dialog::AutoDelete(key.peer),
+                ("report", _) => Dialog::Report(key.peer),
+                ("schedule", _) => Dialog::Schedule { key, text: "Good morning".into() },
+                ("topic", _) => Dialog::Topic(key.peer),
+                ("date", _) => Dialog::JumpToDate(key),
+                ("pinned", _) => Dialog::Pinned(key),
+                ("scheduled", _) => Dialog::Scheduled(key),
+                ("stickers", _) => {
+                    let first = client.store.borrow().sticker_sets.first().map(|set| (set.id, set.access_hash));
+                    let Some((id, access_hash)) = first else { return false };
+                    Dialog::Stickers { id, access_hash }
+                }
+                ("ask", _) => {
+                    ui.ask("Delete the chat?", "The messages are removed from this device and from Telegram.", "Delete", true, || {});
+                    return true;
+                }
+                _ => return false,
+            };
+            ui.show(dialog);
+        }
+        "write" => {
+            let Some(key) = current else { return false };
+            ui.writing(key).update(|writing| {
+                writing.text = rest.to_string();
+                writing.version += 1;
+            });
+        }
+        "send" => {
+            let Some(key) = current else { return false };
+            client.send_text(key, rest, SendOptions::default());
+            crate::message_list::show_end(key);
+        }
+        "say" => client.say(rest),
+        "wait" => {}
+        _ => return false,
+    }
+    true
+}
+
+fn quoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for letter in text.chars() {
+        match letter {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            letter if (letter as u32) < 32 => {
+                let _ = write!(out, "\\u{:04x}", letter as u32);
+            }
+            letter => out.push(letter),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// What the interface shows, as JSON.
+pub fn state() -> String {
+    untrack(|| {
+        let (ui, client) = (ui(), client());
+        let store = client.store.borrow();
+        let key = ui.current();
+        let thread = key.and_then(|key| store.thread(key));
+        let newest = thread.and_then(|thread| thread.messages.values().next_back());
+        let (width, height) = ui.size.get();
+        let (aim, (offset, extent, viewport)) = key.and_then(crate::message_list::place_of).unwrap_or_default();
+        let fields = [
+            ("mode", quoted(&format!("{:?}", client.mode.get()))),
+            ("link", quoted(&format!("{:?}", client.link.get()))),
+            ("login", quoted(format!("{:?}", client.login.get().step).split([' ', '{']).next().unwrap_or_default())),
+            ("size", format!("[{width},{height}]")),
+            ("phone", ui.is_phone().to_string()),
+            ("dark", ui.theme.get().dark.to_string()),
+            ("chats", store.chats.len().to_string()),
+            ("folders", store.folders.len().to_string()),
+            ("folder", ui.folder.get().to_string()),
+            ("chat", quoted(&key.map(|key| store.title(key.peer)).unwrap_or_default())),
+            ("messages", thread.map_or(0, |thread| thread.messages.len()).to_string()),
+            ("newest", quoted(newest.map(|message| message.body.text.as_str()).unwrap_or_default())),
+            ("aim", quoted(&aim)),
+            ("scroll", format!("[{offset},{extent},{viewport}]")),
+            ("left", quoted(&format!("{:?}", ui.left.with(|pages| pages.last().copied()).unwrap_or(LeftPage::Chats)))),
+            ("right", quoted(&ui.right.with(|pages| pages.last().map(|page| format!("{page:?}")).unwrap_or_default()))),
+            ("chatsPanel", quoted(&format!("{:?}", ui.chats_place()))),
+            ("infoPanel", quoted(&format!("{:?}", ui.info_place()))),
+            ("leftOpen", ui.left_open.get().to_string()),
+            ("rightOpen", ui.right_open.get().to_string()),
+            ("dialog", ui.dialog.with(Option::is_some).to_string()),
+            ("viewing", ui.viewing.with(Option::is_some).to_string()),
+            ("story", ui.story.with(Option::is_some).to_string()),
+            ("file", quoted(&ui.file.get().unwrap_or_default())),
+            ("playing", ui.playing.with(Option::is_some).to_string()),
+            ("documents", ui.documents.borrow().as_ref().map_or(0, |documents| documents.open.with(Vec::len)).to_string()),
+            ("notice", quoted(&client.notice.get().map(|notice| notice.text).unwrap_or_default())),
+        ];
+        let body: Vec<String> = fields.into_iter().map(|(name, value)| format!("\"{name}\":{value}")).collect();
+        format!("{{{}}}", body.join(","))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_is_quoted_for_json() {
+        assert_eq!(quoted("a \"b\"\\\n"), "\"a \\\"b\\\"\\\\\\u000a\"");
+    }
+}

@@ -501,7 +501,7 @@ name = "ferrogram-desktop"
 version = "0.1.0"
 dependencies = [
  "ferrogram-app",
- "ferrogram-core",
+ "ferrogram-client",
  "ferrogram-mtproto",
  "ferroui-base",
  "ferroui-controls",
@@ -525,7 +525,9 @@ dependencies = [
  "ferrogram-theme",
  "ferroui-base",
  "ferroui-controls",
+ "ferroui-platform-core",
  "ferroui-view",
+ "ferroui-windowing-contracts",
 ]
 
 [[package]]
@@ -558,7 +560,6 @@ dependencies = [
  "ferroui-base",
  "ferroui-controls",
  "ferroui-controls-markdown",
- "ferroui-controls-pdf",
  "ferroui-themes-winui",
  "ferroui-view",
 ]
@@ -686,17 +687,6 @@ dependencies = [
  "ferroui-markup-xaml",
  "ferroui-textmate",
  "pulldown-cmark",
-]
-
-[[package]]
-name = "ferroui-controls-pdf"
-version = "0.7.0-preview.1"
-dependencies = [
- "ferroui-base",
- "ferroui-build",
- "ferroui-controls",
- "ferroui-markup-xaml",
- "ferroui-pdfium-sys",
 ]
 
 [[package]]
@@ -899,10 +889,6 @@ dependencies = [
  "libc",
  "wasm-bindgen",
 ]
-
-[[package]]
-name = "ferroui-pdfium-sys"
-version = "0.7.0-preview.1"
 
 [[package]]
 name = "ferroui-platform-core"

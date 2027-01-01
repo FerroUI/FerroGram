@@ -12,7 +12,6 @@ publish = false
 ferroui-base = { workspace = true }
 ferroui-controls = { workspace = true }
 ferroui-controls-markdown = { workspace = true }
-ferroui-controls-pdf = { workspace = true }
 ferroui-themes-winui = { path = "../../FerroUI/src/FerroUI.Themes.WinUI", default-features = false }
 ferroui-view = { workspace = true }
 ferrodock = { workspace = true, features = ["fluent"] }

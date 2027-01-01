@@ -182,10 +182,10 @@ fn NoChat() -> Element {
                     background: color(p.service_bg),
                     corner_radius: 15.0,
                     padding: (14.0, 6.0),
-                    { line("Choose a chat to start", Font::BODY, p.service_text) }
+                    { line("Select a chat to start messaging", Font::BODY, p.service_text) }
                 }
                 if hidden {
-                    Decorator { horizontal_alignment: HorizontalAlignment::Center, WordButton { text: "Show the chats", icon: icons::PANEL_LEFT, press: act(|| ui().place_chats(PanelPlace::Pinned)) } }
+                    Decorator { horizontal_alignment: HorizontalAlignment::Center, WordButton { text: "Show chats", icon: icons::PANEL_LEFT, press: act(|| ui().place_chats(PanelPlace::Pinned)) } }
                 }
             }
         }
@@ -315,11 +315,11 @@ fn LeftStrip() -> Element {
     rsx! {
         Grid {
             row_definitions: "Auto,*",
-            Decorator { margin: (4.0, 9.0, 4.0, 6.0), IconButton { icon: icons::PANEL_LEFT, tip: "Open the chats", press: act(|| ui().toggle_chats()) } }
+            Decorator { margin: (4.0, 9.0, 4.0, 6.0), IconButton { icon: icons::PANEL_LEFT, tip: "Open chats", press: act(|| ui().toggle_chats()) } }
             ScrollViewer {
                 Grid.row: 1,
                 vertical_scroll_bar_visibility: ScrollBarVisibility::Hidden,
-                StackPanel { horizontal_alignment: HorizontalAlignment::Center, spacing: 2.0, { faces } }
+                StackPanel { horizontal_alignment: HorizontalAlignment::Center, spacing: 2.0, { in_order(faces) } }
             }
         }
     }
@@ -403,7 +403,7 @@ fn folder_menu(id: i32) -> Vec<Entry> {
         }
     })];
     if id > 0 {
-        entries.push(entry(icons::EDIT, "Edit the folder", move || ui().push_left(LeftPage::Folder(id))));
+        entries.push(entry(icons::EDIT, "Edit folder", move || ui().push_left(LeftPage::Folder(id))));
     }
     entries.push(entry(icons::PLUS, "New folder", || ui().push_left(LeftPage::Folder(0))));
     entries
@@ -430,7 +430,7 @@ fn Rail() -> Element {
                     Grid.row: 1,
                     vertical_scroll_bar_visibility: ScrollBarVisibility::Hidden,
                     horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
-                    StackPanel { spacing: 2.0, { items } }
+                    StackPanel { spacing: 2.0, { in_order(items) } }
                 }
                 StackPanel {
                     Grid.row: 2,
@@ -517,7 +517,7 @@ fn Account() -> Element {
 
 fn panel_menu(left: bool) -> Vec<Entry> {
     let now = client().settings.with_untracked(|settings| if left { settings.chats_panel } else { settings.info_panel });
-    [(PanelPlace::Pinned, "Beside the chat"), (PanelPlace::AutoHide, "At the edge"), (PanelPlace::Hidden, "Hidden")]
+    [(PanelPlace::Pinned, "Pinned"), (PanelPlace::AutoHide, "Auto-hide"), (PanelPlace::Hidden, "Hidden")]
         .into_iter()
         .map(|(place, title)| check(title, now == place, move || if left { ui().place_chats(place) } else { ui().place_info(place) }))
         .collect()
@@ -527,7 +527,7 @@ fn account_menu() -> Vec<Entry> {
     let me = PeerId::user(client().me());
     let dark = ui().theme.get_untracked().dark;
     vec![
-        entry(icons::BOOKMARK, "Saved messages", move || ui().open_peer(me)),
+        entry(icons::BOOKMARK, "Saved Messages", move || ui().open_peer(me)),
         entry(icons::PERSON, "My profile", || ui().push_left(LeftPage::Settings(Section::Profile))),
         entry(icons::PEOPLE, "Contacts", || ui().push_left(LeftPage::Contacts)),
         Entry::Line,
@@ -613,9 +613,9 @@ fn Drawer() -> Element {
                         horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
                         StackPanel {
                             margin: (0.0, 6.0),
-                            { lists }
+                            { in_order(lists) }
                             Border { height: 1.0, margin: (0.0, 6.0), background: color(p.divider) }
-                            LinkRow { icon: icons::BOOKMARK, title: "Saved messages", press: act(move || { close(); ui().open_peer(me); }) }
+                            LinkRow { icon: icons::BOOKMARK, title: "Saved Messages", press: act(move || { close(); ui().open_peer(me); }) }
                             LinkRow { icon: icons::PEOPLE, title: "Contacts", press: act(|| ui().push_left(LeftPage::Contacts)) }
                             LinkRow { icon: icons::GROUP, title: "New group", press: act(|| ui().push_left(LeftPage::NewGroup)) }
                             LinkRow { icon: icons::CHANNEL, title: "New channel", press: act(|| ui().push_left(LeftPage::NewChannel { broadcast: true })) }
@@ -668,7 +668,7 @@ fn PlayerBar() -> Element {
                         class: "plain",
                         horizontal_alignment: HorizontalAlignment::Stretch,
                         horizontal_content_alignment: HorizontalAlignment::Left,
-                        ToolTip.tip: "Show in the chat",
+                        ToolTip.tip: "Show in chat",
                         on_click: move |_| ui().open_message(shown.key(), shown.id),
                         StackPanel {
                             orientation: Orientation::Horizontal,

@@ -1,6 +1,6 @@
 //! The right panel: who or what a chat is, what is shared in it, its members and its settings.
 
-use crate::chat_list::{mute_entries, removal_entries, FoundMessage};
+use crate::chat_list::{mute_entries, removal_entries};
 use crate::common::*;
 use crate::media::{picture_size, FilePart, SoundPart};
 use crate::people::{PeerAction, PeerMenu, PeerRow, PeoplePicker, PhotoButton};
@@ -14,7 +14,7 @@ pub fn InfoPanel() -> Element {
     let page = ui().right.with(|pages| (pages.last().copied(), pages.len()));
     let (Some(page), depth) = page else {
         return rsx! {
-            Empty { icon: icons::INFO, title: "Nothing to show", text: "The information of the chat in front appears here." }
+            Empty { icon: icons::INFO, title: "Nothing to show", text: "Open a chat to see its details." }
         };
     };
     match page {
@@ -304,13 +304,13 @@ fn InfoPage(peer: PeerId, depth: usize) -> Element {
                 StackPanel {
                     node_ref(tile_target),
                     margin: (0.0, 0.0, 0.0, 14.0),
-                    UniformGrid { rows: 1, columns: tile_count, column_spacing: 8.0, { tiles } }
+                    UniformGrid { rows: 1, columns: tile_count, column_spacing: 8.0, { in_order(tiles) } }
                 }
                 if shown.user && !shown.own && !shown.contact && !shown.bot {
                     Decorator {
                         margin: (0.0, 0.0, 0.0, 14.0),
                         WordButton {
-                            text: "Add to the contacts",
+                            text: "Add to contacts",
                             icon: icons::PERSON_ADD,
                             look: "soft",
                             wide: true,
@@ -340,7 +340,7 @@ fn InfoPage(peer: PeerId, depth: usize) -> Element {
                     Card {
                         LinkRow {
                             icon: icons::CLOCK,
-                            title: "Messages delete themselves",
+                            title: "Auto-delete messages",
                             value: period(shown.auto_delete),
                             press: act(move || ui().show(Dialog::AutoDelete(peer))),
                         }
@@ -358,7 +358,7 @@ fn InfoPage(peer: PeerId, depth: usize) -> Element {
                                 press: act(move || ui().push_right(RightPage::Members(peer))),
                             }
                             for member in known {
-                                PeerRow { key: member.0, peer: member, press: PeerAction(Rc::new(move |member| open_member(peer, member))) }
+                                PeerRow { key: member.0, peer: member, own: true, press: PeerAction(Rc::new(move |member| open_member(peer, member))) }
                             }
                             if shown.can_invite {
                                 LinkRow {
@@ -432,8 +432,8 @@ fn more_entries(peer: PeerId) -> Vec<Entry> {
     if !shown.username.is_empty() {
         let link = format!("https://t.me/{}", shown.username);
         let shared = link.clone();
-        entries.push(entry(icons::FORWARD, "Share the link", move || ui().show(Dialog::Share(shared.clone()))));
-        entries.push(entry(icons::LINK, "Copy the link", move || client().copy(&link, "The link")));
+        entries.push(entry(icons::FORWARD, "Share link", move || ui().show(Dialog::Share(shared.clone()))));
+        entries.push(entry(icons::LINK, "Copy link", move || client().copy(&link, "The link")));
     }
     if shown.user && !shown.own {
         let (first, last) = {
@@ -443,10 +443,10 @@ fn more_entries(peer: PeerId) -> Vec<Entry> {
         };
         if shown.contact {
             let name = format!("{first} {last}").trim().to_string();
-            entries.push(entry(icons::EDIT, "Edit the contact", move || ui().show(Dialog::EditContact(peer.bare()))));
-            entries.push(danger(icons::TRASH, "Delete the contact", move || {
-                let text = format!("{name} will be removed from your contacts. The chat stays.");
-                ui().ask("Delete the contact", &text, "Delete", true, move || client().delete_contact(peer.bare()));
+            entries.push(entry(icons::EDIT, "Edit contact", move || ui().show(Dialog::EditContact(peer.bare()))));
+            entries.push(danger(icons::TRASH, "Delete contact", move || {
+                let text = format!("{name} will be removed from your contacts. Your chat will be kept.");
+                ui().ask("Delete contact", &text, "Delete", true, move || client().delete_contact(peer.bare()));
             }));
         }
         let blocked = shown.blocked;
@@ -456,7 +456,7 @@ fn more_entries(peer: PeerId) -> Vec<Entry> {
         entries.push(entry(icons::WARNING, "Report", move || ui().show(Dialog::Report(peer))));
     }
     if !shown.user && shown.group {
-        entries.push(entry(icons::SHIELD, "What members may do", move || ui().push_right(RightPage::Permissions(peer))));
+        entries.push(entry(icons::SHIELD, "Permissions", move || ui().push_right(RightPage::Permissions(peer))));
     }
     if !shown.own {
         entries.push(Entry::Line);
@@ -528,11 +528,12 @@ fn SharedPage(peer: PeerId, kind: MediaKind) -> Element {
     };
     let first = load.clone();
     use_hook(move || first());
+    let list = use_hook(NodeRef::new);
     let result = found.get();
     let content = match (result.messages.is_empty(), result.loading) {
         (true, true) => rsx! { Spinner {} },
         (true, false) => {
-            let text = format!("{} of this chat will appear here.", kind.label());
+            let text = format!("{} shared in this chat will appear here.", kind.label());
             rsx! { Empty { icon: kind_icon(kind), title: "Nothing shared yet", text } }
         }
         _ => match kind {
@@ -548,7 +549,7 @@ fn SharedPage(peer: PeerId, kind: MediaKind) -> Element {
                         .take(columns)
                         .map(|message| rsx! { SharedCell { key: message.id.0, message: message.clone(), side } })
                         .collect();
-                    let row = stack_panel().orientation(Orientation::Horizontal).spacing(3.0).margin((8.0, 0.0, 8.0, 3.0)).children(cells);
+                    let row = stack_panel().orientation(Orientation::Horizontal).spacing(3.0).margin((8.0, 0.0, 8.0, 3.0)).children(in_order(cells));
                     (Key::from(format!("{columns}:{index}")), row.into_element())
                 }));
                 let more = load.clone();
@@ -556,6 +557,7 @@ fn SharedPage(peer: PeerId, kind: MediaKind) -> Element {
             }
             _ => {
                 let more = load.clone();
+                let scroller: NodeRef<ferroui_controls::ScrollViewer> = list;
                 let rows: Vec<Element> = result
                     .messages
                     .into_iter()
@@ -563,9 +565,15 @@ fn SharedPage(peer: PeerId, kind: MediaKind) -> Element {
                     .collect();
                 rsx! {
                     ScrollViewer {
+                        node_ref(scroller),
                         horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
-                        on_scroll_changed: move |_| more(),
-                        StackPanel { margin: (8.0, 0.0, 8.0, 16.0), spacing: 2.0, { rows } }
+                        on_scroll_changed: move |_| {
+                            let near = |list: &Ref<ferroui_controls::ScrollViewer>| list.offset().y + list.viewport().height > list.extent().height - 400.0;
+                            if scroller.get().as_ref().is_some_and(near) {
+                                more();
+                            }
+                        },
+                        StackPanel { margin: (8.0, 0.0, 8.0, 16.0), spacing: 2.0, { in_order(rows) } }
                     }
                 }
             }
@@ -578,6 +586,58 @@ fn SharedPage(peer: PeerId, kind: MediaKind) -> Element {
             on_size_changed: move |e| width.set_if_changed(e.new_size().width),
             PageHead { title: kind.label(), back: back(), end: Some(line(total, Font::CAPTION, p.text_secondary).margin((0.0, 0.0, 10.0, 0.0)).into_element()) }
             Decorator { Grid.row: 1, { content } }
+        }
+    }
+}
+
+/// The title and the address of what a message links to.
+#[component(rerender)]
+fn SharedLink(message: MessageRef) -> Element {
+    let p = theme().palette();
+    let links = message.body.links();
+    let (title, about) = match &message.media {
+        Some(Media::WebPage(page)) => (if page.title.is_empty() { page.site_name.clone() } else { page.title.clone() }, page.description.clone()),
+        _ => (String::new(), String::new()),
+    };
+    let first = links.first().cloned().unwrap_or_default();
+    let host = first.trim_start_matches("https://").trim_start_matches("http://").split('/').next().unwrap_or_default().to_string();
+    let title = if title.is_empty() { host } else { title };
+    let addresses: Vec<Element> = links
+        .into_iter()
+        .map(|link| {
+            let target = link.clone();
+            rsx! {
+                Button {
+                    class: "link",
+                    horizontal_alignment: HorizontalAlignment::Left,
+                    on_click: move |_| ui().follow(&target),
+                    { line(link, Font::CAPTION + 0.5, p.accent_light) }
+                }
+            }
+        })
+        .collect();
+    rsx! {
+        Grid {
+            column_definitions: "Auto,*",
+            margin: (2.0, 4.0),
+            Border {
+                width: 44.0,
+                height: 44.0,
+                corner_radius: 22.0,
+                background: color(p.accent_subtle),
+                vertical_alignment: VerticalAlignment::Top,
+                Icon { path: icons::LINK, size: 21.0, color: p.accent }
+            }
+            StackPanel {
+                Grid.column: 1,
+                margin: (12.0, 1.0, 0.0, 0.0),
+                spacing: 2.0,
+                { strong(title, Font::BODY, p.text_primary).horizontal_alignment(HorizontalAlignment::Left) }
+                if !about.is_empty() {
+                    { words(about, Font::CAPTION + 0.5, p.text_secondary).max_lines(2) }
+                }
+                { in_order(addresses) }
+            }
         }
     }
 }
@@ -607,7 +667,7 @@ fn SharedCell(message: MessageRef, side: f64) -> Element {
                 move |e| {
                     e.set_handled(true);
                     if let Some(target) = target.get() {
-                        show_menu(&target.upcast(), true, vec![entry(icons::CHAT, "Show in the chat", move || ui().open_message(key, id))]);
+                        show_menu(&target.upcast(), true, vec![entry(icons::CHAT, "Show in chat", move || ui().open_message(key, id))]);
                     }
                 }
             },
@@ -639,11 +699,7 @@ fn SharedRow(message: MessageRef) -> Element {
             rsx! { SoundPart { message: message.clone(), document: document.clone(), outgoing: false } }
         }
         Some(Media::Document(document)) => rsx! { FilePart { message: message.clone(), document: document.clone(), outgoing: false } },
-        _ => rsx! { FoundMessage { message: message.clone(), text: String::new() } },
-    };
-    let links: Vec<String> = match &message.media {
-        Some(Media::Document(_)) => Vec::new(),
-        _ => message.body.links(),
+        _ => rsx! { SharedLink { message: message.clone() } },
     };
     let sender = client().read(Part::CHATS, |store| store.sender_name(&message));
     let target: NodeRef<Border> = use_hook(NodeRef::new);
@@ -656,24 +712,11 @@ fn SharedRow(message: MessageRef) -> Element {
             on_context_requested: move |e| {
                 e.set_handled(true);
                 if let Some(target) = target.get() {
-                    show_menu(&target.upcast(), true, vec![entry(icons::CHAT, "Show in the chat", move || ui().open_message(key, id))]);
+                    show_menu(&target.upcast(), true, vec![entry(icons::CHAT, "Show in chat", move || ui().open_message(key, id))]);
                 }
             },
             StackPanel {
                 { content }
-                for link in links {
-                    Button {
-                        key: link.clone(),
-                        class: "link",
-                        horizontal_alignment: HorizontalAlignment::Left,
-                        margin: (62.0, 0.0, 0.0, 2.0),
-                        on_click: {
-                            let link = link.clone();
-                            move |_| ui().follow(&link)
-                        },
-                        { line(link.clone(), Font::CAPTION + 0.5, p.accent_light) }
-                    }
-                }
                 { line(format!("{sender} \u{00b7} {}", time::full(message.date)), Font::SMALL, p.text_tertiary).margin((62.0, 0.0, 0.0, 4.0)) }
             }
         }
@@ -708,25 +751,25 @@ fn member_menu(peer: PeerId, member: PeerId) -> Vec<Entry> {
     };
     let user = member.bare();
     let mut entries = vec![
-        entry(icons::CHAT, "Send a message", move || ui().open_peer(member)),
+        entry(icons::CHAT, "Send message", move || ui().open_peer(member)),
         entry(icons::PERSON, "Profile", move || ui().push_right(RightPage::Info(member))),
     ];
     if user == me || role == MemberRole::Owner {
         return entries;
     }
     if may_promote || may_ban {
-        entries.push(entry(icons::SHIELD, "Rights", move || ui().push_right(RightPage::Member(peer, user))));
+        entries.push(entry(icons::SHIELD, "Edit admin rights", move || ui().push_right(RightPage::Member(peer, user))));
     }
     if may_ban {
         let (one, two) = (name.clone(), name);
         entries.push(Entry::Line);
         entries.push(danger(icons::EXIT, "Remove", move || {
-            let text = format!("{one} will be removed and can come back with a link.");
-            ui().ask("Remove the member", &text, "Remove", true, move || client().remove_member(peer, user, false));
+            let text = format!("{one} will be removed but can rejoin with an invite link.");
+            ui().ask("Remove member", &text, "Remove", true, move || client().remove_member(peer, user, false));
         }));
         entries.push(danger(icons::BLOCK, "Remove and ban", move || {
-            let text = format!("{two} will be removed and cannot come back.");
-            ui().ask("Ban the member", &text, "Ban", true, move || client().remove_member(peer, user, true));
+            let text = format!("{two} will be removed and won't be able to rejoin.");
+            ui().ask("Ban member", &text, "Ban", true, move || client().remove_member(peer, user, true));
         }));
     }
     entries
@@ -779,7 +822,7 @@ fn MembersPage(peer: PeerId) -> Element {
         let who = PeerId::user(member.user);
         let press = PeerAction(Rc::new(move |member| open_member(peer, member)));
         let menu = Some(PeerMenu(Rc::new(move |member| member_menu(peer, member))));
-        (Key::from(who.0), rsx! { Border { padding: (6.0, 1.0), PeerRow { peer: who, press, menu, end: member.badge() } } })
+        (Key::from(who.0), rsx! { Border { padding: (6.0, 1.0), PeerRow { peer: who, own: true, press, menu, end: member.badge() } } })
     }));
     let more: Rc<dyn Fn()> = Rc::new(move || {
         if known < total && query.with_untracked(|query| query.trim().is_empty()) {
@@ -800,7 +843,7 @@ fn MembersPage(peer: PeerId) -> Element {
             Decorator {
                 Grid.row: 2,
                 if empty {
-                    { line("No members to show", Font::BODY, p.text_secondary).horizontal_alignment(HorizontalAlignment::Center) }
+                    { line("No members", Font::BODY, p.text_secondary).horizontal_alignment(HorizontalAlignment::Center) }
                 } else {
                     Rows { count, row_height: 56.0, row, near_end: Some(more), end_space: 8.0 }
                 }
@@ -870,16 +913,16 @@ fn MemberPage(peer: PeerId, user: i64) -> Element {
     let now = rights.get();
     type Change = fn(&mut AdminRights, bool);
     let all: Vec<(&'static str, bool, Change, bool)> = vec![
-        ("Change the name and the picture", now.change_info, |r, on| r.change_info = on, true),
+        ("Change group info", now.change_info, |r, on| r.change_info = on, true),
         ("Post messages", now.post_messages, |r, on| r.post_messages = on, broadcast),
         ("Edit messages of others", now.edit_messages, |r, on| r.edit_messages = on, broadcast),
         ("Delete messages of others", now.delete_messages, |r, on| r.delete_messages = on, true),
         ("Ban members", now.ban_users, |r, on| r.ban_users = on, !broadcast),
-        ("Invite people", now.invite_users, |r, on| r.invite_users = on, true),
+        ("Add members", now.invite_users, |r, on| r.invite_users = on, true),
         ("Pin messages", now.pin_messages, |r, on| r.pin_messages = on, !broadcast),
         ("Manage topics", now.manage_topics, |r, on| r.manage_topics = on, forum),
         ("Manage calls", now.manage_call, |r, on| r.manage_call = on, true),
-        ("Make other administrators", now.add_admins, |r, on| r.add_admins = on, true),
+        ("Add new admins", now.add_admins, |r, on| r.add_admins = on, true),
     ];
     let right_rows: Vec<Element> = all
         .into_iter()
@@ -902,18 +945,18 @@ fn MemberPage(peer: PeerId, user: i64) -> Element {
             back: back(),
             StackPanel {
                 Card {
-                    PeerRow { peer: who, press: PeerAction(Rc::new(|who| ui().push_right(RightPage::Info(who)))), end: member.badge() }
+                    PeerRow { peer: who, own: true, press: PeerAction(Rc::new(|who| ui().push_right(RightPage::Info(who)))), end: member.badge() }
                 }
                 if owner {
-                    { words(format!("{name} owns this chat and has all rights."), Font::BODY, p.text_secondary).margin((12.0, 0.0)) }
+                    { words(format!("{name} is the owner and has all rights."), Font::BODY, p.text_secondary).margin((12.0, 0.0)) }
                 }
                 if may_promote && !owner {
-                    Card { title: if admin { "Rights of this administrator" } else { "Make an administrator with these rights" }, StackPanel { { right_rows } } }
-                    Decorator { margin: (0.0, 0.0, 0.0, 10.0), Field { value: title, label: "Title beside the name", hint: "admin", most: 16 } }
+                    Card { title: if admin { "What can this admin do?" } else { "What can this admin do?" }, StackPanel { { in_order(right_rows) } } }
+                    Decorator { margin: (0.0, 0.0, 0.0, 10.0), Field { value: title, label: "Custom title", hint: "admin", most: 16 } }
                     Decorator {
                         margin: (0.0, 0.0, 0.0, 14.0),
                         WordButton {
-                            text: if admin { "Save the rights" } else { "Make an administrator" },
+                            text: if admin { "Save" } else { "Promote to admin" },
                             wide: true,
                             press: act(move || {
                                 client().set_admin(peer, user, rights.get_untracked(), title.get_untracked().trim());
@@ -925,7 +968,7 @@ fn MemberPage(peer: PeerId, user: i64) -> Element {
                         Decorator {
                             margin: (0.0, 0.0, 0.0, 14.0),
                             WordButton {
-                                text: "Take all rights away",
+                                text: "Dismiss admin",
                                 look: "danger",
                                 wide: true,
                                 press: act(move || {
@@ -937,9 +980,9 @@ fn MemberPage(peer: PeerId, user: i64) -> Element {
                     }
                 }
                 if may_ban && !owner && !admin && !broadcast {
-                    Card { title: "This member may", StackPanel { { limit_rows } } }
+                    Card { title: "What can this member do?", StackPanel { { limit_rows } } }
                     WordButton {
-                        text: "Save the limits",
+                        text: "Save",
                         look: "soft",
                         wide: true,
                         press: act(move || {
@@ -959,13 +1002,13 @@ fn restriction_rows(limits: Signal<Restrictions>) -> Vec<Element> {
     type Change = fn(&mut Restrictions, bool);
     let all: [(&'static str, bool, Change); 8] = [
         ("Send messages", now.send_messages, |r, on| r.send_messages = on),
-        ("Send photos, videos and files", now.send_media, |r, on| r.send_media = on),
+        ("Send media", now.send_media, |r, on| r.send_media = on),
         ("Send stickers and GIFs", now.send_stickers, |r, on| r.send_stickers = on),
         ("Send polls", now.send_polls, |r, on| r.send_polls = on),
-        ("Show previews of links", now.embed_links, |r, on| r.embed_links = on),
+        ("Embed links", now.embed_links, |r, on| r.embed_links = on),
         ("Add members", now.invite_users, |r, on| r.invite_users = on),
         ("Pin messages", now.pin_messages, |r, on| r.pin_messages = on),
-        ("Change the name and the picture", now.change_info, |r, on| r.change_info = on),
+        ("Change group info", now.change_info, |r, on| r.change_info = on),
     ];
     all.into_iter()
         .map(|(title, limited, change)| {
@@ -1002,15 +1045,15 @@ fn PermissionsPage(peer: PeerId) -> Element {
         .collect();
     rsx! {
         Page {
-            title: "What members may do",
+            title: "Permissions",
             back: back(),
             StackPanel {
                 is_enabled: may,
-                Card { title: "Every member may", StackPanel { { rows } } }
+                Card { title: "What can members do?", StackPanel { { in_order(rows) } } }
                 Card {
                     title: "Slow mode",
-                    note: "How long a member waits before the next message.",
-                    StackPanel { { pauses } }
+                    note: "Members can send one message per this interval.",
+                    StackPanel { { in_order(pauses) } }
                 }
                 if may {
                     WordButton {
@@ -1025,7 +1068,7 @@ fn PermissionsPage(peer: PeerId) -> Element {
                         }),
                     }
                 } else {
-                    { words("Only administrators can change this.", Font::BODY, p.text_secondary).margin((12.0, 0.0)) }
+                    { words("Only admins can change these settings.", Font::BODY, p.text_secondary).margin((12.0, 0.0)) }
                 }
             }
         }
@@ -1045,7 +1088,7 @@ fn EditPage(peer: PeerId) -> Element {
     let look = face(peer);
     rsx! {
         Page {
-            title: if group { "Edit the group" } else { "Edit the channel" },
+            title: if group { "Edit group" } else { "Edit channel" },
             back: back(),
             StackPanel {
                 spacing: 14.0,
@@ -1053,13 +1096,13 @@ fn EditPage(peer: PeerId) -> Element {
                 if has_photo {
                     Decorator {
                         horizontal_alignment: HorizontalAlignment::Center,
-                        WordButton { text: "Remove the picture", look: "link", press: act(move || client().set_chat_photo(peer, None)) }
+                        WordButton { text: "Remove photo", look: "link", press: act(move || client().set_chat_photo(peer, None)) }
                     }
                 }
                 Field { value: title, label: "Name", most: 128 }
                 Field { value: about, label: "Description", tall: true, most: 255 }
                 if creator {
-                    Field { value: username, label: "Public name (empty: private)", hint: "name", most: 32 }
+                    Field { value: username, label: "Public link (leave empty for private)", hint: "name", most: 32 }
                 }
                 WordButton {
                     text: "Save",
@@ -1082,20 +1125,20 @@ fn EditPage(peer: PeerId) -> Element {
                 Card {
                     StackPanel {
                         if group {
-                            LinkRow { icon: icons::SHIELD, title: "What members may do", leads: true, press: act(move || ui().push_right(RightPage::Permissions(peer))) }
+                            LinkRow { icon: icons::SHIELD, title: "Permissions", leads: true, press: act(move || ui().push_right(RightPage::Permissions(peer))) }
                         }
                         LinkRow { icon: icons::PEOPLE, title: "Members", leads: true, press: act(move || ui().push_right(RightPage::Members(peer))) }
                         LinkRow {
                             icon: icons::CLOCK,
-                            title: "Delete messages by themselves",
+                            title: "Auto-delete messages",
                             value: period(chat.auto_delete),
                             press: act(move || ui().show(Dialog::AutoDelete(peer))),
                         }
                         LinkRow {
                             icon: icons::LINK,
-                            title: "New invite link",
-                            below: "The old one stops working",
-                            press: act(move || ui().ask("Make a new link?", "The old invite link stops working.", "Make a new link", false, move || client().renew_invite_link(peer))),
+                            title: "Revoke invite link",
+                            below: "Creates a new link",
+                            press: act(move || ui().ask("Revoke this link?", "The current invite link will stop working and a new one will be created.", "Revoke", false, move || client().renew_invite_link(peer))),
                         }
                     }
                 }

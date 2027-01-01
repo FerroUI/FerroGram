@@ -131,6 +131,18 @@ pub fn PeerFace(
     }
 }
 
+/// Gives each element without a key its place as its key: for parts whose order does not change.
+pub fn in_order(elements: Vec<Element>) -> Vec<Element> {
+    elements
+        .into_iter()
+        .enumerate()
+        .map(|(at, element)| match element.key() {
+            Some(_) => element,
+            None => ferroui_view::element::with_key(element, Key::from(at as i64)),
+        })
+        .collect()
+}
+
 // ---- Buttons --------------------------------------------------------------------------------
 
 /// A round button with an icon.
@@ -175,7 +187,7 @@ pub fn IconButton(
 pub fn WordButton(
     text: String,
     press: Act,
-    #[prop(default = "accent")] look: &'static str,
+    #[prop(default = "main")] look: &'static str,
     #[prop(default = "")] icon: &'static str,
     #[prop(default = true)] enabled: bool,
     #[prop(default = false)] wide: bool,
@@ -183,7 +195,7 @@ pub fn WordButton(
 ) -> Element {
     let p = theme().palette();
     let ink = match look {
-        "accent" => p.text_on_accent,
+        "main" => p.text_on_accent,
         "danger" => p.danger,
         _ => p.accent_light,
     };
@@ -562,6 +574,8 @@ pub fn focus_soon(input: &Ref<TextBox>) {
     ferrogram_client::host::after(std::time::Duration::from_millis(60), move || {
         if let Some(input) = weak.upgrade() {
             input.focus();
+            let end = input.text().map_or(0, |text| text.encode_utf16().count()) as i32;
+            input.set_caret_index(end);
         }
     });
 }
@@ -687,7 +701,7 @@ fn menu_entry(entry: Entry, p: Palette) -> Element {
             .into_element(),
         Entry::More { icon, text, entries } => {
             let entries: Vec<Element> = entries.into_iter().map(|entry| menu_entry(entry, p)).collect();
-            menu_item().header(text).icon(glyph(icon, 17.0, p.text_secondary)).children(entries).into_element()
+            menu_item().header(text).icon(glyph(icon, 17.0, p.text_secondary)).children(in_order(entries)).into_element()
         }
     }
 }
@@ -719,7 +733,7 @@ pub fn show_menu(target: &Ref<Control>, at_pointer: bool, entries: Vec<Entry>) {
                     }
                 });
             })
-            .children(entries)
+            .children(in_order(entries))
             .into_element()
             .mount()
             .cast::<ContextMenu>()

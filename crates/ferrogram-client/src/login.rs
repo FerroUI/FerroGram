@@ -90,10 +90,10 @@ impl Client {
     pub fn use_credentials(&self, id: &str, hash: &str) {
         let (id, hash) = (id.trim().parse::<i32>().unwrap_or(0), hash.trim());
         if id <= 0 {
-            return self.login_failed("The API id is a number.");
+            return self.login_failed("The api_id must be a number.");
         }
         if hash.len() != 32 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return self.login_failed("The API hash has 32 letters and digits.");
+            return self.login_failed("The api_hash must have 32 characters.");
         }
         {
             let mut session = self.net.session.borrow_mut();
@@ -233,7 +233,7 @@ impl Client {
                     "auth.sentCodeTypeFragmentSms" => CodeKind::Other("The code is on fragment.com.".into()),
                     "auth.sentCodeTypeSetUpEmailRequired" => {
                         return self.login_failed(
-                            "Telegram asks for a sign-in e-mail address first. Add it in an official application.",
+                            "Telegram requires a login email first. Add one in an official app.",
                         )
                     }
                     _ => CodeKind::Other("Enter the code Telegram sent you.".into()),
@@ -427,7 +427,7 @@ pub(crate) fn password_check(object: &TlObject, password: &str) -> Result<Tl, St
     let algorithm = object
         .obj("current_algo")
         .filter(|algorithm| algorithm.name.starts_with("passwordKdfAlgoSHA256"))
-        .ok_or("This version does not know how the password is checked.")?;
+        .ok_or("This kind of password check is not supported.")?;
     let prime = algorithm.bytes("p").unwrap_or_default();
     let base = algorithm.int("g").unwrap_or(0);
     // A prime that is not the published one could be chosen to reveal the password.

@@ -208,7 +208,7 @@ impl Client {
     pub fn block(&self, peer: PeerId, blocked: bool) {
         self.change(Part::ALL, |store| set_blocked(store, peer, blocked));
         let name = self.store.borrow().peer_name(peer);
-        self.say(if blocked { format!("{name} is blocked.") } else { format!("{name} may write to you again.") });
+        self.say(if blocked { format!("{name} is blocked.") } else { format!("{name} was unblocked.") });
         if self.is_live() {
             let query = call(if blocked { "contacts.block" } else { "contacts.unblock" });
             self.ask(query.arg("id", self.input_peer(peer)), |_, _| {});
@@ -252,11 +252,11 @@ impl Client {
             }
         });
         if !self.is_live() {
-            return self.say("The profile was changed.");
+            return self.say("Your profile was updated.");
         }
         let query = call("account.updateProfile").arg("first_name", first).arg("last_name", last).arg("about", bio);
         self.try_ask(query, |client, answer| match answer {
-            Ok(_) => client.say("The profile was changed."),
+            Ok(_) => client.say("Your profile was updated."),
             Err(error) => {
                 client.complain(explain(&error));
                 client.load_self();
@@ -275,7 +275,7 @@ impl Client {
                         user.username = username;
                     }
                 });
-                client.say("The username was changed.");
+                client.say("Your username was updated.");
             }
         };
         if !self.is_live() {
@@ -319,7 +319,7 @@ impl Client {
                 if let Some(object) = value.as_obj() {
                     client.take_people(object);
                 }
-                client.say("The photo was changed.");
+                client.say("Your photo was updated.");
             }),
             Err(error) => client.complain(error),
         });
@@ -577,7 +577,7 @@ impl Client {
                     let message = Some(MessageId::server(message));
                     done(LinkTarget::Chat { peer, message, start: String::new() });
                 } else {
-                    self.complain("This message is in a chat you are not a member of.");
+                    self.complain("You are not a member of this chat.");
                 }
             }
             TelegramLink::Invite(hash) => self.check_invite(hash, done),

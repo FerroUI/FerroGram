@@ -4,6 +4,7 @@ use crate::bubble::{ChatLook, MessageRow, NotePart, ServiceRow, UnreadRow};
 use crate::common::*;
 use ferrogram_client::host::after;
 use ferrogram_core::{thread_rows, Row};
+use ferroui_base::reactive::Subscription;
 use ferroui_base::Vector;
 use ferroui_controls::ScrollViewer;
 use std::cell::{Cell, RefCell};
@@ -121,6 +122,9 @@ struct ListState {
     day: Signal<String>,
     day_turn: Rc<Cell<u32>>,
     rows: Memo<Rc<Vec<Row>>>,
+    /// The content or the window changed, and the rows are not in their new places yet.
+    unsettled: Cell<bool>,
+    layout: RefCell<Option<Subscription>>,
 }
 
 impl ListState {
@@ -383,6 +387,13 @@ pub fn show_end(thread: ThreadKey) {
     }
 }
 
+/// Where the list of a chat is, for the checks: what it aims at, and the offset, the height of its
+/// content and of its window.
+pub fn place_of(thread: ThreadKey) -> Option<(String, (f64, f64, f64))> {
+    let list = LISTS.with(|lists| lists.borrow().iter().find(|list| list.thread == thread).cloned())?;
+    Some((format!("{:?}", list.aim.get()), list.height()?))
+}
+
 #[component(rerender)]
 pub fn MessageList(look: ChatLook) -> Element {
     let thread = look.key;
@@ -440,6 +451,8 @@ pub fn MessageList(look: ChatLook) -> Element {
             day: signal(String::new()),
             day_turn: Rc::default(),
             rows,
+            unsettled: Cell::new(false),
+            layout: RefCell::new(None),
         });
         LISTS.with(|lists| lists.borrow_mut().push(state.clone()));
         let gone = state.clone();
@@ -485,10 +498,10 @@ pub fn MessageList(look: ChatLook) -> Element {
             });
         }
     }
-    // The own messages are always shown.
-    let own_new = state.shown.borrow().last().map(row_id).zip(shown.last().map(row_id)).is_some_and(|(before, now)| before != now)
-        && matches!(shown.last(), Some(Row::Bubble { messages, .. }) if messages.iter().any(|m| m.outgoing && m.id.server_id().is_none()));
-    if own_new {
+    // The own messages are always shown, those of others when the newest one was in view.
+    let more = state.shown.borrow().last().map(row_id).zip(shown.last().map(row_id)).is_some_and(|(before, now)| before != now);
+    let own = matches!(shown.last(), Some(Row::Bubble { messages, .. }) if messages.iter().any(|m| m.outgoing && m.id.server_id().is_none()));
+    if more && (own || span.end.is_none() && state.at_end.get_untracked()) {
         state.aim.set(Aim::End);
     }
     *state.shown.borrow_mut() = shown.clone();
@@ -516,19 +529,22 @@ pub fn MessageList(look: ChatLook) -> Element {
                 horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
                 vertical_scroll_bar_visibility: ScrollBarVisibility::Auto,
                 focusable: false,
-                on_scroll_changed: move |e| moved.moved(e.extent_delta(), e.viewport_delta()),
+                on_scroll_changed: move |e| ListState::moved(&moved, e.extent_delta(), e.viewport_delta()),
                 on_key_down: move |e| {
                     if e.key == KeyName::End {
                         e.set_handled(true);
                         keys.go_to_end();
                     }
                 },
-                StackPanel {
-                    node_ref(state.panel),
-                    vertical_alignment: VerticalAlignment::Bottom,
-                    margin: (0.0, 10.0, 0.0, 8.0),
-                    max_width: 1100.0,
-                    { elements }
+                // The place of the panel in this is its place in what scrolls.
+                Decorator {
+                    StackPanel {
+                        node_ref(state.panel),
+                        vertical_alignment: VerticalAlignment::Bottom,
+                        margin: (0.0, 10.0, 0.0, 8.0),
+                        max_width: 1100.0,
+                        { in_order(elements) }
+                    }
                 }
             }
             if empty {
@@ -551,14 +567,37 @@ pub fn MessageList(look: ChatLook) -> Element {
 }
 
 impl ListState {
-    fn moved(&self, extent: Vector, viewport: Vector) {
-        if !self.span.is_alive() {
+    fn moved(this: &Rc<Self>, extent: Vector, viewport: Vector) {
+        if !this.span.is_alive() {
             return;
         }
+        this.follow_layout();
         let changed = extent.y != 0.0 || viewport.y != 0.0 || viewport.x != 0.0;
         if changed {
-            self.settle();
+            this.settle();
+            this.unsettled.set(true);
         }
+        this.moved_to(changed);
+    }
+
+    /// Goes to the place again when the rows are where they belong, before they are drawn.
+    fn follow_layout(self: &Rc<Self>) {
+        if self.layout.borrow().is_some() {
+            return;
+        }
+        let Some(panel) = self.panel.get() else { return };
+        let list = Rc::downgrade(self);
+        let follow = panel.layout_updated(move || {
+            if let Some(list) = list.upgrade().filter(|list| list.span.is_alive()) {
+                if list.unsettled.take() {
+                    list.settle();
+                }
+            }
+        });
+        *self.layout.borrow_mut() = Some(follow);
+    }
+
+    fn moved_to(&self, changed: bool) {
         let Some((offset, _, _)) = self.height() else { return };
         let ours = (offset - self.expected.get()).abs() < 1.0;
         self.look(!changed && !ours);
@@ -569,7 +608,7 @@ impl ListState {
 
     /// Remembers the place for the next time the chat is opened.
     fn keep_place(&self) {
-        if self.aim.get() == Aim::End {
+        if self.aim.get() == Aim::End || self.at_end.is_alive() && self.at_end.get_untracked() {
             return;
         }
         let held = self.held.borrow().clone();
@@ -640,7 +679,7 @@ fn EndButton(thread: ThreadKey, at_end: Signal<bool>, go: Act) -> Element {
                 corner_radius: 22.0,
                 margin: (0.0, 8.0, 0.0, 0.0),
                 is_enabled: shown,
-                ToolTip.tip: "Go to the newest message",
+                ToolTip.tip: "Scroll to bottom",
                 on_click: move |_| go(),
                 Border {
                     width: 44.0,
@@ -670,13 +709,13 @@ fn EmptyChat(thread: ThreadKey) -> Element {
     let p = theme().palette();
     let (title, text) = client().read(Part::CHATS, |store| match store.chats.get(&thread.peer) {
         Some(chat) if chat.kind == ChatKind::Saved => (
-            "Your own space",
-            "Keep messages, files and links here. They are on all your devices.".to_string(),
+            "Your cloud storage",
+            "Forward messages here or send media and files. They are available on all your devices.".to_string(),
         ),
         Some(chat) if chat.kind == ChatKind::Bot && !chat.about.is_empty() => ("What can this bot do?", chat.about.clone()),
-        Some(chat) if chat.is_broadcast() => ("Nothing posted yet", "Posts of this channel will appear here.".to_string()),
-        Some(chat) if chat.is_group() => ("No messages yet", "Write the first message of this group.".to_string()),
-        _ => ("No messages yet", "Say hello with a message or a sticker.".to_string()),
+        Some(chat) if chat.is_broadcast() => ("Nothing posted yet", "Posts in this channel will appear here.".to_string()),
+        Some(chat) if chat.is_group() => ("No messages yet", "Send the first message to this group.".to_string()),
+        _ => ("No messages yet", "Send a message or a sticker to say hello.".to_string()),
     });
     rsx! {
         Border {

@@ -277,10 +277,10 @@ pub fn AlbumPart(messages: Vec<MessageRef>, width: f64, radius: f64) -> Element 
             })
             .collect();
         out.push(
-            stack_panel().orientation(Orientation::Horizontal).spacing(2.0).children(cells).into_element(),
+            stack_panel().orientation(Orientation::Horizontal).spacing(2.0).children(in_order(cells)).into_element(),
         );
     }
-    stack_panel().spacing(2.0).children(out).into_element()
+    stack_panel().spacing(2.0).children(in_order(out)).into_element()
 }
 
 /// A sticker, or a picture without a frame.
@@ -431,7 +431,7 @@ fn save_when_ready(document: Document, file: Signal<FileState>, turn: u32) {
             let name = if document.name.is_empty() { "file".to_string() } else { document.name.clone() };
             host().save_file(&name, &document.mime, blob.0);
         }
-        FileState::Failed(error) => client().complain(format!("The file was not saved: {error}")),
+        FileState::Failed(error) => client().complain(format!("The file could not be saved: {error}")),
         _ if turn < 6000 => {
             if turn == 4 {
                 client().say("Downloading the file...");
@@ -628,7 +628,7 @@ pub fn PollPart(message: MessageRef, poll: Poll, outgoing: bool) -> Element {
             margin: (0.0, 2.0, 0.0, 4.0),
             { words(poll.question.clone(), Font::TITLE, i.text).font_weight(FontWeight::SemiBold) }
             { line(kind, Font::CAPTION, i.second).margin((0.0, 0.0, 0.0, 4.0)) }
-            { options }
+            { in_order(options) }
             if !solution.is_empty() {
                 { words(solution, Font::CAPTION, i.second).margin((0.0, 4.0, 0.0, 0.0)) }
             }
@@ -646,7 +646,7 @@ pub fn PollPart(message: MessageRef, poll: Poll, outgoing: bool) -> Element {
                     }
                 }
                 if can_retract {
-                    WordButton { text: "Take the vote back", look: "link", press: act(move || client().vote(peer, id, Vec::new())) }
+                    WordButton { text: "Retract vote", look: "link", press: act(move || client().vote(peer, id, Vec::new())) }
                 }
             }
         }
@@ -792,7 +792,28 @@ pub fn InfoPart(
                 }
             }
             if let Some(press) = press {
-                WordButton { text: action_text, look: "soft", wide: true, press }
+                PartButton { text: action_text, outgoing, press }
+            }
+        }
+    }
+}
+
+/// A button inside a message, as wide as the message.
+#[component(rerender)]
+pub fn PartButton(text: String, outgoing: bool, press: Act) -> Element {
+    let i = inks(theme(), outgoing);
+    rsx! {
+        Button {
+            class: "veil",
+            corner_radius: Radius::CONTROL,
+            horizontal_alignment: HorizontalAlignment::Stretch,
+            horizontal_content_alignment: HorizontalAlignment::Stretch,
+            on_click: move |_| press(),
+            Border {
+                background: color(i.part),
+                corner_radius: Radius::CONTROL,
+                padding: (14.0, 8.0),
+                { strong(text, Font::BODY, i.accent).horizontal_alignment(HorizontalAlignment::Center) }
             }
         }
     }
@@ -861,7 +882,7 @@ pub fn MediaPart(message: MessageRef, most: f64, corners: Corners) -> Element {
         Some(Media::Poll(poll)) => rsx! { PollPart { message: message.clone(), poll, outgoing } },
         Some(Media::Contact { first_name, last_name, phone, user }) => {
             let name = format!("{first_name} {last_name}").trim().to_string();
-            let action = user.map(|peer| ("Send a message".to_string(), act(move || ui().open_peer(peer))));
+            let action = user.map(|peer| ("Send message".to_string(), act(move || ui().open_peer(peer))));
             rsx! { InfoPart { icon: icons::PERSON, title: name, text: phone, outgoing, peer: user, action } }
         }
         Some(Media::Location { latitude, longitude, title, address, live_until }) => {
@@ -874,7 +895,7 @@ pub fn MediaPart(message: MessageRef, most: f64, corners: Corners) -> Element {
             let place = format!("{latitude:.5}, {longitude:.5}");
             let text = if address.is_empty() { place } else { format!("{address}\n{place}") };
             let url = format!("https://www.openstreetmap.org/?mlat={latitude}&mlon={longitude}#map=16/{latitude}/{longitude}");
-            let action = Some(("Open the map".to_string(), act(move || host().open_url(&url))));
+            let action = Some(("Open map".to_string(), act(move || host().open_url(&url))));
             rsx! { InfoPart { icon: icons::PLACE, title, text, outgoing, action } }
         }
         Some(Media::Dice { emoji, value }) => {
@@ -903,11 +924,11 @@ pub fn MediaPart(message: MessageRef, most: f64, corners: Corners) -> Element {
         }
         Some(Media::Story { peer, .. }) => {
             let name = client().chat_title(peer);
-            let action = Some(("Show the stories".to_string(), act(move || ui().story.set(Some((peer, 0))))));
+            let action = Some(("View stories".to_string(), act(move || ui().story.set(Some((peer, 0))))));
             rsx! { InfoPart { icon: icons::EYE, title: "Story", text: name, outgoing, action } }
         }
         Some(Media::Unsupported(what)) => {
-            rsx! { InfoPart { icon: icons::INFO, title: what, text: "This kind of message is not shown here yet.", outgoing } }
+            rsx! { InfoPart { icon: icons::INFO, title: what, text: "This message is not supported yet.", outgoing } }
         }
         None => border().into_element(),
     }

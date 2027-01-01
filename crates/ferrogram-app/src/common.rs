@@ -7,7 +7,7 @@ pub use crate::widgets::line;
 pub use crate::widgets::*;
 pub use ferrogram_client::{client, FileState, Mode, Part, PanelPlace, SendOptions};
 pub use ferrogram_controls::{
-    glyph, icons, Avatar, Face, Fit, FormattedText, Icon, Picture, PictureKey, Ring, RowMaker, Rows, TextLook,
+    glyph, icons, Avatar, Face, Fit, FormattedText, Icon, Picture, PictureKey, Ring, RowMaker, Rows, Surface, TextLook,
 };
 pub use ferrogram_core::{
     time, Blob, Chat, ChatKind, Document, DocumentKind, FileRef, Media, Message, MessageId, MessageRef, PeerId,

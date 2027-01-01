@@ -152,7 +152,7 @@ impl Theme {
                 link_out: 0xFFFFFFFF,
                 part_in: with_alpha(accent, 0x26),
                 part_out: 0x24FFFFFF,
-                service_bg: 0x99101A24,
+                service_bg: 0xD9223140,
                 service_text: 0xFFFFFFFF,
                 badge_unread_bg: mix(accent, 0xFF000000, 0.84),
                 badge_muted_bg: 0xFF44586A,

@@ -590,7 +590,7 @@ impl Client {
                 }
                 client.apply_updates(&value);
                 if scheduled {
-                    client.say("The message will be sent at the chosen time.");
+                    client.say("Your message has been scheduled.");
                 }
             }
             Err(error) => {
@@ -757,7 +757,7 @@ impl Client {
                 .arg("media", uploaded_media(&message, &file, uploaded));
             client.try_ask(query, move |client, answer| {
                 let media = answer.map_err(|error| explain(&error)).and_then(|value| {
-                    value.as_obj().and_then(input_media).ok_or_else(|| "Telegram did not take the file.".into())
+                    value.as_obj().and_then(input_media).ok_or_else(|| "The file could not be uploaded.".into())
                 });
                 if let Some(media) = client.uploaded(random, media) {
                     ready.push((message, media));
@@ -809,14 +809,14 @@ impl Client {
                 let media = tl("inputMediaDocument").arg("id", input_document(*id, *access_hash, reference));
                 self.post_media(message, media, options);
             }
-            _ => self.complain("This sticker is not on Telegram."),
+            _ => self.complain("This sticker is not available."),
         }
     }
 
     pub fn send_contact(&self, key: ThreadKey, user: i64, options: SendOptions) {
         let Some(user) = self.store.borrow().users.get(&user).cloned() else { return };
         if user.phone.is_empty() {
-            return self.complain("The phone number of this person is not visible to you.");
+            return self.complain("This user's phone number is hidden.");
         }
         let media = Media::Contact {
             first_name: user.first_name.clone(),
@@ -834,7 +834,7 @@ impl Client {
 
     pub fn send_location(&self, key: ThreadKey, latitude: f64, longitude: f64, options: SendOptions) {
         if !(-90.0..=90.0).contains(&latitude) || !(-180.0..=180.0).contains(&longitude) {
-            return self.complain("This is not a place on earth.");
+            return self.complain("These coordinates are not valid.");
         }
         let media = Media::Location { latitude, longitude, title: String::new(), address: String::new(), live_until: 0 };
         let input = tl("inputMediaGeoPoint")
@@ -941,7 +941,7 @@ impl Client {
                     self.post_media(message, media, options);
                 }
             }
-            _ => self.complain("This message cannot be sent again. Write a new one."),
+            _ => self.complain("This message can't be resent. Please write a new one."),
         }
     }
 

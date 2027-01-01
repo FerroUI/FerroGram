@@ -5,6 +5,7 @@ pub mod icons;
 pub mod picture;
 pub mod qr_code;
 pub mod rows;
+pub mod surface;
 pub mod text_view;
 pub mod wallpaper;
 pub mod waveform;
@@ -14,6 +15,7 @@ pub use icons::{glyph, Icon};
 pub use picture::{decoded, set_decoder, Fit, Picture, PictureKey, Pixels};
 pub use qr_code::QrCode;
 pub use rows::{RowMaker, Rows};
+pub use surface::Surface;
 pub use text_view::{
     clear_selection, on_text_action, selected_text, FormattedText, TextLook,
 };

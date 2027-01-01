@@ -5,7 +5,7 @@ use ferrogram_mtproto::QrMatrix;
 use ferrogram_theme::{Palette, Radius};
 use ferroui_base::input::InputElementImpl;
 use ferroui_base::interactivity::InteractiveImpl;
-use ferroui_base::layout::LayoutableImpl;
+use ferroui_base::layout::{HorizontalAlignment, LayoutableImpl, VerticalAlignment};
 use ferroui_base::media::DrawingContext;
 use ferroui_base::{
     ferro_class, ferro_class_info, ferro_impl_classes, instantiate, FerroObjectImpl, Rect, Ref, Size,
@@ -100,7 +100,10 @@ impl QrCodeControl {
     }
 
     pub fn new() -> Ref<Self> {
-        instantiate(Self::construct())
+        let this = instantiate(Self::construct());
+        this.set_horizontal_alignment(HorizontalAlignment::Center);
+        this.set_vertical_alignment(VerticalAlignment::Center);
+        this
     }
 }
 

@@ -131,6 +131,15 @@ impl Store {
         peer
     }
 
+    /// The name of a chat in a list: the chat with oneself is called the saved messages.
+    pub fn title(&self, peer: PeerId) -> String {
+        if peer == self.self_peer() {
+            "Saved Messages".into()
+        } else {
+            self.peer_name(peer)
+        }
+    }
+
     pub fn peer_name(&self, peer: PeerId) -> String {
         if peer.is_user() {
             if let Some(user) = self.users.get(&peer.bare()) {

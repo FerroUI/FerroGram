@@ -287,6 +287,26 @@ fn Grip(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferroui_platform_core::FerroLocator;
+    use ferroui_windowing_contracts::input::StandardCursorType;
+    use ferroui_windowing_contracts::platform::{ICursorFactory, ICursorImpl};
+
+    /// The splitters ask the platform for a pointer.
+    struct NoPointer;
+
+    impl ICursorImpl for NoPointer {
+        fn dispose(&self) {}
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    impl ICursorFactory for NoPointer {
+        fn get_cursor(&self, _: StandardCursorType) -> Rc<dyn ICursorImpl> {
+            Rc::new(NoPointer)
+        }
+    }
 
     #[test]
     fn a_panel_leaves_enough_to_the_middle() {
@@ -299,6 +319,7 @@ mod tests {
 
     #[test]
     fn the_middle_makes_room_only_for_pinned_panels() {
+        FerroLocator::current_mutable().bind::<dyn ICursorFactory>().to_constant(Rc::new(NoPointer));
         let owner = Owner::new_root();
         owner.with(|| {
             let place = signal(Place::Pinned);

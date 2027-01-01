@@ -239,7 +239,7 @@ pub fn fill(store: &mut Store, now: i64) {
     let mut me = user(DEMO_ME, "Alex Morgan", "alex_morgan", Presence::Online { until: now + 300 });
     me.is_self = true;
     me.is_contact = false;
-    me.phone = "48500000000".into();
+    me.phone = "15550100".into();
     me.bio = "Building small, fast tools.".into();
     store.upsert_user(me);
 
@@ -256,7 +256,7 @@ pub fn fill(store: &mut Store, now: i64) {
     for (index, (id, name, username, presence, bio)) in people.into_iter().enumerate() {
         let mut person = user(id, name, username, presence);
         person.bio = bio.into();
-        person.phone = format!("4850000{:04}", 1000 + index * 37);
+        person.phone = format!("155501{:02}", 1 + index);
         person.is_premium = id == MAYA;
         store.upsert_user(person);
         store.contacts.push(id);
@@ -397,8 +397,8 @@ fn add_team_talk(store: &mut Store, now: i64) {
     );
     talk.say(DEMO_ME, DAY + 4 * HOUR, "Nice and short. Can we use it in the docs?");
     talk.say(ADA, DAY + 4 * HOUR - 100, "Sure, go ahead.");
-    let paper = sample_pdfs::progpu_architecture_pdf();
-    talk.say(NOAH, 7 * HOUR, "The architecture paper, third revision. Comments welcome.").media =
+    let paper = sample_pdfs::release_plan();
+    talk.say(NOAH, 7 * HOUR, "The release plan, third revision. Comments welcome.").media =
         Some(Media::Document(document(6003, &paper.filename, "application/pdf", paper.bytes)));
     for (index, seed) in [1u32, 3, 4].into_iter().enumerate() {
         let shot = talk.say(INES, 5 * HOUR - index as i64, if index == 0 { "Three directions for the new wallpaper. Which one do you like?" } else { "" });
@@ -634,7 +634,7 @@ fn add_private_talks(store: &mut Store, now: i64) {
     talk.say(SARA, 10 * HOUR, "").media = Some(Media::Contact {
         first_name: "Mountain".into(),
         last_name: "Hut".into(),
-        phone: "+48 500 000 999".into(),
+        phone: "+1 555 0199".into(),
         user: None,
     });
     talk.say(LEO, 9 * HOUR, "Train at 07:12, platform 3.").pinned = true;
@@ -643,7 +643,7 @@ fn add_private_talks(store: &mut Store, now: i64) {
     let mut talk = Talk::new(PeerId::user(DEMO_ME), now);
     talk.say(DEMO_ME, 8 * DAY, "Ideas for the next version:\n- offline search\n- a calendar for the history\n- shortcuts for folders");
     talk.say(DEMO_ME, 3 * DAY, "https://ferroui.com/docs/declarative-ui");
-    let guide = sample_pdfs::winui3_design_spec_pdf();
+    let guide = sample_pdfs::design_notes();
     talk.say(DEMO_ME, DAY, "").media =
         Some(Media::Document(document(6040, &guide.filename, "application/pdf", guide.bytes)));
     talk.finish(store, 0);

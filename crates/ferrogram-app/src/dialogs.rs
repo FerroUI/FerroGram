@@ -1,6 +1,6 @@
 //! The dialogs over the window: questions, what is sent, and lists of one kind.
 
-use crate::bubble::{ChatLook, MessageRow};
+use crate::bubble::{ChatLook, MessageRow, NotePart};
 use crate::common::*;
 use crate::media::StickerPart;
 use crate::people::{PeerAction, PeerRow};
@@ -127,7 +127,7 @@ fn Sheet(
                     spacing: 8.0,
                     WordButton { text: no, look: "plain", press: close_act() }
                     if let Some((text, press)) = yes {
-                        WordButton { text, look: if danger { "danger" } else { "accent" }, enabled, press }
+                        WordButton { text, look: if danger { "danger" } else { "main" }, enabled, press }
                     }
                 }
             }
@@ -235,7 +235,7 @@ fn ForwardDialog(from: Option<PeerId>, messages: Vec<MessageId>, text: String) -
     });
     let title = match (from, many) {
         (None, _) => "Share with".to_string(),
-        (_, 1) => "Forward a message".to_string(),
+        (_, 1) => "Forward message".to_string(),
         _ => format!("Forward {many} messages"),
     };
     rsx! {
@@ -265,7 +265,7 @@ fn ForwardDialog(from: Option<PeerId>, messages: Vec<MessageId>, text: String) -
                         CheckBox {
                             is_checked: hide.get(),
                             on_is_checked_changed: move |_| hide.update(|hide| *hide = !*hide),
-                            { line("Hide who wrote it", Font::BODY, p.text_primary) }
+                            { line("Hide sender name", Font::BODY, p.text_primary) }
                         }
                     }
                 }
@@ -362,7 +362,7 @@ fn FilesDialog(thread: ThreadKey, files: Vec<PickedFile>) -> Element {
         );
     });
     let title = match now.len() {
-        1 => "Send a file".to_string(),
+        1 => "Send file".to_string(),
         count => format!("Send {count} files"),
     };
     let count = now.len();
@@ -377,10 +377,10 @@ fn FilesDialog(thread: ThreadKey, files: Vec<PickedFile>) -> Element {
                 ScrollViewer {
                     max_height: 270.0,
                     horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
-                    StackPanel { spacing: 8.0, { rows } }
+                    StackPanel { spacing: 8.0, { in_order(rows) } }
                 }
                 if count > 1 {
-                    { line(format!("{} together", time::file_size(total as i64)), Font::CAPTION, p.text_secondary) }
+                    { line(format!("{} total", time::file_size(total as i64)), Font::CAPTION, p.text_secondary) }
                 }
                 Field { value: caption, hint: "Add a caption", tall: true, focus: !ui().is_phone() }
                 if visual {
@@ -432,7 +432,7 @@ fn PollDialog(thread: ThreadKey) -> Element {
             })
             .collect();
         if quiz && !answers.iter().any(|answer| answer.correct) {
-            return client().complain("Mark the right answer.");
+            return client().complain("Mark the correct answer.");
         }
         let poll = Poll {
             id: 0,
@@ -464,12 +464,12 @@ fn PollDialog(thread: ThreadKey) -> Element {
                         Button {
                             class: "veil",
                             margin: (0.0, 0.0, 10.0, 0.0),
-                            ToolTip.tip: "The right answer",
+                            ToolTip.tip: "Correct answer",
                             on_click: move |_| right.set(at),
                             CheckMark { on: right.get() == at }
                         }
                     }
-                    Decorator { Grid.column: 1, Field { value: text, hint: "An answer", most: 100 } }
+                    Decorator { Grid.column: 1, Field { value: text, hint: "Option", most: 100 } }
                     Decorator {
                         Grid.column: 2,
                         margin: (4.0, 0.0, 0.0, 0.0),
@@ -493,7 +493,7 @@ fn PollDialog(thread: ThreadKey) -> Element {
     let switch = |title: &'static str, value: Signal<bool>, enabled: bool| {
         rsx! { SwitchRow { title, on: value.get(), enabled, change: Rc::new(move |on| value.set(on)) as Rc<dyn Fn(bool)> } }
     };
-    let switches = vec![switch("Show who voted", public, true), switch("Several answers", multiple, !is_quiz), switch("Quiz with one right answer", quiz, true)];
+    let switches = vec![switch("Show who voted", public, true), switch("Allow multiple answers", multiple, !is_quiz), switch("Quiz mode", quiz, true)];
     rsx! {
         Sheet {
             title: "New poll",
@@ -501,16 +501,16 @@ fn PollDialog(thread: ThreadKey) -> Element {
             enabled: ready_to_send,
             StackPanel {
                 spacing: 12.0,
-                Field { value: question, label: "Question", hint: "Ask something", tall: true, focus: true, most: 255 }
+                Field { value: question, label: "Question", hint: "Ask a question", tall: true, focus: true, most: 255 }
                 StackPanel {
                     spacing: 8.0,
-                    { line("Answers", Font::CAPTION, p.text_secondary) }
-                    { rows }
+                    { line("Poll options", Font::CAPTION, p.text_secondary) }
+                    { in_order(rows) }
                     if count < 10 {
-                        WordButton { text: "Add an answer", look: "link", icon: icons::PLUS, press: act(add) }
+                        WordButton { text: "Add an option", look: "link", icon: icons::PLUS, press: act(add) }
                     }
                 }
-                StackPanel { margin: (-14.0, 0.0), { switches } }
+                StackPanel { margin: (-14.0, 0.0), { in_order(switches) } }
             }
         }
     }
@@ -532,7 +532,7 @@ fn ContactDialog(thread: ThreadKey) -> Element {
     }));
     rsx! {
         Sheet {
-            title: "Send a contact",
+            title: "Send contact",
             full: true,
             Grid {
                 row_definitions: "Auto,*",
@@ -572,13 +572,13 @@ fn LocationDialog(thread: ThreadKey) -> Element {
     });
     rsx! {
         Sheet {
-            title: "Send a location",
+            title: "Send location",
             yes: Some(("Send".to_string(), send.clone())),
             enabled: found.is_some(),
             StackPanel {
                 spacing: 10.0,
                 Field { value: text, label: "Latitude and longitude", hint: "48.8584, 2.2945", focus: true, enter: Some(send) }
-                { words("Every map application can copy the coordinates of a place. Nothing is read from this device.", Font::CAPTION, p.text_secondary) }
+                { words("Copy the coordinates of a place from any map. Your device location is not used.", Font::CAPTION, p.text_secondary) }
             }
         }
     }
@@ -620,7 +620,7 @@ fn EditContactDialog(user: i64) -> Element {
     });
     rsx! {
         Sheet {
-            title: if contact { "Edit the contact" } else { "Add to the contacts" },
+            title: if contact { "Edit contact" } else { "Add to contacts" },
             yes: Some(("Save".to_string(), save.clone())),
             enabled: first.with(|name| !name.trim().is_empty()),
             StackPanel {
@@ -636,7 +636,7 @@ fn EditContactDialog(user: i64) -> Element {
 
 #[component(rerender)]
 fn MuteDialog(peer: PeerId) -> Element {
-    const TIMES: [(i64, &str); 5] = [(3600, "For 1 hour"), (8 * 3600, "For 8 hours"), (86_400, "For 1 day"), (7 * 86_400, "For 1 week"), (0, "Until I turn it on again")];
+    const TIMES: [(i64, &str); 5] = [(3600, "For 1 hour"), (8 * 3600, "For 8 hours"), (86_400, "For 1 day"), (7 * 86_400, "For 1 week"), (0, "Until I turn it back on")];
     let rows: Vec<Element> = TIMES
         .into_iter()
         .map(|(seconds, title)| {
@@ -647,7 +647,7 @@ fn MuteDialog(peer: PeerId) -> Element {
             rsx! { LinkRow { key: title, icon: "", title, press } }
         })
         .collect();
-    rsx! { Sheet { title: "Mute", StackPanel { margin: (-14.0, 0.0), { rows } } } }
+    rsx! { Sheet { title: "Mute", StackPanel { margin: (-14.0, 0.0), { in_order(rows) } } } }
 }
 
 #[component(rerender)]
@@ -668,12 +668,12 @@ fn AutoDeleteDialog(peer: PeerId) -> Element {
     });
     rsx! {
         Sheet {
-            title: "Delete messages by themselves",
+            title: "Auto-delete messages",
             yes: Some(("Save".to_string(), save)),
             StackPanel {
                 spacing: 10.0,
-                StackPanel { margin: (-14.0, 0.0), { rows } }
-                { words("New messages disappear for everybody in this chat after this time.", Font::CAPTION, p.text_secondary) }
+                StackPanel { margin: (-14.0, 0.0), { in_order(rows) } }
+                { words("New messages will be deleted for everyone in this chat after this time.", Font::CAPTION, p.text_secondary) }
             }
         }
     }
@@ -682,7 +682,7 @@ fn AutoDeleteDialog(peer: PeerId) -> Element {
 #[component(rerender)]
 fn ReportDialog(peer: PeerId) -> Element {
     const REASONS: [(&str, &str); 5] =
-        [("spam", "Spam"), ("violence", "Violence"), ("fake", "A fake account"), ("drugs", "Illegal goods"), ("other", "Something else")];
+        [("spam", "Spam"), ("violence", "Violence"), ("fake", "Fake account"), ("drugs", "Illegal goods"), ("other", "Other")];
     let reason = use_signal(|| "spam");
     let comment = use_signal(String::new);
     let rows: Vec<Element> = REASONS
@@ -700,8 +700,8 @@ fn ReportDialog(peer: PeerId) -> Element {
             yes: Some(("Report".to_string(), send)),
             StackPanel {
                 spacing: 12.0,
-                StackPanel { margin: (-14.0, 0.0), { rows } }
-                Field { value: comment, label: "What happened", tall: true, most: 500 }
+                StackPanel { margin: (-14.0, 0.0), { in_order(rows) } }
+                Field { value: comment, label: "Add details", tall: true, most: 500 }
             }
         }
     }
@@ -744,13 +744,13 @@ fn DateDialog(thread: ThreadKey) -> Element {
         close();
         client().find_by_date(thread, unix_of(day, 0, 0), move |found| match found {
             Some(id) => ui().open_message(thread, id),
-            None => client().say("There are no messages after this day."),
+            None => client().say("There are no messages after this date."),
         });
     });
     rsx! {
         Sheet {
-            title: "Go to a day",
-            yes: Some(("Go".to_string(), go)),
+            title: "Jump to date",
+            yes: Some(("Jump".to_string(), go)),
             enabled: day.with(Option::is_some),
             Calendar {
                 horizontal_alignment: HorizontalAlignment::Center,
@@ -782,18 +782,18 @@ fn ScheduleDialog(thread: ThreadKey, text: String) -> Element {
             writing.quote.clear();
             writing.version += 1;
         });
-        client().say(&format!("It will be sent on {}.", time::full(when)));
+        client().say(&format!("Will be sent on {}.", time::full(when)));
         close();
     });
     let hours: Vec<Element> = (0..24).map(|hour| combo_box_item().content(format!("{hour:02}")).into_element()).collect();
     let minutes: Vec<Element> = (0..12).map(|minute| combo_box_item().content(format!("{:02}", minute * 5)).into_element()).collect();
     let note = match when {
         Some(when) if later => time::full(when),
-        _ => "Choose a time that is still to come.".to_string(),
+        _ => "Choose a time in the future.".to_string(),
     };
     rsx! {
         Sheet {
-            title: "Send later",
+            title: "Schedule message",
             yes: Some(("Schedule".to_string(), send)),
             enabled: later,
             StackPanel {
@@ -807,9 +807,9 @@ fn ScheduleDialog(thread: ThreadKey, text: String) -> Element {
                     orientation: Orientation::Horizontal,
                     horizontal_alignment: HorizontalAlignment::Center,
                     spacing: 8.0,
-                    ComboBox { width: 84.0, max_drop_down_height: 260.0, selected_index: hour.two_way(), { hours } }
+                    ComboBox { width: 84.0, max_drop_down_height: 260.0, selected_index: hour.two_way(), { in_order(hours) } }
                     { strong(":", Font::TITLE, p.text_primary) }
-                    ComboBox { width: 84.0, max_drop_down_height: 260.0, selected_index: minute.two_way(), { minutes } }
+                    ComboBox { width: 84.0, max_drop_down_height: 260.0, selected_index: minute.two_way(), { in_order(minutes) } }
                 }
                 { words(note, Font::CAPTION + 0.5, if later { p.text_secondary } else { p.danger }).text_alignment(TextAlignment::Center) }
             }
@@ -837,7 +837,7 @@ fn InviteDialog(invite: ferrogram_client::Invite) -> Element {
     rsx! {
         Sheet {
             title: if invite.broadcast { "Join this channel?" } else { "Join this group?" },
-            yes: Some((if invite.needs_approval { "Ask to join".to_string() } else { "Join".to_string() }, join)),
+            yes: Some((if invite.needs_approval { "Request to join".to_string() } else { "Join".to_string() }, join)),
             StackPanel {
                 spacing: 8.0,
                 Decorator { horizontal_alignment: HorizontalAlignment::Center, Avatar { face: letters, size: 84.0, theme: theme() } }
@@ -847,7 +847,7 @@ fn InviteDialog(invite: ferrogram_client::Invite) -> Element {
                     { words(invite.about.clone(), Font::BODY, p.text_primary).text_alignment(TextAlignment::Center) }
                 }
                 if invite.needs_approval {
-                    { words("An administrator has to let you in.", Font::CAPTION, p.text_secondary).text_alignment(TextAlignment::Center) }
+                    { words("An administrator must approve your request.", Font::CAPTION, p.text_secondary).text_alignment(TextAlignment::Center) }
                 }
             }
         }
@@ -919,7 +919,7 @@ fn StickersDialog(id: i64, access_hash: i64) -> Element {
             extra: can_share.then(|| rsx! { WordButton { text: "Share", look: "plain", press: act(move || ui().show(Dialog::Share(share.clone()))) } }),
             StackPanel {
                 spacing: 8.0,
-                UniformGrid { columns, horizontal_alignment: HorizontalAlignment::Center, { cells } }
+                UniformGrid { columns, horizontal_alignment: HorizontalAlignment::Center, { in_order(cells) } }
                 if target.is_some() {
                     { line("Press a sticker to send it.", Font::CAPTION, p.text_secondary).horizontal_alignment(HorizontalAlignment::Center) }
                 }
@@ -955,7 +955,7 @@ fn ReactionsDialog(peer: PeerId, id: MessageId) -> Element {
             rsx! {
                 Grid {
                     key: at as i64,
-                    PeerRow { peer: who, press: PeerAction(Rc::new(|who| { close(); ui().show_person(who); })) }
+                    PeerRow { peer: who, own: true, press: PeerAction(Rc::new(|who| { close(); ui().show_person(who); })) }
                     {
                         line(sign, 20.0, p.text_primary)
                             .horizontal_alignment(HorizontalAlignment::Right)
@@ -972,9 +972,9 @@ fn ReactionsDialog(peer: PeerId, id: MessageId) -> Element {
             title: "Reactions",
             no: "Close",
             if empty {
-                { words("Who reacted is not shown for this message.", Font::BODY, p.text_secondary) }
+                { words("The list of reactions is not available for this message.", Font::BODY, p.text_secondary) }
             } else {
-                StackPanel { margin: (-10.0, 0.0), { rows } }
+                StackPanel { margin: (-10.0, 0.0), { in_order(rows) } }
             }
         }
     }
@@ -1021,16 +1021,26 @@ fn MessagesDialog(thread: ThreadKey, pinned: bool) -> Element {
                     key: id.0,
                     spacing: 2.0,
                     margin: (0.0, 0.0, 0.0, 8.0),
-                    Grid {
-                        column_definitions: "*,Auto",
-                        margin: (6.0, 0.0),
-                        { line(time::full(date), Font::CAPTION, p.service_text) }
-                        if pinned {
-                            Decorator {
-                                Grid.column: 1,
-                                WordButton { text: "Show in the chat", look: "link", press: act(move || { close(); ui().open_message(thread, id); }) }
+                    if pinned {
+                        Button {
+                            class: "veil",
+                            corner_radius: 13.0,
+                            horizontal_alignment: HorizontalAlignment::Center,
+                            on_click: move |_| { close(); ui().open_message(thread, id); },
+                            Border {
+                                background: color(p.service_bg),
+                                corner_radius: 13.0,
+                                padding: (11.0, 4.0),
+                                StackPanel {
+                                    orientation: Orientation::Horizontal,
+                                    spacing: 8.0,
+                                    { line(time::full(date), Font::CAPTION, p.service_text) }
+                                    { strong("Show in chat", Font::CAPTION, p.service_text) }
+                                }
                             }
                         }
+                    } else {
+                        NotePart { text: time::full(date) }
                     }
                     MessageRow { messages: vec![message], first: true, last: true, look: look.clone() }
                 }
@@ -1042,7 +1052,7 @@ fn MessagesDialog(thread: ThreadKey, pinned: bool) -> Element {
             WordButton {
                 text: "Unpin all",
                 look: "plain",
-                press: act(move || ui().ask("Unpin all messages?", "They stay in the chat.", "Unpin", false, move || client().unpin_all(thread.peer))),
+                press: act(move || ui().ask("Unpin all messages?", "The messages will stay in the chat.", "Unpin", false, move || client().unpin_all(thread.peer))),
             }
         }
     });
@@ -1053,15 +1063,15 @@ fn MessagesDialog(thread: ThreadKey, pinned: bool) -> Element {
             full: true,
             extra: all,
             Decorator {
-                height: if empty { 200.0 } else { 440.0 },
+                height: if empty { 200.0 } else { (150.0 + count as f64 * 110.0).min(440.0) },
                 if empty {
-                    Empty { icon: if pinned { icons::PIN } else { icons::CLOCK }, title: if pinned { "Nothing is pinned" } else { "Nothing is scheduled" } }
+                    Empty { icon: if pinned { icons::PIN } else { icons::CLOCK }, title: if pinned { "No pinned messages" } else { "No scheduled messages" } }
                 } else {
                     Grid {
                         ferrogram_controls::Wallpaper { theme: theme() }
                         ScrollViewer {
                             horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
-                            StackPanel { margin: (8.0, 10.0), { rows } }
+                            StackPanel { margin: (8.0, 10.0), { in_order(rows) } }
                         }
                     }
                 }

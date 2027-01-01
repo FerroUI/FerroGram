@@ -102,6 +102,10 @@ pub trait Host {
         done(Vec::new());
     }
     fn save_file(&self, _name: &str, _mime: &str, _bytes: Rc<[u8]>) {}
+    /// Opens a file with the application of the system for its kind. It tells whether it can.
+    fn open_file(&self, _name: &str, _mime: &str, _bytes: Rc<[u8]>) -> bool {
+        false
+    }
     /// Hands over files that are pasted or dropped on the window.
     fn on_files(&self, _taken: Rc<dyn Fn(Vec<PickedFile>)>) {}
 

@@ -45,7 +45,7 @@ fn ending(store: &Store, key: ThreadKey, now: i64) -> Ending {
     if !chat.can_send() {
         return match chat.is_broadcast() {
             true => Ending::Reader { muted: chat.is_muted(now) },
-            false => Ending::Closed("You cannot write in this group.".into()),
+            false => Ending::Closed("You can't send messages in this group.".into()),
         };
     }
     if let Some(topic) = chat.topics.iter().find(|topic| Some(topic.id) == key.topic) {
@@ -53,7 +53,7 @@ fn ending(store: &Store, key: ThreadKey, now: i64) -> Ending {
             return Ending::Closed("This topic is closed.".into());
         }
     }
-    Ending::Write { hint: if chat.is_broadcast() { "Broadcast a post".into() } else { "Write a message".into() } }
+    Ending::Write { hint: if chat.is_broadcast() { "Broadcast a message".into() } else { "Write a message".into() } }
 }
 
 #[component(rerender)]
@@ -379,7 +379,7 @@ fn AboveInput(pen: Pen) -> Element {
     });
     let Some((editing, peer, key, id, text)) = shown.get() else { return border().into_element() };
     let sender = client().read(Part::CHATS, |store| store.message(peer, id).map(|message| store.sender_name(&message)).unwrap_or_default());
-    let title = if editing { "Edit the message".to_string() } else { format!("Answer to {sender}") };
+    let title = if editing { "Edit message".to_string() } else { format!("Reply to {sender}") };
     let close = act(move || {
         pen.writing.update(|writing| {
             if writing.edit.take().is_some() {
@@ -471,7 +471,7 @@ fn Offers(pen: Pen) -> Element {
         ScrollViewer {
             max_height: 230.0,
             horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
-            StackPanel { margin: 6.0, { rows } }
+            StackPanel { margin: 6.0, { in_order(rows) } }
         }
     }
 }
@@ -599,19 +599,19 @@ fn InputRow(pen: Pen, hint: String) -> Element {
                     }
                     if let Some(button) = send_button.get() {
                         show_menu(&button.upcast(), false, vec![
-                            entry(icons::BELL_OFF, "Send without a sound", move || pen.send(true, None)),
-                            entry(icons::CLOCK, "Send later", move || {
+                            entry(icons::BELL_OFF, "Send without sound", move || pen.send(true, None)),
+                            entry(icons::CLOCK, "Schedule message", move || {
                                 ui().show(Dialog::Schedule { key: pen.thread, text: pen.text() });
                             }),
                         ]);
                     }
                 },
                 if empty && !editing && can_record {
-                    IconButton { icon: icons::MICROPHONE, tip: "Record a voice message", size: 38.0, press: act(move || record(pen)) }
+                    IconButton { icon: icons::MICROPHONE, tip: "Record voice message", size: 38.0, press: act(move || record(pen)) }
                 } else {
                     IconButton {
                         icon: if editing { icons::CHECK } else { icons::SEND },
-                        tip: if editing { "Save" } else { "Send (right click for more)" },
+                        tip: if editing { "Save" } else { "Send (right-click for options)" },
                         size: 38.0,
                         glyph_size: 22.0,
                         active: !empty || editing,
@@ -776,7 +776,7 @@ fn RecordingBar(pen: Pen) -> Element {
                 Border { width: dot, height: dot, corner_radius: dot / 2.0, background: color(p.danger), horizontal_alignment: HorizontalAlignment::Center, vertical_alignment: VerticalAlignment::Center }
             }
             { strong(time::duration(seconds), Font::BODY, p.text_primary).grid_column(1).margin((6.0, 0.0)) }
-            { line("Recording a voice message", Font::CAPTION + 0.5, p.text_secondary).grid_column(2).margin((8.0, 0.0)) }
+            { line("Recording voice message", Font::CAPTION + 0.5, p.text_secondary).grid_column(2).margin((8.0, 0.0)) }
             Decorator {
                 Grid.column: 3,
                 WordButton { text: "Cancel", look: "link", press: act(move || finish_recording(pen, false)) }
@@ -814,7 +814,7 @@ fn ReplyKeyboard(thread: ThreadKey) -> Element {
             Decorator {
                 horizontal_alignment: HorizontalAlignment::Center,
                 margin: (0.0, 0.0, 0.0, 6.0),
-                WordButton { text: "Show the buttons", icon: icons::KEYBOARD, look: "link", press: act(move || hidden.set(None)) }
+                WordButton { text: "Show bot keyboard", icon: icons::KEYBOARD, look: "link", press: act(move || hidden.set(None)) }
             }
         };
     }
@@ -839,7 +839,7 @@ fn ReplyKeyboard(thread: ThreadKey) -> Element {
                     }
                 })
                 .collect();
-            uniform_grid().rows(1).columns(count).column_spacing(5.0).children(buttons).into_element()
+            uniform_grid().rows(1).columns(count).column_spacing(5.0).children(in_order(buttons)).into_element()
         })
         .collect();
     rsx! {
@@ -849,8 +849,8 @@ fn ReplyKeyboard(thread: ThreadKey) -> Element {
             StackPanel {
                 margin: (10.0, 0.0, 10.0, 10.0),
                 spacing: 5.0,
-                { rows }
-                WordButton { text: "Hide the buttons", look: "link", press: act(move || hidden.set(Some(id))) }
+                { in_order(rows) }
+                WordButton { text: "Hide keyboard", look: "link", press: act(move || hidden.set(Some(id))) }
             }
         }
     }
@@ -903,7 +903,7 @@ fn Picker(pen: Pen) -> Element {
                 Grid {
                     column_definitions: "Auto,*",
                     margin: (10.0, 8.0, 12.0, 6.0),
-                    StackPanel { orientation: Orientation::Horizontal, spacing: 4.0, { tabs } }
+                    StackPanel { orientation: Orientation::Horizontal, spacing: 4.0, { in_order(tabs) } }
                     if now == PickerTab::Emoji {
                         Decorator {
                             Grid.column: 1,
@@ -965,7 +965,7 @@ pub fn EmojiPage(query: Signal<String>, pick: Pick) -> Element {
             add(group.title, group.emoji.iter().map(|emoji| emoji.text.to_string()).collect());
         }
     } else {
-        add("Found", emoji::search(&words, 120).into_iter().map(|emoji| emoji.text.to_string()).collect());
+        add("Search results", emoji::search(&words, 120).into_iter().map(|emoji| emoji.text.to_string()).collect());
     }
     if rows.is_empty() {
         return rsx! { Empty { icon: icons::SMILE, title: "No emoji found" } };
@@ -994,7 +994,7 @@ pub fn EmojiPage(query: Signal<String>, pick: Pick) -> Element {
                         }
                     })
                     .collect();
-                stack_panel().orientation(Orientation::Horizontal).margin((10.0, 0.0)).children(cells).into_element()
+                stack_panel().orientation(Orientation::Horizontal).margin((10.0, 0.0)).children(in_order(cells)).into_element()
             }
         };
         (Key::from(format!("{columns}:{index}")), element)
@@ -1049,7 +1049,7 @@ fn StickerPage(pen: Pen) -> Element {
             Empty {
                 icon: icons::STICKER,
                 title: "No stickers yet",
-                text: "Open a sticker in a chat and add its set, or add sets in another app of your account.",
+                text: "Press a sticker in a chat to add its set.",
             }
         };
     }
@@ -1076,7 +1076,7 @@ fn StickerPage(pen: Pen) -> Element {
                         }
                     })
                     .collect();
-                stack_panel().orientation(Orientation::Horizontal).children(cells).into_element()
+                stack_panel().orientation(Orientation::Horizontal).children(in_order(cells)).into_element()
             }
         })
         .collect();
@@ -1084,7 +1084,7 @@ fn StickerPage(pen: Pen) -> Element {
         ScrollViewer {
             horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
             on_size_changed: move |e| width.set_if_changed(e.new_size().width),
-            StackPanel { margin: (10.0, 0.0, 10.0, 10.0), { children } }
+            StackPanel { margin: (10.0, 0.0, 10.0, 10.0), { in_order(children) } }
         }
     }
 }
@@ -1094,7 +1094,7 @@ fn GifPage(pen: Pen) -> Element {
     let gifs = client().read(Part::ACCOUNT, |store| store.saved_gifs.clone());
     if gifs.is_empty() {
         return rsx! {
-            Empty { icon: icons::GIF, title: "No GIFs kept", text: "Keep a GIF from the menu of a message to find it here." }
+            Empty { icon: icons::GIF, title: "No saved GIFs", text: "Right-click a GIF in a chat to save it here." }
         };
     }
     let cells: Vec<Element> = gifs
@@ -1127,7 +1127,7 @@ fn GifPage(pen: Pen) -> Element {
     rsx! {
         ScrollViewer {
             horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
-            WrapPanel { margin: (12.0, 0.0, 12.0, 12.0), item_spacing: 5.0, line_spacing: 5.0, { cells } }
+            WrapPanel { margin: (12.0, 0.0, 12.0, 12.0), item_spacing: 5.0, line_spacing: 5.0, { in_order(cells) } }
         }
     }
 }

@@ -1,4 +1,4 @@
-//! The look of FerroGram: its colours on top of the WinUI 3, docking, Markdown and PDF themes.
+//! The look of FerroGram: its colours on top of the WinUI 3, docking and Markdown themes.
 //!
 //! [`install`] adds the themes to the application once. [`apply`] sets the colours and may be
 //! called again at any time; what is on the screen follows.
@@ -17,9 +17,8 @@ use ferroui_base::styling::Style;
 use ferroui_base::{AnyValue, CornerRadius, Ref, Thickness};
 use ferroui_controls::presenters::ContentPresenter;
 use ferroui_controls::primitives::TemplatedControl;
-use ferroui_controls::{Application, Button, ContentControl, TextBox};
+use ferroui_controls::{Application, Border, Button, ContentControl, MenuItem, TextBox};
 use ferroui_controls_markdown::MarkdownTextBlockWinUITheme;
-use ferroui_controls_pdf::PdfViewWinUITheme;
 use ferroui_themes_winui::WinUITheme;
 use ferroui_view::prelude::*;
 use std::rc::Rc;
@@ -35,7 +34,6 @@ pub fn install(app: &Application, theme: Theme) {
     styles.add(winui.as_style());
     styles.add(dock.as_style());
     styles.add(MarkdownTextBlockWinUITheme::new().as_style());
-    styles.add(PdfViewWinUITheme::new().as_style());
     for style in classes() {
         styles.add(style);
     }
@@ -257,7 +255,7 @@ fn classes() -> Vec<Ref<Style>> {
     vec![
         // The main action of a page.
         button(
-            "accent",
+            "main",
             Surfaces {
                 rest: "FerroGramAccent",
                 hover: "FerroGramAccentHover",
@@ -378,11 +376,18 @@ fn classes() -> Vec<Ref<Style>> {
             .nested(bare_part(nesting().pointer_over()))
             .nested(bare_part(nesting().focus()))
             .build(),
+        // A row of a menu with a view of its own, such as the quick reactions.
+        style(of::<MenuItem>().class("own"))
+            .set(padding, (2.0, 2.0))
+            .nested(
+                style(nesting().class(":selected").template().of::<Border>().name("LayoutRoot"))
+                    .dynamic_resource(Border::background_property(), "FerroGramClear"),
+            )
+            .build(),
     ]
 }
 
 fn bare_part(selector: Selector) -> ferroui_view::StyleBuilder {
-    use ferroui_controls::Border;
     style(selector.template().of::<Border>().name("BorderElement"))
         .dynamic_resource(Border::background_property(), "FerroGramClear")
         .dynamic_resource(Border::border_brush_property(), "FerroGramClear")

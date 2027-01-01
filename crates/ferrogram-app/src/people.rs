@@ -24,12 +24,14 @@ pub fn PeerRow(
     #[prop(default = String::new())] end: String,
     #[prop(default = None)] chosen: Option<bool>,
     #[prop(default = None)] menu: Option<PeerMenu>,
+    #[prop(default = false)] own: bool,
 ) -> Element {
     let shown = use_memo(move || {
         let now = client().minute.get();
         client().read(Part::CHATS, |store| {
-            let name = if peer == store.self_peer() { "Saved Messages".to_string() } else { store.peer_name(peer) };
+            let name = if own { store.peer_name(peer) } else { store.title(peer) };
             let (status, lively) = match (store.chats.get(&peer), store.users.get(&peer.bare())) {
+                _ if !own && peer == store.self_peer() => ("your cloud storage".to_string(), false),
                 (_, Some(user)) if peer.is_user() => (ferrogram_core::presence_text(user, now), user.is_online(now)),
                 (Some(chat), _) => store.status_line(chat, now),
                 _ => (String::new(), false),
@@ -66,7 +68,7 @@ pub fn PeerRow(
                 if let Some(chosen) = chosen {
                     Decorator { margin: (2.0, 0.0, 12.0, 0.0), CheckMark { on: chosen } }
                 }
-                Decorator { Grid.column: 1, PeerFace { peer, size: 40.0, marks: true } }
+                Decorator { Grid.column: 1, PeerFace { peer, size: 40.0, marks: true, own: own && peer == client().store.borrow().self_peer() } }
                 StackPanel {
                     Grid.column: 2,
                     margin: (12.0, 0.0, 8.0, 0.0),
@@ -119,16 +121,16 @@ pub fn contacts(query: &str) -> Vec<PeerId> {
 fn contact_menu(peer: PeerId) -> Vec<Entry> {
     let name = client().chat_title(peer);
     vec![
-        entry(icons::CHAT, "Send a message", move || ui().open_peer(peer)),
-        entry(icons::INFO, "Show the profile", move || {
+        entry(icons::CHAT, "Send message", move || ui().open_peer(peer)),
+        entry(icons::INFO, "View profile", move || {
             ui().open_peer(peer);
             ui().show_right(vec![RightPage::Info(peer)]);
         }),
-        entry(icons::EDIT, "Edit the contact", move || ui().show(Dialog::EditContact(peer.bare()))),
+        entry(icons::EDIT, "Edit contact", move || ui().show(Dialog::EditContact(peer.bare()))),
         Entry::Line,
-        danger(icons::TRASH, "Delete the contact", move || {
-            let text = format!("{name} will be removed from your contacts. The chat stays.");
-            ui().ask("Delete the contact", &text, "Delete", true, move || client().delete_contact(peer.bare()));
+        danger(icons::TRASH, "Delete contact", move || {
+            let text = format!("{name} will be removed from your contacts. Your chat will be kept.");
+            ui().ask("Delete contact", &text, "Delete", true, move || client().delete_contact(peer.bare()));
         }),
     ]
 }
@@ -160,7 +162,7 @@ pub fn ContactsPage() -> Element {
             Decorator {
                 Grid.row: 2,
                 if empty {
-                    Empty { icon: icons::PEOPLE, title: "No contacts", text: "Add somebody by phone number, or from the profile of a chat." }
+                    Empty { icon: icons::PEOPLE, title: "No contacts", text: "Add people by phone number or from their profile." }
                 } else {
                     Rows { count, row_height: 56.0, row, end_space: 8.0 }
                 }
@@ -228,7 +230,7 @@ pub fn PeoplePicker(
             Decorator {
                 Grid.row: 2,
                 if empty {
-                    Empty { icon: icons::PEOPLE, title: "Nobody found" }
+                    Empty { icon: icons::PEOPLE, title: "No results" }
                 } else {
                     Rows { count, row_height: 56.0, row, end_space: 72.0 }
                 }
@@ -253,7 +255,7 @@ pub fn PhotoButton(
             height: size,
             corner_radius: size / 2.0,
             horizontal_alignment: HorizontalAlignment::Center,
-            ToolTip.tip: "Choose a picture",
+            ToolTip.tip: "Choose a photo",
             on_click: move |_| {
                 host().pick_files(PickKind::Image, false, Box::new(move |files| {
                     if let (Some(picked), true) = (files.into_iter().next(), file.is_alive()) {
@@ -346,8 +348,8 @@ pub fn NewGroupPage() -> Element {
             StackPanel {
                 spacing: 16.0,
                 PhotoButton { file: photo }
-                Field { value: title, label: "Name of the group", focus: true, most: 128, enter: Some(act(create)) }
-                WordButton { text: "Create the group", wide: true, enabled: title.with(|title| !title.trim().is_empty()), press: act(create) }
+                Field { value: title, label: "Group name", focus: true, most: 128, enter: Some(act(create)) }
+                WordButton { text: "Create group", wide: true, enabled: title.with(|title| !title.trim().is_empty()), press: act(create) }
                 { strong(format!("{} {}", members.len(), if members.len() == 1 { "member" } else { "members" }), Font::CAPTION, p.accent_light) }
                 StackPanel {
                     for peer in members {
@@ -386,12 +388,12 @@ pub fn NewChannelPage(broadcast: bool) -> Element {
             StackPanel {
                 spacing: 16.0,
                 PhotoButton { file: photo }
-                Field { value: title, label: "Name of the channel", focus: true, most: 128 }
+                Field { value: title, label: "Channel name", focus: true, most: 128 }
                 Field { value: about, label: "Description", tall: true, most: 255 }
-                WordButton { text: "Create the channel", wide: true, enabled: title.with(|title| !title.trim().is_empty()), press: act(create) }
+                WordButton { text: "Create channel", wide: true, enabled: title.with(|title| !title.trim().is_empty()), press: act(create) }
                 {
                     words(
-                        "A channel sends posts to any number of subscribers. Only administrators write in it. It is private until you give it a public name.",
+                        "Channels broadcast messages to an unlimited number of subscribers. Your channel stays private until you give it a public link.",
                         Font::CAPTION,
                         p.text_secondary,
                     )

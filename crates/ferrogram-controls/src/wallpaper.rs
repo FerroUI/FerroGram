@@ -9,7 +9,7 @@ use ferroui_base::media::immutable::{
     ImmutableGradientStop, ImmutableLinearGradientBrush, ImmutableRadialGradientBrush,
     ImmutableSolidColorBrush,
 };
-use ferroui_base::media::{Color, DrawingContext, GradientSpreadMethod, IBrush};
+use ferroui_base::media::{DrawingContext, GradientSpreadMethod, IBrush};
 use ferroui_base::{
     ferro_class, ferro_class_info, ferro_impl_classes, instantiate, FerroObjectImpl, Matrix, Rect,
     Ref, RelativePoint, RelativeScalar, RelativeUnit, Size, StyledElementImpl, VisualImpl,
@@ -63,7 +63,6 @@ impl VisualImpl for WallpaperControl {
         let full = Rect::new(0.0, 0.0, sz.width, sz.height);
         let clip_state = context.push_clip(full);
 
-        
         let base_stops = [
             ImmutableGradientStop::new(0.0, Palette::color(p.wallpaper_top)),
             ImmutableGradientStop::new(1.0, Palette::color(p.wallpaper_bottom)),
@@ -82,12 +81,11 @@ impl VisualImpl for WallpaperControl {
 
         let login_mode = this.sparse.get();
 
-        
         let glow_a_argb = p.wallpaper_glow_a;
         if (glow_a_argb >> 24) > 0 {
             let ga_stops = [
                 ImmutableGradientStop::new(0.0, Palette::color(glow_a_argb)),
-                ImmutableGradientStop::new(1.0, Color::from_argb(0, 0, 0, 0)),
+                ImmutableGradientStop::new(1.0, Palette::color(glow_a_argb & 0x00FF_FFFF)),
             ];
             let ga_center = if login_mode {
                 RelativePoint::new(0.50, 0.16, RelativeUnit::Relative)
@@ -113,7 +111,7 @@ impl VisualImpl for WallpaperControl {
         if (glow_b_argb >> 24) > 0 {
             let gb_stops = [
                 ImmutableGradientStop::new(0.0, Palette::color(glow_b_argb)),
-                ImmutableGradientStop::new(1.0, Color::from_argb(0, 0, 0, 0)),
+                ImmutableGradientStop::new(1.0, Palette::color(glow_b_argb & 0x00FF_FFFF)),
             ];
             let gb_center = if login_mode {
                 RelativePoint::new(0.82, 0.84, RelativeUnit::Relative)
@@ -135,7 +133,6 @@ impl VisualImpl for WallpaperControl {
             context.fill_rectangle(&gb_brush, full, 0.0);
         }
 
-        
         let motif_argb = p.wallpaper_motif;
         if (motif_argb >> 24) > 0 {
             let motif_brush: Rc<dyn IBrush> =
@@ -151,16 +148,18 @@ impl VisualImpl for WallpaperControl {
                 icons::GIFT,
                 icons::BOOKMARK,
             ];
-            let (cell_x, cell_y) = if login_mode { (200.0, 170.0) } else { (104.0, 92.0) };
+            // A small one shows the same pattern, smaller.
+            let small = if sz.width < 220.0 { 0.34 } else { 1.0 };
+            let (cell_x, cell_y) = if login_mode { (200.0, 170.0) } else { (104.0 * small, 92.0 * small) };
             let columns = (sz.width / cell_x).ceil() as usize + 1;
             let rows = (sz.height / cell_y).ceil() as usize + 1;
             for row in 0..rows.min(40) {
                 for column in 0..columns.min(40) {
                     let number = row * 31 + column * 17;
                     let shift = if row % 2 == 1 { cell_x * 0.5 } else { 0.0 };
-                    let x = column as f64 * cell_x + shift + (number % 23) as f64 - 10.0;
-                    let y = row as f64 * cell_y + (number % 19) as f64;
-                    let size = 24.0 + (number % 3) as f64 * 5.0;
+                    let x = column as f64 * cell_x + shift + ((number % 23) as f64 - 10.0) * small;
+                    let y = row as f64 * cell_y + (number % 19) as f64 * small;
+                    let size = (24.0 + (number % 3) as f64 * 5.0) * small;
                     let angle = ((number % 7) as f64 - 3.0) * 9.0_f64.to_radians();
                     let (sin, cos) = angle.sin_cos();
                     let state = context.push_transform(Matrix::new(cos, sin, -sin, cos, x, y));

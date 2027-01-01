@@ -16,3 +16,7 @@ ferrogram-theme = { workspace = true }
 ferroui-base = { workspace = true }
 ferroui-controls = { workspace = true }
 ferroui-view = { workspace = true }
+
+[dev-dependencies]
+ferroui-platform-core = { workspace = true }
+ferroui-windowing-contracts = { workspace = true }

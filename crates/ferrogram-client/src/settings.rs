@@ -59,7 +59,7 @@ impl Default for Settings {
             notification_text: true,
             sounds: true,
             load_photos: true,
-            load_files_mb: 2,
+            load_files_mb: 5,
             play_gifs: true,
             recent_emoji: Vec::new(),
             chats_panel: PanelPlace::Pinned,

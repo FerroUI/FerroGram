@@ -107,7 +107,7 @@ fn TitleHead(thread: ThreadKey) -> Element {
         let now = client().minute.get();
         client().read(Part::CHATS, |store| {
             let chat = store.chats.get(&peer)?;
-            let name = if peer == store.self_peer() { "Saved Messages".to_string() } else { store.peer_name(peer) };
+            let name = store.title(peer);
             let topic = chat.topics.iter().find(|topic| Some(topic.id) == thread.topic);
             let (title, (status, lively), dot) = match (topic, thread.topic) {
                 (Some(topic), _) => (topic.title.clone(), (name, false), Some(topic.color)),
@@ -137,7 +137,7 @@ fn TitleHead(thread: ThreadKey) -> Element {
             if phone || thread.topic.is_some() {
                 IconButton { icon: icons::BACK, tip: "Back", size: 40.0, press: back }
             } else if chats_hidden {
-                IconButton { icon: icons::PANEL_LEFT, tip: "Show the chats", size: 40.0, press: act(|| ui().toggle_chats()) }
+                IconButton { icon: icons::PANEL_LEFT, tip: "Show chats", size: 40.0, press: act(|| ui().toggle_chats()) }
             }
             Button {
                 Grid.column: 1,
@@ -187,7 +187,7 @@ fn TitleHead(thread: ThreadKey) -> Element {
                 if !phone {
                     IconButton {
                         icon: icons::PANEL_RIGHT,
-                        tip: if info_shown.get() { "Hide the information" } else { "Show the information" },
+                        tip: if info_shown.get() { "Hide info" } else { "Show info" },
                         size: 38.0,
                         active: info_shown.get(),
                         press: act(move || ui().toggle_info(peer)),
@@ -225,7 +225,7 @@ fn head_menu(thread: ThreadKey) -> Vec<Entry> {
             false => Entry::More { icon: icons::BELL_OFF, text: "Mute".into(), entries: mute_entries(peer) },
         });
     }
-    entries.push(entry(icons::CLOCK, "Go to a day", move || ui().show(Dialog::JumpToDate(thread))));
+    entries.push(entry(icons::CLOCK, "Jump to date", move || ui().show(Dialog::JumpToDate(thread))));
     if pinned > 0 {
         entries.push(entry(icons::PIN, format!("Pinned messages ({pinned})"), move || ui().show(Dialog::Pinned(thread))));
     }
@@ -234,7 +234,7 @@ fn head_menu(thread: ThreadKey) -> Vec<Entry> {
     }
     if forum && thread.topic.is_none() {
         let flat = ui().flat.with_untracked(|flat| flat.contains(&peer));
-        entries.push(entry(icons::HASH, if flat { "Show the topics" } else { "Show as one chat" }, move || {
+        entries.push(entry(icons::HASH, if flat { "View as topics" } else { "View as messages" }, move || {
             ui().flat.update(|flat| {
                 if !flat.remove(&peer) {
                     flat.insert(peer);
@@ -244,15 +244,15 @@ fn head_menu(thread: ThreadKey) -> Vec<Entry> {
         entries.push(entry(icons::PLUS, "New topic", move || ui().show(Dialog::Topic(peer))));
     }
     if let (Some(closed), Some(topic), true) = (topic_closed, thread.topic, manages) {
-        entries.push(entry(icons::LOCK, if closed { "Open the topic again" } else { "Close the topic" }, move || {
+        entries.push(entry(icons::LOCK, if closed { "Reopen topic" } else { "Close topic" }, move || {
             client().close_topic(peer, topic, !closed)
         }));
     }
     if !ui().is_phone() {
-        entries.push(entry(icons::OPEN, "Open in a tab of its own", move || ui().open_in_tab(thread)));
+        entries.push(entry(icons::OPEN, "Open in new tab", move || ui().open_in_tab(thread)));
     }
     if can_info || peer.is_user() && !own {
-        entries.push(entry(icons::CLOCK, "Delete messages by themselves", move || ui().show(Dialog::AutoDelete(peer))));
+        entries.push(entry(icons::CLOCK, "Auto-delete messages", move || ui().show(Dialog::AutoDelete(peer))));
     }
     entries.push(Entry::Line);
     if group {
@@ -298,7 +298,7 @@ fn SelectionHead(thread: ThreadKey, ids: Vec<MessageId>, look: ChatLook) -> Elem
         Grid {
             column_definitions: "Auto,*,Auto",
             margin: (8.0, 0.0),
-            IconButton { icon: icons::CLOSE, tip: "Stop selecting", size: 40.0, press: act(|| ui().selected.set(None)) }
+            IconButton { icon: icons::CLOSE, tip: "Clear selection", size: 40.0, press: act(|| ui().selected.set(None)) }
             { strong(format!("{count} selected"), Font::TITLE, p.text_primary).grid_column(1).margin((8.0, 0.0)) }
             StackPanel {
                 Grid.column: 2,
@@ -307,7 +307,7 @@ fn SelectionHead(thread: ThreadKey, ids: Vec<MessageId>, look: ChatLook) -> Elem
                 if has_text && !protected {
                     IconButton {
                         icon: icons::COPY,
-                        tip: "Copy the text",
+                        tip: "Copy text",
                         size: 40.0,
                         press: act(move || {
                             client().copy(&text, "The text");
@@ -370,7 +370,7 @@ fn PinnedBar(peer: PeerId, thread: ThreadKey) -> Element {
     let newest = list[0].id;
     let hide = act(move || {
         if can_pin && count == 1 {
-            ui().ask("Unpin the message", "It will no longer stay at the top of the chat.", "Unpin", false, move || {
+            ui().ask("Unpin message", "It will no longer be shown at the top of the chat.", "Unpin", false, move || {
                 client().pin(peer, id, false, true);
             });
         } else {
@@ -439,8 +439,8 @@ fn SearchBar(thread: ThreadKey) -> Element {
 #[component(rerender)]
 fn OpenSearch(thread: ThreadKey) -> Element {
     let p = theme().palette();
-    let query = use_signal(String::new);
-    let found = use_signal(SearchResult::default);
+    let query = use_signal(|| ui().found.get_untracked());
+    let found = use_signal(|| SearchResult { loading: true, ..SearchResult::default() });
     let at = use_signal(|| 0_usize);
     let turn = use_hook(|| {
         on_cleanup(|| ui().found.set(String::new()));
@@ -456,6 +456,7 @@ fn OpenSearch(thread: ThreadKey) -> Element {
     let turn = turn.clone();
     use_effect_with(query.get(), move |text: &String| {
         let text = text.trim().to_string();
+        found.update(|found| found.loading = true);
         turn.set(turn.get() + 1);
         let (mine, turn) = (turn.get(), turn.clone());
         ferrogram_client::host::after(Duration::from_millis(260), move || {
@@ -468,7 +469,7 @@ fn OpenSearch(thread: ThreadKey) -> Element {
             }
             client().search_chat(thread, &text, None, move |result| {
                 if turn.get() == mine && found.is_alive() {
-                    found.set(result);
+                    found.set(SearchResult { loading: false, ..result });
                     go(0);
                 }
             });
@@ -491,7 +492,8 @@ fn OpenSearch(thread: ThreadKey) -> Element {
         }
     };
     let (count, total) = found.with(|found| (found.messages.len(), found.total));
-    let text = match (query.with(|query| query.trim().is_empty()), count) {
+    let waits = found.with(|found| found.loading) && count == 0;
+    let text = match (waits || query.with(|query| query.trim().is_empty()), count) {
         (true, _) => String::new(),
         (false, 0) => "Nothing found".to_string(),
         (false, count) => format!("{} of {}", at.get() + 1, time::grouped(total.max(count as i32))),
@@ -525,8 +527,8 @@ fn OpenSearch(thread: ThreadKey) -> Element {
                             }
                         }),
                     }
-                    IconButton { icon: icons::CLOCK, tip: "Go to a day", press: act(move || ui().show(Dialog::JumpToDate(thread))) }
-                    IconButton { icon: icons::CLOSE, tip: "Close the search", press: act(|| ui().searching.set(None)) }
+                    IconButton { icon: icons::CLOCK, tip: "Jump to date", press: act(move || ui().show(Dialog::JumpToDate(thread))) }
+                    IconButton { icon: icons::CLOSE, tip: "Close search", press: act(|| ui().searching.set(None)) }
                 }
             }
         }
@@ -625,7 +627,7 @@ fn TopicList(peer: PeerId) -> Element {
                 padding: 6.0,
                 max_width: 760.0,
                 vertical_alignment: VerticalAlignment::Top,
-                StackPanel { spacing: 1.0, { rows } }
+                StackPanel { spacing: 1.0, { in_order(rows) } }
             }
         }
     }

@@ -155,7 +155,7 @@ fn ReplyPart(peer: PeerId, thread: ThreadKey, reply: ReplyInfo, outgoing: bool, 
         (i.part, i.text, ink) = (p.service_bg, p.service_text, p.service_text);
     }
     let sender = if sender.is_empty() { "Message".to_string() } else { sender };
-    let excerpt = if excerpt.is_empty() { "Show the message".to_string() } else { excerpt.replace('\n', " ") };
+    let excerpt = if excerpt.is_empty() { "View message".to_string() } else { excerpt.replace('\n', " ") };
     let quoted = !reply.quote.is_empty();
     let shift = if small.is_some() { 8.0 } else { 0.0 };
     rsx! {
@@ -294,10 +294,10 @@ fn KeyboardPart(message: MessageRef, rows: Vec<Vec<KeyboardButton>>) -> Element 
                     }
                 })
                 .collect();
-            uniform_grid().rows(1).columns(count).column_spacing(4.0).children(buttons).into_element()
+            uniform_grid().rows(1).columns(count).column_spacing(4.0).children(in_order(buttons)).into_element()
         })
         .collect();
-    stack_panel().spacing(4.0).margin((0.0, 4.0, 0.0, 0.0)).children(rows).into_element()
+    stack_panel().spacing(4.0).margin((0.0, 4.0, 0.0, 0.0)).children(in_order(rows)).into_element()
 }
 
 /// Does what a button of a bot asks for.
@@ -338,9 +338,9 @@ pub fn press_button(key: ThreadKey, message: Option<&MessageRef>, button: &Keybo
         }
         ButtonAction::RequestLocation => ui().show(Dialog::Location(key)),
         ButtonAction::RequestPoll => ui().show(Dialog::Poll(key)),
-        ButtonAction::WebApp(_) => client.complain("This button starts a mini app. Mini apps do not run in this client yet."),
-        ButtonAction::Buy => client.complain("Payments are not possible in this client."),
-        ButtonAction::Unsupported => client.complain("This client does not know what this button does."),
+        ButtonAction::WebApp(_) => client.complain("This button opens a mini app. Mini apps are not supported yet."),
+        ButtonAction::Buy => client.complain("Payments are not supported in this app."),
+        ButtonAction::Unsupported => client.complain("This button is not supported yet."),
     }
 }
 
@@ -620,7 +620,7 @@ fn BubbleBody(
                 on_click: move |_| match (from, at) {
                     (Some(peer), Some(id)) if !peer.is_user() => ui().open_message(ThreadKey::chat(peer), id),
                     (Some(peer), _) => ui().show_person(peer),
-                    _ => client().say("The account of the sender is hidden."),
+                    _ => client().say("This user has hidden their account."),
                 },
                 StackPanel {
                     { line("Forwarded from", Font::CAPTION, quiet).horizontal_alignment(HorizontalAlignment::Left) }
@@ -760,7 +760,7 @@ fn BubbleBody(
         });
     }
 
-    let content = stack_panel().children(parts);
+    let content = stack_panel().children(in_order(parts));
     let bubble = if bare {
         let time_pill = rsx! {
             Border {
@@ -774,12 +774,12 @@ fn BubbleBody(
         };
         content.child(time_pill).into_element()
     } else {
-        border()
-            .background(color(if outgoing { p.bubble_out_bg } else { p.bubble_in_bg }))
-            .corner_radius(corners)
-            .box_shadow(shadow(0.0, 1.0, 2.0, color(p.bubble_shadow)))
-            .child(content)
-            .into_element()
+        rsx! {
+            Grid {
+                Surface { fill: if outgoing { p.bubble_out_bg } else { p.bubble_in_bg }, shadow: p.bubble_shadow, corners }
+                { content }
+            }
+        }
     };
     foot.insert(0, bubble);
     if let Some(rows) = keyboard {
@@ -807,7 +807,7 @@ fn BubbleBody(
         .max_width(limit)
         .min_width(if bare { 0.0 } else { 60.0 })
         .horizontal_alignment(if outgoing { HorizontalAlignment::Right } else { HorizontalAlignment::Left })
-        .children(foot)
+        .children(in_order(foot))
         .into_element()
 }
 
@@ -892,13 +892,13 @@ pub fn ask_delete(peer: PeerId, ids: Vec<MessageId>) {
         (all, store.peer_name(peer), peer == store.self_peer())
     };
     let (title, text) = match ids.len() {
-        1 => ("Delete the message".to_string(), "This cannot be undone.".to_string()),
+        1 => ("Delete message".to_string(), "This cannot be undone.".to_string()),
         count => (format!("Delete {count} messages"), "This cannot be undone.".to_string()),
     };
     let always_all = peer.is_channel() || own;
     let option = (for_all && !always_all).then(|| match peer.is_user() {
         true => format!("Also delete for {name}"),
-        false => "Delete for all members".to_string(),
+        false => "Delete for everyone".to_string(),
     });
     ui().ask_with(&title, &text, "Delete", option, move |all| {
         crate::common::client().delete(peer, &ids, all || always_all);
@@ -936,7 +936,7 @@ fn reaction_row(peer: PeerId, id: MessageId, p: Palette) -> Element {
         }
     };
     let quick: Vec<Element> = emoji::QUICK_REACTIONS.iter().take(7).map(|text| button(text)).collect();
-    stack_panel().orientation(Orientation::Horizontal).spacing(1.0).children(quick).into_element()
+    stack_panel().orientation(Orientation::Horizontal).spacing(1.0).children(in_order(quick)).into_element()
 }
 
 /// All that can be done with a message.
@@ -956,7 +956,7 @@ pub fn message_menu(messages: &[MessageRef], look: ChatLook) -> Vec<Entry> {
         entries.push(entry(icons::SEND, "Send now", move || crate::common::client().send_scheduled_now(peer, id)));
         if !speaker.body.text.is_empty() {
             let body = speaker.body.clone();
-            entries.push(entry(icons::COPY, "Copy the text", move || copy_text(&body)));
+            entries.push(entry(icons::COPY, "Copy text", move || copy_text(&body)));
         }
         entries.push(danger(icons::TRASH, "Delete", move || crate::common::client().delete_scheduled(peer, id)));
         return entries;
@@ -970,7 +970,7 @@ pub fn message_menu(messages: &[MessageRef], look: ChatLook) -> Vec<Entry> {
         }
         if !speaker.body.text.is_empty() {
             let body = speaker.body.clone();
-            entries.push(entry(icons::COPY, "Copy the text", move || copy_text(&body)));
+            entries.push(entry(icons::COPY, "Copy text", move || copy_text(&body)));
         }
         entries.push(danger(icons::TRASH, "Delete", move || crate::common::client().delete(peer, &ids, true)));
         return entries;
@@ -980,7 +980,7 @@ pub fn message_menu(messages: &[MessageRef], look: ChatLook) -> Vec<Entry> {
     entries.push(Entry::Line);
     let marked = selected_text().filter(|text| !text.trim().is_empty());
     if let Some(marked) = marked.clone() {
-        entries.push(entry(icons::COPY, "Copy the selection", move || {
+        entries.push(entry(icons::COPY, "Copy selected text", move || {
             crate::common::client().copy(&marked, "The selection");
             clear_selection();
         }));
@@ -990,7 +990,7 @@ pub fn message_menu(messages: &[MessageRef], look: ChatLook) -> Vec<Entry> {
         entries.push(entry(icons::REPLY, "Answer", move || ui().reply_to(key, &target, String::new())));
         if let Some(marked) = marked.filter(|marked| speaker.body.text.contains(marked.trim())) {
             let target = speaker.clone();
-            entries.push(entry(icons::REPLY, "Quote and answer", move || {
+            entries.push(entry(icons::REPLY, "Quote and reply", move || {
                 ui().reply_to(key, &target, marked.trim().to_string());
                 clear_selection();
             }));
@@ -1003,10 +1003,10 @@ pub fn message_menu(messages: &[MessageRef], look: ChatLook) -> Vec<Entry> {
     let protected = look.protected || message.protected;
     if !speaker.body.text.is_empty() && !protected {
         let body = speaker.body.clone();
-        entries.push(entry(icons::COPY, "Copy the text", move || copy_text(&body)));
+        entries.push(entry(icons::COPY, "Copy text", move || copy_text(&body)));
     }
     if let Some(link) = client.message_link(peer, id) {
-        entries.push(entry(icons::LINK, "Copy the link", move || crate::common::client().copy(&link, "The link")));
+        entries.push(entry(icons::LINK, "Copy link", move || crate::common::client().copy(&link, "The link")));
     }
     if !protected {
         media_entries(messages, &mut entries);
@@ -1024,10 +1024,10 @@ pub fn message_menu(messages: &[MessageRef], look: ChatLook) -> Vec<Entry> {
                 crate::common::client().pin(peer, id, false, true);
             } else {
                 let option = (!peer.is_user()).then(|| "Notify all members".to_string());
-                let text = "The message will stay at the top of the chat.";
+                let text = "This message will be shown at the top of the chat.";
                 let run = move |notify: bool| crate::common::client().pin(peer, id, true, !notify);
                 ui().show(Dialog::Ask(crate::ui::Question {
-                    title: "Pin the message".into(),
+                    title: "Pin message".into(),
                     text: text.into(),
                     yes: "Pin".into(),
                     danger: false,
@@ -1039,9 +1039,9 @@ pub fn message_menu(messages: &[MessageRef], look: ChatLook) -> Vec<Entry> {
     }
     if let Some(Media::Poll(poll)) = &message.media {
         if message.outgoing && !poll.closed {
-            entries.push(entry(icons::POLL, "Stop the poll", move || {
-                let text = "Nobody will be able to vote after this.";
-                ui().ask("Stop the poll", text, "Stop", false, move || crate::common::client().close_poll(peer, id));
+            entries.push(entry(icons::POLL, "Stop poll", move || {
+                let text = "Nobody will be able to vote anymore.";
+                ui().ask("Stop poll", text, "Stop", false, move || crate::common::client().close_poll(peer, id));
             }));
         }
     }
@@ -1071,32 +1071,32 @@ fn media_entries(messages: &[MessageRef], entries: &mut Vec<Entry>) {
         match &message.media {
             Some(Media::Photo(photo)) => {
                 let document = Document::of_photo(photo, format!("photo_{}.jpg", message.id.0));
-                entries.push(entry(icons::DOWNLOAD, "Save the picture", move || save_document(&document, origin)));
+                entries.push(entry(icons::DOWNLOAD, "Save photo", move || save_document(&document, origin)));
             }
             Some(Media::Document(document)) => match &document.kind {
                 DocumentKind::Sticker { set_id, set_hash, .. } if *set_id != 0 => {
                     let (id, access_hash) = (*set_id, *set_hash);
-                    entries.push(entry(icons::STICKER, "Show the set", move || ui().show(Dialog::Stickers { id, access_hash })));
+                    entries.push(entry(icons::STICKER, "View sticker set", move || ui().show(Dialog::Stickers { id, access_hash })));
                 }
                 DocumentKind::Sticker { .. } => {}
                 kind => {
                     if *kind == DocumentKind::Gif {
                         let document = document.clone();
-                        entries.push(entry(icons::GIF, "Keep this GIF", move || client().save_gif(&document, true)));
+                        entries.push(entry(icons::GIF, "Save to GIFs", move || client().save_gif(&document, true)));
                     }
                     let document = document.clone();
-                    entries.push(entry(icons::DOWNLOAD, "Save the file", move || save_document(&document, origin)));
+                    entries.push(entry(icons::DOWNLOAD, "Save as...", move || save_document(&document, origin)));
                 }
             },
             Some(Media::Location { latitude, longitude, .. }) => {
                 let place = format!("{latitude}, {longitude}");
-                entries.push(entry(icons::COPY, "Copy the coordinates", move || client().copy(&place, "The place")));
+                entries.push(entry(icons::COPY, "Copy coordinates", move || client().copy(&place, "The place")));
             }
             Some(Media::Contact { phone, first_name, last_name, .. }) => {
                 let (phone, first, last) = (phone.clone(), first_name.clone(), last_name.clone());
                 let number = phone.clone();
-                entries.push(entry(icons::COPY, "Copy the phone number", move || client().copy(&number, "The phone number")));
-                entries.push(entry(icons::PERSON_ADD, "Add to the contacts", move || {
+                entries.push(entry(icons::COPY, "Copy phone number", move || client().copy(&number, "The phone number")));
+                entries.push(entry(icons::PERSON_ADD, "Add to contacts", move || {
                     client().add_contact_by_phone(&phone, &first, &last, |peer| ui().show_person(peer));
                 }));
             }

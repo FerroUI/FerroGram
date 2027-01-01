@@ -6,7 +6,7 @@ use crate::text_view::label;
 use ferrogram_theme::{mix, Palette, Theme};
 use ferroui_base::input::InputElementImpl;
 use ferroui_base::interactivity::InteractiveImpl;
-use ferroui_base::layout::LayoutableImpl;
+use ferroui_base::layout::{HorizontalAlignment, LayoutableImpl, VerticalAlignment};
 use ferroui_base::media::imaging::Bitmap;
 use ferroui_base::media::immutable::{ImmutableGradientStop, ImmutableLinearGradientBrush, ImmutablePen};
 use ferroui_base::media::{DrawingContext, GradientSpreadMethod, IBrush, IPen};
@@ -197,6 +197,8 @@ pub fn Avatar(
     let control = use_hook(|| {
         let control = AvatarControl::new();
         control.set_is_hit_test_visible(false);
+        control.set_vertical_alignment(VerticalAlignment::Center);
+        control.set_horizontal_alignment(HorizontalAlignment::Center);
         control
     });
     let photo = face.photo.as_ref().and_then(decoded);
