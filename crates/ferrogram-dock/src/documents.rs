@@ -1,6 +1,7 @@
 //! The documents of the workspace, on the docking library.
 
-use ferrodock::controls::{DockControl, HostWindow, ManagedHostWindow};
+use crate::drop_places;
+use ferrodock::controls::{DockControl, DockTarget, DragPreviewControl, HostWindow, ManagedHostWindow};
 use ferrodock::settings::DockSettings;
 use ferrodock_model::controls::*;
 use ferrodock_model::core::*;
@@ -8,7 +9,9 @@ use ferrodock_model::{FactoryBase, FactoryBaseImpl};
 use ferrodock_model_reactiveui::controls::{Document, DocumentDock, ProportionalDock};
 use ferrodock_model_reactiveui::{impl_factory, Factory, FactoryImpl};
 use ferroui_base::data::core::{ValueType, ValueTypes};
-use ferroui_base::{BoxedValue, Ref};
+use ferroui_base::input::InputElement;
+use ferroui_base::interactivity::RoutingStrategies;
+use ferroui_base::{BoxedValue, Point, Ref, Size};
 use ferroui_controls::templates::{IDataTemplate, ITemplateWithParam};
 use ferroui_controls::{Application, Control};
 use ferroui_view::{signal, ComponentHost, Element, Signal};
@@ -78,7 +81,8 @@ impl Layout {
         document.set_id(id.to_string());
         document.set_title(title.to_string());
         document.set_can_close(id != MAIN);
-        document.set_can_float(id != MAIN);
+        // A page has one window: there a tab splits the space or goes back to its place.
+        document.set_can_float(id != MAIN && !cfg!(target_family = "wasm"));
         document.set_can_drag(true);
         document.set_can_drop(true);
         document
@@ -96,9 +100,17 @@ impl FactoryImpl for Layout {
         &self.base
     }
 
+    /// A group of tabs, the first one and those made by a split.
+    fn create_document_dock(_: &Self) -> Rc<dyn IDocumentDock> {
+        let documents = DocumentDock::new();
+        documents.set_min_width(300.0);
+        documents.set_min_height(220.0);
+        documents
+    }
+
     fn create_layout(this: &Self) -> Option<Rc<dyn IRootDock>> {
         let main = Self::document(MAIN, "Chat");
-        let documents = DocumentDock::new();
+        let documents = this.create_document_dock();
         documents.set_id("Documents".to_string());
         documents.set_is_collapsable(false);
         documents.set_can_create_document(false);
@@ -115,6 +127,8 @@ impl FactoryImpl for Layout {
         let root = this.create_root_dock();
         root.set_id("Root".to_string());
         root.set_is_collapsable(false);
+        // The groups of tabs are split where the pointer is, and not at the outer edges as well.
+        root.set_enable_global_docking(false);
         root.set_active_dockable(Some(row.clone()));
         root.set_default_dockable(Some(row.clone()));
         root.set_visible_dockables(Some(this.create_list(vec![Some(row)])));
@@ -151,6 +165,16 @@ impl FactoryImpl for Layout {
 
 impl_factory!(Layout);
 
+/// A tab that is being dragged.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dragged {
+    pub title: String,
+    /// The pointer, from the corner of the documents.
+    pub at: Point,
+    /// The space of the documents.
+    pub room: Size,
+}
+
 /// The open documents.
 pub struct Documents {
     control: Ref<DockControl>,
@@ -159,6 +183,8 @@ pub struct Documents {
     pub active: Signal<String>,
     /// The identifiers of all documents, the main one first.
     pub open: Signal<Vec<String>>,
+    /// The tab under the pointer while it is dragged.
+    pub dragged: Signal<Option<Dragged>>,
 }
 
 impl Documents {
@@ -168,6 +194,10 @@ impl Documents {
         // Floating windows look for the template in the application.
         if let Some(app) = Application::current() {
             app.data_templates().add(views.template());
+            // A page has one window, so the application shows itself what is dragged.
+            if cfg!(target_family = "wasm") {
+                app.resources().set(DragPreviewControl::TYPE, Some(Rc::new(drop_places::no_preview())));
+            }
         }
         let layout = Layout::new();
         let control = DockControl::new();
@@ -183,8 +213,10 @@ impl Documents {
             layout,
             active: signal(MAIN.to_string()),
             open: signal(vec![MAIN.to_string()]),
+            dragged: signal(None),
         });
         show_tabs(false);
+        this.follow_drag();
         let base = this.layout.base.base();
         let weak = Rc::downgrade(&this);
         let _ = base.active_dockable_changed(Rc::new(move |e| {
@@ -206,6 +238,41 @@ impl Documents {
 
     pub fn control(&self) -> Ref<DockControl> {
         self.control.clone()
+    }
+
+    /// Shows the places for a dragged tab in this color.
+    pub fn set_accent(&self, accent: u32) {
+        DockTarget::set_target_theme(&self.control, Some(drop_places::places(accent)));
+    }
+
+    fn follow_drag(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        let _ = self.control.add_handler_with(
+            InputElement::pointer_moved_event(),
+            move |_, e| {
+                let Some(this) = weak.upgrade().filter(|this| this.dragged.is_alive()) else { return };
+                if !this.control.is_dragging_dock() {
+                    return;
+                }
+                let at = e.get_position(Some(&this.control));
+                // The tab was pressed first, which brought its document to the front.
+                let known = this.dragged.with_untracked(|dragged| dragged.as_ref().map(|dragged| dragged.title.clone()));
+                let title = known.or_else(|| this.find(&this.active.get_untracked()).map(|document| document.title()));
+                this.dragged.set_if_changed(Some(Dragged { title: title.unwrap_or_default(), at, room: this.control.bounds().size() }));
+            },
+            RoutingStrategies::BUBBLE,
+            true,
+        );
+        let weak = Rc::downgrade(self);
+        let changed = self.control.property_changed(move |change| {
+            if change.property() != DockControl::is_dragging_dock_property().as_property() {
+                return;
+            }
+            if let Some(this) = weak.upgrade().filter(|this| this.dragged.is_alive() && !this.control.is_dragging_dock()) {
+                this.dragged.set_if_changed(None);
+            }
+        });
+        let _ = changed.detach();
     }
 
     fn forget(&self, id: &str) {

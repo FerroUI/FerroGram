@@ -13,11 +13,11 @@ use crate::viewer::{FilePreview, Stories, Viewer};
 use ferrogram_client::host::host;
 use ferrogram_controls::Seek;
 use ferrogram_core::{FOLDER_ALL, FOLDER_ARCHIVE};
-use ferrogram_dock::{Documents, Panel, Panels, Place, MAIN};
+use ferrogram_dock::{Documents, Dragged, Panel, Panels, Place, MAIN};
 use ferroui_base::input::KeyModifiers;
 use ferroui_base::interactivity::RoutingStrategies;
 use ferroui_controls::TopLevel;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 const RAIL: f64 = 68.0;
 
@@ -239,7 +239,18 @@ fn Wide(documents: Rc<Documents>) -> Element {
             untrack(|| ui().fill_info());
         }
     });
-    let control = documents.control();
+    let (control, dragged) = (documents.control(), documents.dragged);
+    let tabs = documents.clone();
+    effect(move || tabs.set_accent(ui().theme.get().palette().accent));
+    // What the host draws over the window would hide the places for the tab.
+    let dragging = memo(move |_| dragged.with(Option::is_some));
+    let counted = Cell::new(false);
+    effect(move || {
+        let now = dragging.get();
+        if counted.replace(now) != now {
+            ui().covered.update(|count| *count = if now { *count + 1 } else { count.saturating_sub(1) });
+        }
+    });
     let middle: Rc<dyn Fn() -> Element> = Rc::new(move || {
         let documents = Element::Existing(control.clone().upcast());
         rsx! {
@@ -247,6 +258,7 @@ fn Wide(documents: Rc<Documents>) -> Element {
                 row_definitions: "Auto,*",
                 PlayerBar {}
                 Decorator { Grid.row: 1, { documents } }
+                Decorator { Grid.row: 1, is_hit_test_visible: false, DraggedTab { dragged } }
             }
         }
     });
@@ -255,6 +267,31 @@ fn Wide(documents: Rc<Documents>) -> Element {
             column_definitions: "Auto,*",
             Rail {}
             Decorator { Grid.column: 1, Panels { theme: ui().theme, left, right, middle } }
+        }
+    }
+}
+
+/// The name of the tab that is dragged, beside the pointer.
+#[component(rerender)]
+fn DraggedTab(dragged: Signal<Option<Dragged>>) -> Element {
+    // On the desktop a window of its own shows it.
+    let Some(Dragged { title, at, room }) = dragged.get().filter(|_| cfg!(target_family = "wasm")) else { return rsx! { Border {} } };
+    let p = theme().palette();
+    // At the far edges it is on the other side of the pointer.
+    let (left, above) = (at.x > room.width - 260.0, at.y > room.height - 60.0);
+    let (x, right) = if left { (0.0, (room.width - at.x).max(0.0) + 12.0) } else { (at.x + 14.0, 0.0) };
+    let (y, bottom) = if above { (0.0, (room.height - at.y).max(0.0) + 12.0) } else { (at.y + 16.0, 0.0) };
+    rsx! {
+        Border {
+            horizontal_alignment: if left { HorizontalAlignment::Right } else { HorizontalAlignment::Left },
+            vertical_alignment: if above { VerticalAlignment::Bottom } else { VerticalAlignment::Top },
+            margin: (x, y, right, bottom),
+            padding: (12.0, 7.0),
+            corner_radius: Radius::CONTROL,
+            background: color(p.surface_elevated),
+            border_brush: color(p.accent),
+            border_thickness: 1.0,
+            { strong(title, Font::CAPTION, p.text_primary).max_width(220.0) }
         }
     }
 }

@@ -41,6 +41,7 @@ impl Client {
                 let (peer, old) = store.find_pending(random)?;
                 let last = old.0.div_euclid(1000) as i32;
                 store.confirm_sent(random, last + 1, 0)?;
+                demo::count_comment(store, key);
                 Some((peer, last + 1))
             });
             let Some((peer, id)) = confirmed.filter(|_| !quiet) else { return };
@@ -73,6 +74,7 @@ impl Client {
         };
         self.change(Part::CHATS, |store| store.set_typing(key.peer, who, "", 0));
         self.arrived(message);
+        self.change(Part::MESSAGES, |store| demo::count_comment(store, key));
         self.publish_unread();
     }
 
@@ -120,6 +122,8 @@ impl Client {
                 .collect();
             chat.member_count = chat.members.len() as i32;
             store.chats.insert(peer, chat);
+            // The history of a new chat is complete, and what happens from now on belongs to it.
+            store.load(ThreadKey::chat(peer), Vec::new(), LoadedPart::Latest { complete: true });
             peer
         });
         let what = if kind == ChatKind::Channel { "Channel created".into() } else { format!("You created the group “{title}”") };

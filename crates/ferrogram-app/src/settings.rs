@@ -260,7 +260,7 @@ fn NotificationsPage() -> Element {
                         }
                     }
                 }
-                { words("Right-click a chat in the list to mute it.", Font::CAPTION, p.text_secondary).margin((12.0, 0.0)) }
+                { words("Right-click or hold a chat in the list to mute it.", Font::CAPTION, p.text_secondary).margin((12.0, 0.0)) }
             }
         }
     }
@@ -373,7 +373,7 @@ fn LanguagePage() -> Element {
             title: "Translate to",
             back: back(),
             Card {
-                note: "To translate a message, right-click it and choose Translate. Telegram translates it.",
+                note: "To translate a message, right-click or hold it and choose Translate. Telegram translates it.",
                 StackPanel { { in_order(rows) } }
             }
         }

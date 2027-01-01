@@ -29,6 +29,7 @@ const NEWS: PeerId = PeerId::channel(2002);
 const FORUM: PeerId = PeerId::channel(2003);
 const TRIP: PeerId = PeerId::group(2004);
 const PHOTOS: PeerId = PeerId::channel(2005);
+const TALK: PeerId = PeerId::channel(2006);
 
 pub fn picture(key: &str, art: Art) -> Picture {
     Picture {
@@ -334,8 +335,25 @@ fn add_groups(store: &mut Store, now: i64) {
     news.verified = true;
     news.member_count = 12_480;
     news.full_loaded = true;
-    news.linked_chat = Some(DEMO_TEAM);
+    news.linked_chat = Some(TALK);
     store.upsert_chat(news, false);
+
+    let mut talk = Chat::new(TALK, ChatKind::Supergroup, "FerroUI Talk");
+    talk.about = "Comments on the articles of FerroUI News.".into();
+    talk.username = "ferroui_talk".into();
+    talk.left = true;
+    talk.member_count = 2_148;
+    talk.online_count = 96;
+    talk.full_loaded = true;
+    talk.linked_chat = Some(NEWS);
+    talk.members = vec![
+        member(ADA, MemberRole::Owner, ""),
+        member(SARA, MemberRole::Member, ""),
+        member(NOAH, MemberRole::Member, ""),
+        member(YUKI, MemberRole::Member, ""),
+        member(OMAR, MemberRole::Member, ""),
+    ];
+    store.upsert_chat(talk, false);
 
     let mut forum = Chat::new(FORUM, ChatKind::Supergroup, "Rust Graphics");
     forum.about = "Everything that draws: shaders, text, layout.".into();
@@ -483,11 +501,81 @@ fn add_news(store: &mut Store, now: i64) {
         post.media = Some(Media::Photo(photo(seed, 640, 360)));
         post.views = views;
         post.forwards = forwards;
-        post.comments = Some(forwards / 5);
         post.reactions = vec![reaction("❤️", views / 40, false), reaction("🔥", views / 70, seed == 5), reaction("👍", views / 90, false)];
         post.sender_name = "FerroUI News".into();
     }
+    add_comments(store, &mut talk.messages, now);
     talk.finish(store, 1);
+}
+
+/// The comments of the posts. They are written in the discussion group, each below a copy of its post.
+fn add_comments(store: &mut Store, posts: &mut [Message], now: i64) {
+    /// Who wrote it, how long after the post, what, and the number of the comment it answers.
+    type Comment = (i64, i64, &'static str, usize);
+    let all: [&[Comment]; 3] = [
+        &[
+            (NOAH, 20 * 60, "Updated this morning, the start-up difference is easy to see.", 0),
+            (YUKI, 45 * 60, "Web fonts on every platform! Does that include variable fonts?", 0),
+            (ADA, 50 * 60, "Yes, with all their axes.", 2),
+            (OMAR, 3 * HOUR, "Is there a guide for moving from 0.5?", 0),
+            (ADA, 3 * HOUR + 300, "It is in the docs under **Releases**: https://ferroui.com/docs", 4),
+            (OMAR, 4 * HOUR, "Found it, thanks!", 5),
+            (SARA, 9 * HOUR, "The ribbon is exactly what our editor needed 🎉", 0),
+        ],
+        &[
+            (SARA, HOUR, "Best explanation of glyph atlases I have read so far.", 0),
+            (NOAH, 2 * HOUR, "How large do you let the atlas grow before you throw glyphs out?", 0),
+            (ADA, 2 * HOUR + 600, "Four pages, and then the ones that were not used for the longest time.", 2),
+            (YUKI, 20 * HOUR, "I came for the spoiler 😄", 0),
+        ],
+        &[
+            (OMAR, 15 * 60, "So this whole chat is one WebAssembly file?", 0),
+            (ADA, 22 * 60, "One file, and the same code runs as a desktop program.", 1),
+            (YUKI, HOUR, "Text selection feels native, nice work.", 0),
+            (NOAH, 2 * HOUR, "Time to read the source 👀", 0),
+            (SARA, 3 * HOUR, "And it is quick on my old phone, too.", 0),
+        ],
+    ];
+    let mut group = Talk::new(TALK, now);
+    for (post, comments) in posts.iter_mut().zip(all) {
+        post.comments = Some(comments.len() as i32);
+        let topic = post.id.server_id().unwrap_or(0) * TOPIC_STEP;
+        let key = ThreadKey { peer: TALK, topic: Some(topic) };
+        let copy = Message { id: MessageId::server(topic), peer: TALK, sender: Some(NEWS), comments: None, reactions: Vec::new(), ..post.clone() };
+        store.comments.insert(key, Comments { posts: vec![MessageRef::new(copy.clone())], read: topic, channel: Some(NEWS) });
+        group.next = topic + 1;
+        let first = group.messages.len();
+        group.messages.push(copy);
+        for &(sender, after, text, answers) in comments {
+            let reply = (answers > 0).then(|| group.reply_to(topic + answers as i32)).flatten();
+            let comment = group.say(sender, now - post.date - after, text);
+            comment.topic = Some(topic);
+            comment.reply = reply;
+        }
+        store.load(key, group.messages[first + 1..].to_vec(), LoadedPart::Latest { complete: true });
+    }
+    group.finish(store, 0);
+    if let Some(chat) = store.chats.get_mut(&TALK) {
+        chat.listed = false;
+    }
+}
+
+/// The distance between the numbers of two posts in the discussion group.
+const TOPIC_STEP: i32 = 1000;
+
+/// The thread with the comments of a post.
+pub fn comments_of(store: &Store, peer: PeerId, id: MessageId) -> Option<ThreadKey> {
+    let key = ThreadKey { peer: TALK, topic: Some(id.server_id()? * TOPIC_STEP) };
+    (peer == NEWS && store.comments.contains_key(&key)).then_some(key)
+}
+
+/// Counts a comment that was written just now below its post.
+pub fn count_comment(store: &mut Store, key: ThreadKey) {
+    if let (TALK, Some(topic)) = (key.peer, key.topic) {
+        store.update_message(NEWS, MessageId::server(topic / TOPIC_STEP), |post| {
+            post.comments = post.comments.map(|count| count + 1);
+        });
+    }
 }
 
 fn add_forum(store: &mut Store, now: i64) {
@@ -982,7 +1070,8 @@ pub fn answer(store: &Store, key: ThreadKey, text: &str, turn: usize) -> Option<
                 "Shall we talk about it in the call?",
                 "Looks right. Ship it!",
             ];
-            Some((sender, parse_markup(lines[turn % lines.len()]), None))
+            let text = if lower.ends_with('?') { "I think so, let me look it up." } else { lines[turn % lines.len()] };
+            Some((sender, parse_markup(text), None))
         }
     }
 }
@@ -1006,7 +1095,7 @@ mod tests {
             for message in thread.messages.values() {
                 assert_eq!(key.peer, message.peer);
                 if let Some(sender) = message.sender {
-                    assert!(store.users.contains_key(&sender.bare()), "{sender:?}");
+                    assert!(store.users.contains_key(&sender.bare()) || store.chats.contains_key(&sender), "{sender:?}");
                 }
                 if let Some(reply) = &message.reply {
                     assert!(!reply.sender.is_empty() && !reply.excerpt.is_empty());
@@ -1017,6 +1106,26 @@ mod tests {
         for folder in &store.folders {
             assert!(!store.chat_list(folder.id, NOW).is_empty(), "{}", folder.title);
         }
+    }
+
+    #[test]
+    fn a_post_has_as_many_comments_as_it_says() {
+        let mut store = Store::default();
+        fill(&mut store, NOW);
+        let posts: Vec<MessageRef> = store.thread(ThreadKey::chat(NEWS)).unwrap().messages.values().cloned().collect();
+        for post in posts {
+            let key = comments_of(&store, NEWS, post.id).unwrap();
+            let thread = store.thread(key).unwrap();
+            assert_eq!(post.comments.unwrap() as usize + 1, thread.messages.len());
+            let times: Vec<i64> = thread.messages.values().map(|message| message.date).collect();
+            assert!(times.is_sorted() && times[0] == post.date && times[times.len() - 1] < NOW, "{times:?}");
+            count_comment(&mut store, key);
+            assert_eq!(post.comments.map(|count| count + 1), store.message(NEWS, post.id).unwrap().comments);
+        }
+        // Nobody has to join for a comment, but the group itself is for its members.
+        let group = &store.chats[&TALK];
+        assert!(group.can_send_in(Some(1000)) && !group.can_send());
+        assert!(!store.chat_list(FOLDER_ALL, NOW).contains(&TALK));
     }
 
     #[test]

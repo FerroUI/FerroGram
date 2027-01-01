@@ -40,10 +40,11 @@ fn ending(store: &Store, key: ThreadKey, now: i64) -> Ending {
             return Ending::Start;
         }
     }
-    if chat.left && !key.peer.is_user() && key.topic.is_none() {
+    let may_write = chat.can_send_in(key.topic);
+    if chat.left && !key.peer.is_user() && !may_write {
         return Ending::Join;
     }
-    if !chat.can_send() {
+    if !may_write {
         return match chat.is_broadcast() {
             true => Ending::Reader { muted: chat.is_muted(now) },
             false => Ending::Closed("You can't send messages in this group.".into()),
@@ -54,7 +55,12 @@ fn ending(store: &Store, key: ThreadKey, now: i64) -> Ending {
             return Ending::Closed("This topic is closed.".into());
         }
     }
-    Ending::Write { hint: if chat.is_broadcast() { "Broadcast a message".into() } else { "Write a message".into() } }
+    let hint = match key.topic {
+        _ if chat.is_broadcast() => "Broadcast a message",
+        Some(_) if !chat.forum => "Write a comment",
+        _ => "Write a message",
+    };
+    Ending::Write { hint: hint.into() }
 }
 
 #[component(rerender)]
@@ -1312,7 +1318,7 @@ fn GifPage(pen: Pen) -> Element {
     let gifs = client().read(Part::ACCOUNT, |store| store.saved_gifs.clone());
     if gifs.is_empty() {
         return rsx! {
-            Empty { icon: icons::GIF, title: "No saved GIFs", text: "Right-click a GIF in a chat to save it here." }
+            Empty { icon: icons::GIF, title: "No saved GIFs", text: "Right-click or hold a GIF in a chat to save it here." }
         };
     }
     let cells: Vec<Element> = gifs

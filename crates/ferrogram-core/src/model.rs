@@ -930,6 +930,8 @@ pub struct Chat {
     pub creator: bool,
     /// The user is no member (a channel that was opened from a link or the search).
     pub left: bool,
+    /// Only members may write, also below the posts this group discusses.
+    pub join_to_send: bool,
     pub admin: Option<AdminRights>,
     pub restrictions: Restrictions,
     pub default_restrictions: Restrictions,
@@ -984,6 +986,7 @@ impl Chat {
             protected: false,
             creator: false,
             left: false,
+            join_to_send: false,
             admin: None,
             restrictions: Restrictions::default(),
             default_restrictions: Restrictions::default(),
@@ -1043,7 +1046,14 @@ impl Chat {
 
     /// Whether the user may write here.
     pub fn can_send(&self) -> bool {
-        if self.left && self.kind != ChatKind::Private {
+        self.can_send_in(None)
+    }
+
+    /// Whether the user may write in this part of the chat. The comments of a post are open to
+    /// people who are no members of the group, unless the group asks them to join.
+    pub fn can_send_in(&self, topic: Option<i32>) -> bool {
+        let comments = self.kind == ChatKind::Supergroup && !self.forum && topic.is_some();
+        if self.left && self.kind != ChatKind::Private && !(comments && !self.join_to_send) {
             return false;
         }
         match self.kind {
@@ -1287,6 +1297,17 @@ pub struct Thread {
     pub has_newer: bool,
     pub loaded: bool,
     pub loading: bool,
+}
+
+/// What is known about the comments of a post.
+#[derive(Clone, Debug, Default)]
+pub struct Comments {
+    /// The post, or the parts of an album, as the discussion group holds it.
+    pub posts: Vec<MessageRef>,
+    /// The last comment the user has read.
+    pub read: i32,
+    /// The channel with the post.
+    pub channel: Option<PeerId>,
 }
 
 impl Thread {

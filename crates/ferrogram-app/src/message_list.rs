@@ -25,6 +25,16 @@ enum RowId {
     Message(MessageId),
 }
 
+/// The last message of a row that the server knows. One that is just being sent has no number yet,
+/// and what is above it has been seen as well.
+fn known_in(row: &Row) -> Option<MessageId> {
+    match row {
+        Row::Service(message) => Some(message.id),
+        Row::Bubble { messages, .. } => messages.iter().rev().map(|message| message.id).find(|id| id.server_id().is_some()),
+        _ => None,
+    }
+}
+
 fn row_id(row: &Row) -> RowId {
     match row {
         Row::Day { key, .. } => RowId::Day(*key),
@@ -289,11 +299,7 @@ impl ListState {
         let seen = (0..children.count().min(shown.len())).rev().find_map(|at| {
             let bounds = children.get(at).bounds();
             let visible = bounds.y + top + 12.0 < offset + viewport && bounds.height > 0.0;
-            match (&shown[at], visible) {
-                (Row::Service(message), true) => Some(message.id),
-                (Row::Bubble { messages, .. }, true) => messages.last().map(|message| message.id),
-                _ => None,
-            }
+            visible.then(|| known_in(&shown[at])).flatten()
         });
         if let Some(id) = seen {
             client().read_up_to(self.thread, id);
@@ -399,16 +405,7 @@ pub fn MessageList(look: ChatLook) -> Element {
     let thread = look.key;
     let state: Rc<ListState> = use_hook(|| {
         let client = client();
-        let (unread, read) = {
-            let store = client.store.borrow();
-            let chat = store.chats.get(&thread.peer);
-            let topic = chat.and_then(|chat| chat.topics.iter().find(|topic| Some(topic.id) == thread.topic));
-            match (topic, chat) {
-                (Some(topic), _) => (topic.unread, topic.read_inbox_max),
-                (None, Some(chat)) => (chat.unread, chat.read_inbox_max),
-                _ => (0, 0),
-            }
-        };
+        let (unread, read) = client.store.borrow().reading(thread);
         let unread_after = (unread > 0 && read > 0).then_some(read);
         let rows = memo(move |_| {
             let client = crate::common::client();
@@ -811,6 +808,21 @@ mod tests {
         assert_eq!(Span::default().range(&rows), (201 - PAGE, 201));
         assert_eq!(Span::default().range(&rows[..10]), (0, 10));
         assert_eq!(Span::default().range(&[]), (0, 0));
+    }
+
+    #[test]
+    fn what_is_still_being_sent_does_not_hide_what_was_read() {
+        let rows = rows(3);
+        let sending = MessageId::server(3).pending_after(1);
+        let row = |ids: &[MessageId]| Row::Bubble {
+            messages: ids.iter().map(|id| MessageRef::new(Message::new(*id, PeerId::user(1), 0))).collect(),
+            first: true,
+            last: true,
+        };
+        assert_eq!(known_in(&rows[3]), Some(MessageId::server(3)));
+        assert_eq!(known_in(&row(&[sending])), None);
+        assert_eq!(known_in(&row(&[MessageId::server(2), sending])), Some(MessageId::server(2)));
+        assert_eq!(known_in(&rows[0]), None);
     }
 
     #[test]

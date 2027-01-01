@@ -171,6 +171,11 @@ function listenForFiles() {
         },
         true,
     );
+    // While something is dragged over a document, the document leaves the pointer to the page.
+    const press = (event) => document.body.classList.toggle("pressed", event.type === "pointerdown");
+    for (const event of ["pointerdown", "pointerup", "pointercancel"]) {
+        window.addEventListener(event, press, true);
+    }
     let hide = 0;
     window.addEventListener(
         "dragover",

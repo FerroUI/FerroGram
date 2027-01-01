@@ -140,14 +140,8 @@ impl Client {
         let (loaded, loading, unread, read) = {
             let store = self.store.borrow();
             let thread = store.thread(key);
-            let chat = store.chats.get(&key.peer);
-            let topic = chat.and_then(|chat| chat.topics.iter().find(|topic| Some(topic.id) == key.topic));
-            (
-                thread.is_some_and(|thread| thread.loaded),
-                thread.is_some_and(|thread| thread.loading),
-                topic.map_or(chat.map_or(0, |chat| chat.unread), |topic| topic.unread),
-                topic.map_or(chat.map_or(0, |chat| chat.read_inbox_max), |topic| topic.read_inbox_max),
-            )
+            let (unread, read) = store.reading(key);
+            (thread.is_some_and(|thread| thread.loaded), thread.is_some_and(|thread| thread.loading), unread, read)
         };
         if !self.is_live() {
             if !loaded {
@@ -373,9 +367,10 @@ impl Client {
         let (needed, reactions) = {
             let store = self.store.borrow();
             let Some(chat) = store.chats.get(&key.peer) else { return };
-            let needed = match key.topic.filter(|_| chat.forum) {
-                Some(topic) => {
-                    chat.topics.iter().any(|known| known.id == topic && (known.read_inbox_max < max || known.unread > 0))
+            let needed = match key.topic {
+                Some(_) => {
+                    let (unread, read) = store.reading(key);
+                    read < max || unread > 0
                 }
                 None => chat.read_inbox_max < max || chat.unread_mark || chat.unread > 0 && chat.read_inbox_max <= max,
             };
@@ -385,14 +380,16 @@ impl Client {
             return;
         }
         self.change(Part::CHATS, |store| {
-            match key.topic.filter(|_| store.chats.get(&key.peer).is_some_and(|chat| chat.forum)) {
+            match key.topic {
                 Some(id) => {
-                    if let Some(chat) = store.chats.get_mut(&key.peer) {
-                        if let Some(topic) = chat.topics.iter_mut().find(|topic| topic.id == id) {
+                    let Some(chat) = store.chats.get_mut(&key.peer) else { return };
+                    match chat.topics.iter_mut().find(|topic| topic.id == id) {
+                        Some(topic) => {
                             chat.unread = (chat.unread - topic.unread).max(0);
                             topic.read_inbox_max = topic.read_inbox_max.max(max);
                             topic.unread = 0;
                         }
+                        None => store.comments.entry(key).or_default().read = max,
                     }
                 }
                 None => store.read_inbox(key.peer, max, None),

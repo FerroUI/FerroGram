@@ -103,6 +103,8 @@ pub struct Client {
     position: RefCell<updates::Position>,
     /// The chat the user is looking at, which needs no notifications.
     active: Cell<Option<ThreadKey>>,
+    /// When the open chat is asked for news, if the server sends none of it.
+    watch_at: Cell<u32>,
     seconds: Cell<u32>,
     turn: Cell<usize>,
     notices: Cell<u64>,
@@ -147,6 +149,7 @@ impl Client {
                 files: Files::new(owner.clone()),
                 position: RefCell::default(),
                 active: Cell::new(None),
+                watch_at: Cell::new(0),
                 seconds: Cell::new(0),
                 turn: Cell::new(0),
                 notices: Cell::new(0),
@@ -198,6 +201,7 @@ impl Client {
         ferroui_view::batch(|| {
             self.net.tick();
             self.login_tick(now);
+            self.watch_open(second);
             if self.store.borrow_mut().expire(now) {
                 self.touch(Part::CHATS);
             }
@@ -262,7 +266,23 @@ impl Client {
 
     /// The chat the user is looking at.
     pub fn set_active(&self, key: Option<ThreadKey>) {
-        self.active.set(key);
+        if self.active.replace(key) != key {
+            self.watch_at.set(self.seconds.get() + 3);
+        }
+    }
+
+    /// The server sends nothing from a channel or group the user is no member of. While such a chat
+    /// is open, it is asked for news as often as the server allows.
+    fn watch_open(&self, second: u32) {
+        let Some(key) = self.active.get().filter(|key| key.peer.is_channel()) else { return };
+        if second < self.watch_at.get() || !self.is_live() || !host().is_visible() {
+            return;
+        }
+        let left = self.store.borrow().chats.get(&key.peer).is_some_and(|chat| chat.left);
+        if left {
+            self.watch_at.set(second + 15);
+            self.channel_difference(key.peer);
+        }
     }
 
     // ---- Notices ----------------------------------------------------------------------------

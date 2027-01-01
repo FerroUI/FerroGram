@@ -482,7 +482,7 @@ pub fn ChatRows(folder: i32) -> Element {
             let (title, text) = match folder {
                 FOLDER_ALL => ("No chats yet", "Search for people and groups above, or start a new chat."),
                 FOLDER_ARCHIVE => ("The archive is empty", "Archived chats appear here."),
-                _ => ("This folder is empty", "Right-click a chat to add it, or edit the folder in Settings."),
+                _ => ("This folder is empty", "Right-click or hold a chat to add it, or edit the folder in Settings."),
             };
             rsx! { Empty { icon: if folder == FOLDER_ARCHIVE { icons::ARCHIVE } else { icons::CHAT }, title, text } }
         };

@@ -221,6 +221,7 @@ pub fn chat(object: &TlObject) -> Option<(Chat, bool)> {
             chat.username = username(object);
             chat.creator = object.flag("creator");
             chat.left = object.flag("left") || object.name == "channelForbidden";
+            chat.join_to_send = object.flag("join_to_send");
             chat.verified = object.flag("verified");
             chat.scam = object.flag("scam") || object.flag("fake");
             chat.forum = object.flag("forum");

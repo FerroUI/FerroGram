@@ -24,6 +24,8 @@ pub struct Store {
     pub users: HashMap<i64, User>,
     pub chats: HashMap<PeerId, Chat>,
     pub threads: HashMap<ThreadKey, Thread>,
+    /// What is known about the comments of posts, by their thread in the discussion group.
+    pub comments: HashMap<ThreadKey, Comments>,
     pub scheduled: HashMap<PeerId, Vec<MessageRef>>,
     pub folders: Vec<Folder>,
     pub contacts: Vec<i64>,
@@ -109,6 +111,7 @@ impl Store {
                     }
                     known.creator = chat.creator;
                     known.left = chat.left;
+                    known.join_to_send = chat.join_to_send;
                     known.admin = chat.admin;
                     known.restrictions = chat.restrictions;
                     known.default_restrictions = chat.default_restrictions;
@@ -283,6 +286,27 @@ impl Store {
         self.threads.get(&key)
     }
 
+    /// What a part of a chat belongs to: the forum of a topic, or the channel with the post of comments.
+    pub fn parent(&self, key: ThreadKey) -> Option<ThreadKey> {
+        key.topic?;
+        let channel = self.comments.get(&key).and_then(|comments| comments.channel);
+        let forum = self.chats.get(&key.peer).is_some_and(|chat| chat.forum).then_some(key.peer);
+        channel.or(forum).map(ThreadKey::chat)
+    }
+
+    /// How many messages are unread in a chat, a topic or below a post, and which was read last.
+    pub fn reading(&self, key: ThreadKey) -> (i32, i32) {
+        let Some(chat) = self.chats.get(&key.peer) else { return (0, 0) };
+        match key.topic {
+            None => (chat.unread, chat.read_inbox_max),
+            Some(id) => match chat.topics.iter().find(|topic| topic.id == id) {
+                Some(topic) => (topic.unread, topic.read_inbox_max),
+                // Comments are read on their own, apart from the group they are written in.
+                None => (0, self.comments.get(&key).map_or(0, |comments| comments.read)),
+            },
+        }
+    }
+
     pub fn message(&self, peer: PeerId, id: MessageId) -> Option<MessageRef> {
         self.threads
             .iter()
@@ -320,6 +344,11 @@ impl Store {
         }
         for message in messages {
             thread.messages.insert(message.id, MessageRef::new(message));
+        }
+        if !thread.has_older {
+            for post in self.comments.get(&key).iter().flat_map(|comments| &comments.posts) {
+                thread.messages.insert(post.id, post.clone());
+            }
         }
         self.link_replies(key);
     }
@@ -377,6 +406,7 @@ impl Store {
             self.ensure_private_chat(peer.bare());
         }
         let sender = message.sender;
+        let topic = message.topic;
         if let Some(chat) = self.chats.get_mut(&peer) {
             let newer = chat.top_message.as_ref().is_none_or(|top| top.id <= message.id);
             if newer {
@@ -412,6 +442,9 @@ impl Store {
             }
         }
         self.link_replies(ThreadKey::chat(peer));
+        if topic.is_some() {
+            self.link_replies(ThreadKey { peer, topic });
+        }
         !known
     }
 

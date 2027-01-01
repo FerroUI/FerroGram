@@ -22,7 +22,7 @@ pub fn ChatView(thread: ThreadKey) -> Element {
                     key: thread,
                     names: chat.is_group(),
                     broadcast: chat.is_broadcast(),
-                    can_send: chat.can_send() && !(chat.left && !peer.is_user() && thread.topic.is_none()),
+                    can_send: chat.can_send_in(thread.topic),
                     can_pin: chat.can_pin(),
                     can_delete: chat.can_delete_of_others(),
                     protected: chat.protected,
@@ -127,10 +127,7 @@ fn TitleHead(thread: ThreadKey) -> Element {
         open && ui.right.with(|pages| pages.first().is_some_and(|page| page.peer() == peer))
     });
     let Some((title, status, lively, dot, verified, muted, scam)) = shown.get() else { return border().into_element() };
-    let back = act(move || match thread.topic {
-        Some(_) if client().store.borrow().chats.get(&peer).is_some_and(|chat| chat.forum) => ui().open_chat(ThreadKey::chat(peer)),
-        _ => ui().close_chat(),
-    });
+    let back = act(|| ui().leave_chat());
     rsx! {
         Grid {
             column_definitions: "Auto,*,Auto",

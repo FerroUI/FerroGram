@@ -50,6 +50,20 @@ const shoot = async (name) => {
 /** A part of the page as a picture, to see whether something changes there. */
 const look = async (x, y, width, height) =>
     (await page.send("Page.captureScreenshot", { format: "png", clip: { x, y, width, height, scale: 1 } })).data;
+/** Presses the mouse at one place, moves it to another and lets it go, with something to do before that. */
+const drag = async (from, to, held = async () => {}) => {
+    const mouse = (type, [x, y], buttons) =>
+        page.send("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : "left", buttons, clickCount: 1 });
+    await mouse("mouseMoved", from, 0);
+    await mouse("mousePressed", from, 1);
+    for (let step = 1; step <= 8; step += 1) {
+        await mouse("mouseMoved", from.map((start, axis) => start + (to[axis] - start) * step / 8), 1);
+        await sleep(40);
+    }
+    await held();
+    await mouse("mouseReleased", to, 0);
+    await sleep(600);
+};
 const resize = async (width, height, mobile = false) => {
     await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
     return until("the new size", ({ size }) => Math.abs(size[0] - width) < 2);
@@ -156,7 +170,24 @@ try {
         await go("chat:Saved Messages", 400);
         await go("open:pdf");
         await page.waitFor(`${layer("iframe")}?.src.startsWith("blob:")`, 20000);
-        // A dialog comes before the document.
+        // Its tab splits the space at an edge, and goes back to the other one in the middle.
+        const place = async () => JSON.parse(await page.evaluate(`JSON.stringify(${layer("iframe")}.getBoundingClientRect())`));
+        const whole = await place();
+        const [tab, right] = [[whole.left + 190, 19], [whole.right - 60, 500]];
+        await drag(tab, right, async () => {
+            await page.waitFor(`!${layer("iframe")}`, 5000);
+            await shoot("02-tab-dragged");
+        });
+        await page.waitFor(`${layer("iframe")}`, 5000);
+        const half = await place();
+        assert.ok(half.width < whole.width * 0.6 && half.left > whole.left + 200, JSON.stringify({ whole, half }));
+        await shoot("02-tabs-side-by-side");
+        await drag([half.left - 2, 500], [half.left + 120, 500]);
+        const narrow = await place();
+        assert.ok(narrow.left > half.left + 80, `the line between them: ${narrow.left} after ${half.left}`);
+        await drag([narrow.left + 60, 19], [whole.left + (narrow.left - whole.left) / 2, 500]);
+        await page.waitFor(`${layer("iframe")}`, 5000);
+        assert.ok(Math.abs((await place()).width - whole.width) < 2, "one group again");
         await go("chat:0", 300);
         await page.waitFor(`!${layer("iframe")}`, 5000);
     });
@@ -177,6 +208,16 @@ try {
             await sleep(200);
         }
         await shoot("03-last-chat");
+    });
+
+    await check("the comments of a post", async () => {
+        await go("chat:FerroUI News", 400);
+        const opened = await go("comments", 500);
+        assert.equal(opened.chat, "FerroUI Talk");
+        assert.equal(opened.messages, 6, "the post and its comments");
+        await go("send:Good to know!", 500);
+        await until("the comment", ({ messages }) => messages >= 7);
+        await shoot("03-comments");
     });
 
     await check("the panels: pinned, at the edge and hidden", async () => {

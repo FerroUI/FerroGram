@@ -62,6 +62,10 @@ fn team() -> Tl {
         .arg("date", 1)
 }
 
+fn team_without_me() -> Tl {
+    team().flag("left", true)
+}
+
 fn message(id: i32, peer: Tl, from: i64, text: &str) -> Tl {
     tl("message")
         .flag("out", from == ME)
@@ -745,6 +749,77 @@ fn a_story_is_posted_with_its_audience() {
 }
 
 #[test]
+fn comments_are_read_and_written_apart_from_their_group() {
+    let bench = Bench::live();
+    let team = PeerId::channel(TEAM);
+    let opened = Rc::new(std::cell::Cell::new(None));
+    let slot = opened.clone();
+    bench.client.open_comments(PeerId::channel(77), MessageId::server(3), move |key| slot.set(Some(key)));
+    let page = |messages: Vec<Tl>| {
+        tl("messages.messages").arg("messages", messages).arg("topics", none()).arg("chats", none()).arg("users", none())
+    };
+    let post = tl("messages.discussionMessage")
+        .arg("messages", vec![message(40, in_team(), ADA, "The post")])
+        .arg("read_inbox_max_id", 41)
+        .arg("unread_count", 1)
+        .arg("chats", vec![team_without_me()])
+        .arg("users", vec![user(ADA, "Ada")]);
+    bench.answer("messages.getDiscussionMessage", ok(post));
+    let key = ThreadKey { peer: team, topic: Some(40) };
+    assert_eq!(Some(key), opened.get());
+    bench.client.open(key);
+    let answer = message(42, in_team(), ADA, "Second").arg(
+        "reply_to",
+        tl("messageReplyHeader").arg("reply_to_msg_id", 41).arg("reply_to_top_id", 40),
+    );
+    bench.answer("messages.getReplies", ok(page(vec![answer, message(41, in_team(), ADA, "First")])));
+    // The post stands above its comments, and an answer shows what it answers.
+    assert_eq!(["The post", "First", "Second"], bench.texts(key)[..]);
+    let quoted = bench.client.store.borrow().message(team, MessageId::server(42)).unwrap().reply.clone().unwrap();
+    assert_eq!(("Ada", "First"), (quoted.sender.as_str(), quoted.excerpt.as_str()));
+
+    let before = bench.client.store.borrow().reading(ThreadKey::chat(team));
+    bench.client.read_up_to(key, MessageId::server(42));
+    assert!(bench.open_calls().contains(&"messages.readDiscussion"));
+    let store = bench.client.store.borrow();
+    assert_eq!((0, 42), store.reading(key));
+    assert_eq!(before, store.reading(ThreadKey::chat(team)));
+    let group = &store.chats[&team];
+    assert!(group.left && group.can_send_in(key.topic) && !group.can_send());
+    assert_eq!(Some(ThreadKey::chat(PeerId::channel(77))), store.parent(key));
+    drop(store);
+
+    // The server sends nothing of a group without the user, so it is asked while it is open.
+    let asked = || bench.open_calls().iter().filter(|name| **name == "updates.getChannelDifference").count();
+    bench.client.set_active(Some(key));
+    bench.client.tick();
+    assert_eq!(0, asked());
+    for _ in 0..3 {
+        bench.client.tick();
+    }
+    assert_eq!(1, asked());
+    let third = message(43, in_team(), ADA, "Third")
+        .arg("reply_to", tl("messageReplyHeader").arg("reply_to_msg_id", 40));
+    let news = tl("updates.channelDifference")
+        .flag("final", true)
+        .arg("pts", 51)
+        .arg("timeout", 20)
+        .arg("new_messages", vec![third])
+        .arg("other_updates", none())
+        .arg("chats", none())
+        .arg("users", none());
+    bench.answer("updates.getChannelDifference", ok(news));
+    assert_eq!("Third", bench.texts(key)[3]);
+    for _ in 0..19 {
+        bench.client.tick();
+    }
+    assert_eq!(0, asked());
+    bench.client.tick();
+    assert_eq!(1, asked());
+    bench.client.set_active(None);
+}
+
+#[test]
 fn the_demo_answers() {
     let bench = Bench::new(false);
     bench.client.open_demo();
@@ -762,6 +837,19 @@ fn the_demo_answers() {
     assert_eq!((SendState::Sent, true), (sent.state, sent.outgoing));
     assert!(!messages[messages.len() - 1].outgoing);
     assert!(store.chats[&key.peer].typing.is_empty());
+}
+
+#[test]
+fn a_new_group_of_the_demo_starts_with_its_note() {
+    let bench = Bench::new(false);
+    bench.client.open_demo();
+    let made = Rc::new(std::cell::Cell::new(None));
+    let slot = made.clone();
+    bench.client.create_group("Hiking", &[1001], move |peer| slot.set(Some(peer)));
+    let store = bench.client.store.borrow();
+    let thread = store.thread(ThreadKey::chat(made.get().expect("a group"))).expect("its history");
+    let notes: Vec<_> = thread.messages.values().filter_map(|message| message.service.clone()).collect();
+    assert_eq!(notes, ["You created the group “Hiking”"]);
 }
 
 #[test]

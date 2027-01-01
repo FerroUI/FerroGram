@@ -168,6 +168,14 @@ pub fn go(place: &str) -> bool {
             let Some(whose) = whose else { return false };
             ui.story.set(Some((whose, 0)));
         }
+        "comments" => {
+            let Some(key) = current else { return false };
+            let post = client.store.borrow().thread(key).and_then(|thread| {
+                thread.messages.values().rev().find(|message| message.comments.is_some()).map(|message| message.id)
+            });
+            let Some(id) = post else { return false };
+            client.open_comments(key.peer, id, |key| crate::ui::ui().open_chat(key));
+        }
         "translate" => {
             let Some(key) = current else { return false };
             let found = client.store.borrow().thread(key).and_then(|thread| {

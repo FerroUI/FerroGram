@@ -234,6 +234,9 @@ impl Client {
                 }
             };
             client.take_people(object);
+            if let Some(pause) = object.int("timeout") {
+                client.watch_at.set(client.seconds.get() + pause.clamp(3, 120) as u32);
+            }
             match object.name {
                 "updates.channelDifference" => {
                     for message in objects(object, "new_messages") {
@@ -385,7 +388,7 @@ impl Client {
             && self.active.get().is_some_and(|key| key.peer == message.peer && key.topic.is_none_or(|t| message.topic == Some(t)));
         let store = self.store.borrow();
         let Some(chat) = store.chats.get(&message.peer) else { return };
-        if chat.is_muted(time::now()) && !message.mentioned || chat.archived || watched {
+        if chat.is_muted(time::now()) && !message.mentioned || chat.archived || chat.left || watched {
             return;
         }
         if settings.sounds {

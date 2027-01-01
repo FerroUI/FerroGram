@@ -363,6 +363,15 @@ impl Ui {
         self.follow_info(key.peer);
     }
 
+    /// Goes from a topic to its forum, from comments to their channel, and from a chat to the list.
+    pub fn leave_chat(&self) {
+        let parent = self.chat.get_untracked().and_then(|key| client().store.borrow().parent(key));
+        match parent {
+            Some(key) => self.open_chat(key),
+            None => self.close_chat(),
+        }
+    }
+
     pub fn close_chat(&self) {
         batch(|| {
             self.chat.set(None);
@@ -590,7 +599,7 @@ impl Ui {
         } else if self.left_open.get_untracked() && !phone {
             self.left_open.set(false);
         } else if phone && self.chat.with_untracked(Option::is_some) {
-            self.close_chat();
+            self.leave_chat();
         } else if !self.query.with_untracked(String::is_empty) {
             self.query.set(String::new());
         } else if self.left.with_untracked(|pages| pages.len() > 1) {

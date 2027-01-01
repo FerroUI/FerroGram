@@ -159,6 +159,10 @@ iframe.layer {
     background: #fff;
 }
 
+.pressed iframe.layer {
+    pointer-events: none;
+}
+
 .drop {
     position: fixed;
     inset: 10px;

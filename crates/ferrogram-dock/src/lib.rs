@@ -2,7 +2,8 @@
 //! documents between them as tabs that can be split and floated.
 
 mod documents;
+mod drop_places;
 mod panels;
 
-pub use documents::{Documents, MAIN};
+pub use documents::{Documents, Dragged, MAIN};
 pub use panels::{Panel, Panels, Place, Side};

@@ -429,18 +429,29 @@ impl Client {
     /// Finds the thread with the comments of a post.
     pub fn open_comments(&self, peer: PeerId, id: MessageId, done: impl FnOnce(ThreadKey) + 'static) {
         if !self.is_live() {
-            return self.say("The demo has no comments for this post.");
+            let key = demo::comments_of(&self.store.borrow(), peer, id);
+            return match key {
+                Some(key) => done(key),
+                None => self.say("The demo has no comments for this post."),
+            };
         }
         let query = call("messages.getDiscussionMessage")
             .arg("peer", self.input_peer(peer))
             .arg("msg_id", id.server_id().unwrap_or(0));
+        let channel = Some(peer);
         self.ask(query, move |client, value| {
             let Some(object) = value.as_obj() else { return };
-            let messages = client.take_messages(object);
-            let Some(first) = messages.iter().min_by_key(|message| message.id) else { return };
-            if let Some(topic) = first.id.server_id() {
-                done(ThreadKey { peer: first.peer, topic: Some(topic) });
-            }
+            let mut messages = client.take_messages(object);
+            messages.sort_by_key(|message| message.id);
+            let Some((peer, topic)) = messages.first().and_then(|first| Some((first.peer, first.id.server_id()?))) else {
+                return;
+            };
+            let key = ThreadKey { peer, topic: Some(topic) };
+            // The group holds a copy of the post. It is shown as the post itself, above its comments.
+            let posts = messages.into_iter().map(|message| MessageRef::new(Message { forward: None, ..message })).collect();
+            let read = object.int("read_inbox_max_id").unwrap_or(0);
+            client.store.borrow_mut().comments.insert(key, Comments { posts, read, channel });
+            done(key);
         });
     }
 
