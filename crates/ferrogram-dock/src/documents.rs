@@ -289,10 +289,10 @@ impl Documents {
     pub fn find(&self, id: &str) -> Option<Rc<dyn IDockable>> {
         let wanted = id.to_string();
         let same = move |dockable: Option<Rc<dyn IDockable>>| dockable.is_some_and(|dockable| dockable.id() == wanted);
-        // A floated document is in a window of its own, which the search over everything finds.
-        let found = self.layout.base.base().find(Some(Rc::new(same)));
-        let first = found.iter().next();
-        first.flatten()
+        // The layout knows its floated windows as well, and is there while a phone shows no tabs. A search
+        // over the controls finds only what is on the screen.
+        let root = self.layout.root.borrow().clone();
+        self.layout.base.base().find_dockable(root.map(|root| root as Rc<dyn IDock>), Some(Rc::new(same)))
     }
 
     /// Brings a document to the front, and opens it first when it is not there.
@@ -356,6 +356,12 @@ mod tests {
 
             documents.set_title("chat:2", "Renamed");
             assert_eq!(documents.find("chat:2").map(|document| document.title()).as_deref(), Some("Renamed"));
+
+            // A phone shows one page and no tabs.
+            documents.layout.dock_controls().clear();
+            documents.show(MAIN, "Third");
+            documents.show("chat:1", "First");
+            assert_eq!(documents.open.get_untracked(), ["main", "chat:1", "chat:2"]);
 
             documents.close("chat:1");
             documents.close(MAIN);

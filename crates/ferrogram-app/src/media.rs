@@ -422,9 +422,12 @@ pub fn MarkOfName(mark: NameMark, size: f64, ink: u32) -> Element {
     }
 }
 
+/// A width at which nothing has to give way.
+const WIDE_ENOUGH: f64 = 300.0;
+
 /// A file with its name and size. A press opens it, downloads it or stops the download.
 #[component(rerender)]
-pub fn FilePart(message: MessageRef, document: Document, outgoing: bool) -> Element {
+pub fn FilePart(message: MessageRef, document: Document, outgoing: bool, #[prop(default = WIDE_ENOUGH)] most: f64) -> Element {
     let theme = theme();
     let i = inks(theme, outgoing);
     let client = client();
@@ -468,7 +471,7 @@ pub fn FilePart(message: MessageRef, document: Document, outgoing: bool) -> Elem
             Grid {
                 column_definitions: "Auto,*",
                 margin: (2.0, 4.0),
-                min_width: 210.0,
+                min_width: most.min(210.0),
                 if has_thumb {
                     Grid {
                         width: 52.0,
@@ -543,7 +546,7 @@ fn save_when_ready(document: Document, file: Signal<FileState>, turn: u32) {
 
 /// A voice message or a piece of music.
 #[component(rerender)]
-pub fn SoundPart(message: MessageRef, document: Document, outgoing: bool) -> Element {
+pub fn SoundPart(message: MessageRef, document: Document, outgoing: bool, #[prop(default = WIDE_ENOUGH)] most: f64) -> Element {
     let theme = theme();
     let i = inks(theme, outgoing);
     let client = client();
@@ -593,7 +596,8 @@ pub fn SoundPart(message: MessageRef, document: Document, outgoing: bool) -> Ele
             StackPanel {
                 spacing: 4.0,
                 Decorator {
-                    width: 196.0,
+                    // Beside the button and its margins.
+                    width: (most - 60.0).min(196.0),
                     Waveform { bars: waveform.clone(), part, played: i.accent, rest: with_alpha(i.accent, 0x59), seek: Some(seek.clone()) }
                 }
                 StackPanel {
@@ -612,7 +616,7 @@ pub fn SoundPart(message: MessageRef, document: Document, outgoing: bool) -> Ele
         Grid {
             column_definitions: "Auto,*",
             margin: (2.0, 4.0),
-            min_width: 220.0,
+            min_width: most.min(220.0),
             Button {
                 class: "veil",
                 width: 44.0,
@@ -637,7 +641,7 @@ pub fn ProgressLine(part: f64, ink: u32, rest: u32, seek: Seek) -> Element {
 
 /// A poll or a quiz.
 #[component(rerender)]
-pub fn PollPart(message: MessageRef, poll: Poll, outgoing: bool) -> Element {
+pub fn PollPart(message: MessageRef, poll: Poll, outgoing: bool, most: f64) -> Element {
     let theme = theme();
     let i = inks(theme, outgoing);
     let p = theme.palette();
@@ -728,9 +732,9 @@ pub fn PollPart(message: MessageRef, poll: Poll, outgoing: bool) -> Element {
     let solution = if done && !poll.solution.is_empty() { poll.solution.clone() } else { String::new() };
     rsx! {
         StackPanel {
-            min_width: 260.0,
+            min_width: most.min(260.0),
             spacing: 4.0,
-            margin: (0.0, 2.0, 0.0, 4.0),
+            margin: (2.0, 2.0, 2.0, 4.0),
             { words(poll.question.clone(), Font::TITLE, i.text).font_weight(FontWeight::SemiBold) }
             { line(kind, Font::CAPTION, i.second).margin((0.0, 0.0, 0.0, 4.0)) }
             { in_order(options) }
@@ -763,7 +767,7 @@ pub fn PollPart(message: MessageRef, poll: Poll, outgoing: bool) -> Element {
 
 /// A list of tasks to tick off.
 #[component(rerender)]
-pub fn ChecklistPart(message: MessageRef, list: Checklist, outgoing: bool) -> Element {
+pub fn ChecklistPart(message: MessageRef, list: Checklist, outgoing: bool, most: f64) -> Element {
     let theme = theme();
     let i = inks(theme, outgoing);
     let (peer, id) = (message.peer, message.id);
@@ -809,9 +813,9 @@ pub fn ChecklistPart(message: MessageRef, list: Checklist, outgoing: bool) -> El
         .collect();
     rsx! {
         StackPanel {
-            min_width: 250.0,
+            min_width: most.min(250.0),
             spacing: 2.0,
-            margin: (0.0, 2.0, 0.0, 4.0),
+            margin: (2.0, 2.0, 2.0, 4.0),
             { words(list.title.clone(), Font::TITLE, i.text).font_weight(FontWeight::SemiBold) }
             { line(if list.others_finish { "Group checklist" } else { "Checklist" }, Font::CAPTION, i.second).margin((0.0, 0.0, 0.0, 4.0)) }
             { in_order(rows) }
@@ -938,6 +942,7 @@ pub fn InfoPart(
     title: String,
     text: String,
     outgoing: bool,
+    most: f64,
     #[prop(default = None)] peer: Option<PeerId>,
     #[prop(default = None)] action: Option<(String, Act)>,
 ) -> Element {
@@ -950,7 +955,7 @@ pub fn InfoPart(
         StackPanel {
             spacing: 8.0,
             margin: (2.0, 4.0),
-            min_width: 230.0,
+            min_width: most.min(230.0),
             Grid {
                 column_definitions: "Auto,*",
                 if let Some(peer) = peer {
@@ -1057,16 +1062,16 @@ pub fn MediaPart(message: MessageRef, most: f64, corners: Corners) -> Element {
                     }
                 }
             }
-            _ if is_sound(&message) => rsx! { SoundPart { message: message.clone(), document: document.clone(), outgoing } },
-            _ => rsx! { FilePart { message: message.clone(), document: document.clone(), outgoing } },
+            _ if is_sound(&message) => rsx! { SoundPart { message: message.clone(), document: document.clone(), outgoing, most } },
+            _ => rsx! { FilePart { message: message.clone(), document: document.clone(), outgoing, most } },
         },
         Some(Media::WebPage(page)) => rsx! { WebPagePart { message: message.clone(), page, outgoing, most } },
-        Some(Media::Poll(poll)) => rsx! { PollPart { message: message.clone(), poll, outgoing } },
-        Some(Media::Checklist(list)) => rsx! { ChecklistPart { message: message.clone(), list, outgoing } },
+        Some(Media::Poll(poll)) => rsx! { PollPart { message: message.clone(), poll, outgoing, most } },
+        Some(Media::Checklist(list)) => rsx! { ChecklistPart { message: message.clone(), list, outgoing, most } },
         Some(Media::Contact { first_name, last_name, phone, user }) => {
             let name = format!("{first_name} {last_name}").trim().to_string();
             let action = user.map(|peer| ("Send message".to_string(), act(move || ui().open_peer(peer))));
-            rsx! { InfoPart { icon: icons::PERSON, title: name, text: phone, outgoing, peer: user, action } }
+            rsx! { InfoPart { icon: icons::PERSON, title: name, text: phone, outgoing, most, peer: user, action } }
         }
         Some(Media::Location { latitude, longitude, title, address, live_until }) => {
             let live = live_until > time::now();
@@ -1079,7 +1084,7 @@ pub fn MediaPart(message: MessageRef, most: f64, corners: Corners) -> Element {
             let text = if address.is_empty() { place } else { format!("{address}\n{place}") };
             let url = format!("https://www.openstreetmap.org/?mlat={latitude}&mlon={longitude}#map=16/{latitude}/{longitude}");
             let action = Some(("Open map".to_string(), act(move || host().open_url(&url))));
-            rsx! { InfoPart { icon: icons::PLACE, title, text, outgoing, action } }
+            rsx! { InfoPart { icon: icons::PLACE, title, text, outgoing, most, action } }
         }
         Some(Media::Dice { emoji, value }) => {
             let p = theme().palette();
@@ -1100,18 +1105,18 @@ pub fn MediaPart(message: MessageRef, most: f64, corners: Corners) -> Element {
         }
         Some(Media::Invoice { title, description, amount }) => {
             let text = format!("{description}\n{amount}").trim().to_string();
-            rsx! { InfoPart { icon: icons::GIFT, title, text, outgoing } }
+            rsx! { InfoPart { icon: icons::GIFT, title, text, outgoing, most } }
         }
         Some(Media::Game { title, description, .. }) => {
-            rsx! { InfoPart { icon: icons::PLAY, title, text: description, outgoing } }
+            rsx! { InfoPart { icon: icons::PLAY, title, text: description, outgoing, most } }
         }
         Some(Media::Story { peer, .. }) => {
             let name = client().chat_title(peer);
             let action = Some(("View stories".to_string(), act(move || ui().story.set(Some((peer, 0))))));
-            rsx! { InfoPart { icon: icons::EYE, title: "Story", text: name, outgoing, action } }
+            rsx! { InfoPart { icon: icons::EYE, title: "Story", text: name, outgoing, most, action } }
         }
         Some(Media::Unsupported(what)) => {
-            rsx! { InfoPart { icon: icons::INFO, title: what, text: "This message is not supported yet.", outgoing } }
+            rsx! { InfoPart { icon: icons::INFO, title: what, text: "This message is not supported yet.", outgoing, most } }
         }
         None => border().into_element(),
     }

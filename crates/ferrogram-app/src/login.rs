@@ -37,48 +37,51 @@ pub fn LoginPage() -> Element {
             }
             ScrollViewer {
                 horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
-                Border {
-                    width: if phone { f64::NAN } else { 430.0 },
-                    margin: if phone { 0.0 } else { 24.0 },
-                    padding: (if phone { 22.0 } else { 38.0 }, 34.0),
-                    vertical_alignment: VerticalAlignment::Center,
-                    background: color(p.surface_elevated),
-                    border_brush: color(p.border_subtle),
-                    border_thickness: if phone { 0.0 } else { 1.0 },
-                    corner_radius: if phone { 0.0 } else { 18.0 },
-                    box_shadow: shadow(0.0, 18.0, 50.0, color(if phone { 0 } else { 0x30000000 })),
-                    StackPanel {
-                        Border {
-                            width: 68.0,
-                            height: 68.0,
-                            corner_radius: 20.0,
-                            background: color(p.accent_fill),
-                            horizontal_alignment: HorizontalAlignment::Center,
-                            Icon { path: icons::PLANE, size: 38.0, color: 0xFFFFFFFF }
+                // The buttons in the corners scroll with the page, so that no text runs below them.
+                Grid {
+                    Border {
+                        width: if phone { f64::NAN } else { 430.0 },
+                        margin: if phone { 0.0 } else { 24.0 },
+                        padding: (if phone { 22.0 } else { 38.0 }, 34.0),
+                        vertical_alignment: VerticalAlignment::Center,
+                        background: color(p.surface_elevated),
+                        border_brush: color(p.border_subtle),
+                        border_thickness: if phone { 0.0 } else { 1.0 },
+                        corner_radius: if phone { 0.0 } else { 18.0 },
+                        box_shadow: shadow(0.0, 18.0, 50.0, color(if phone { 0 } else { 0x30000000 })),
+                        StackPanel {
+                            Border {
+                                width: 68.0,
+                                height: 68.0,
+                                corner_radius: 20.0,
+                                background: color(p.accent_fill),
+                                horizontal_alignment: HorizontalAlignment::Center,
+                                Icon { path: icons::PLANE, size: 38.0, color: 0xFFFFFFFF }
+                            }
+                            { form }
+                            Trouble {}
                         }
-                        { form }
-                        Trouble {}
                     }
-                }
-            }
-            if let Some(name) = waiting {
-                Decorator {
-                    horizontal_alignment: HorizontalAlignment::Left,
-                    vertical_alignment: VerticalAlignment::Top,
-                    margin: 12.0,
-                    WordButton { text: format!("Back to {name}"), press: act(|| client().cancel_sign_in()) }
-                }
-            }
-            Decorator {
-                horizontal_alignment: HorizontalAlignment::Right,
-                vertical_alignment: VerticalAlignment::Top,
-                margin: 12.0,
-                IconButton {
-                    icon: if dark { icons::SUN } else { icons::MOON },
-                    tip: if dark { "Light theme" } else { "Dark theme" },
-                    press: act(move || client().set(|settings| {
-                        settings.theme = if dark { ferrogram_client::ThemeChoice::Light } else { ferrogram_client::ThemeChoice::Dark };
-                    })),
+                    if let Some(name) = waiting {
+                        Decorator {
+                            horizontal_alignment: HorizontalAlignment::Left,
+                            vertical_alignment: VerticalAlignment::Top,
+                            margin: 12.0,
+                            WordButton { text: format!("Back to {name}"), press: act(|| client().cancel_sign_in()) }
+                        }
+                    }
+                    Decorator {
+                        horizontal_alignment: HorizontalAlignment::Right,
+                        vertical_alignment: VerticalAlignment::Top,
+                        margin: 12.0,
+                        IconButton {
+                            icon: if dark { icons::SUN } else { icons::MOON },
+                            tip: if dark { "Light theme" } else { "Dark theme" },
+                            press: act(move || client().set(|settings| {
+                                settings.theme = if dark { ferrogram_client::ThemeChoice::Light } else { ferrogram_client::ThemeChoice::Dark };
+                            })),
+                        }
+                    }
                 }
             }
         }

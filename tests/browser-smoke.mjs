@@ -83,7 +83,7 @@ const drag = async (from, to, held = async () => {}) => {
 };
 const resize = async (width, height, mobile = false) => {
     await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
-    return until("the new size", ({ size }) => Math.abs(size[0] - width) < 2);
+    return until("the new size", ({ size }) => Math.abs(size[0] - width) < 2 && Math.abs(size[1] - height) < 2);
 };
 const check = async (name, run) => {
     await run();
@@ -390,6 +390,7 @@ try {
         await resize(900, 700);
         await go("chat:0", 400);
         await shoot("08-tablet");
+        const tabs = (await state()).documents;
         assert.equal((await resize(390, 844, true)).phone, true);
         await shoot("09-phone-chat");
         await go("info", 400);
@@ -452,7 +453,14 @@ try {
         await shoot("11-phone-folder-next");
         assert.equal((await swipe(100, 300, "11-phone-folder-back")).folder, all);
         assert.equal((await swipe(100, 300, "11-phone-folder-first")).folder, all);
-        await resize(1440, 900);
+        // The smallest phones.
+        await resize(320, 640, true);
+        await go("chat:Tatra weekend", 400);
+        await shoot("11-phone-small");
+        // A phone on its side.
+        await resize(667, 320, true);
+        await shoot("11-phone-side");
+        assert.equal((await resize(1440, 900)).documents, tabs, "a phone opens no tabs");
     });
 
     await check("the letters the fonts of the site do not have", async () => {
