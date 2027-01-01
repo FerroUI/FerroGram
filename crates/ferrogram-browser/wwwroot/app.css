@@ -101,6 +101,36 @@ html, body {
     display: none;
 }
 
+.ferroui-splash button {
+    padding: 10px 22px;
+    border: 0;
+    border-radius: 10px;
+    background: #1d74c2;
+    color: #fff;
+    font: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.ferroui-splash button:hover {
+    background: #1867ad;
+}
+
+.ferroui-splash button:focus-visible {
+    outline: 2px solid #38bdf8;
+    outline-offset: 2px;
+}
+
+.ferroui-splash small {
+    max-width: 440px;
+    font-size: 12px;
+    text-align: center;
+    overflow-wrap: anywhere;
+    color: var(--soft);
+    opacity: 0.8;
+}
+
 @keyframes pass {
     from { transform: translateX(-110%); }
     to { transform: translateX(260%); }

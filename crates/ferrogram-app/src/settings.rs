@@ -743,6 +743,12 @@ fn AppearancePage() -> Element {
                         { device_switch("Send with Enter", "Use Shift+Enter for a new line", |s| s.enter_sends, |s, on| s.enter_sends = on) }
                     }
                 }
+                Card {
+                    title: "Stickers",
+                    StackPanel {
+                        { device_switch("Play animated stickers", "Otherwise they show their still picture", |s| s.move_stickers, |s, on| s.move_stickers = on) }
+                    }
+                }
                 PanelsCard {}
             }
         }

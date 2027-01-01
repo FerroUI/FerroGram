@@ -21,12 +21,14 @@ The demo workspace needs no account: its people and messages are invented, and n
 | | |
 | :--- | :--- |
 | **Chats** | Folders, archive, pinned and muted chats, unread marks, drafts kept on all devices, search in all chats and in one |
-| **Messages** | Text with formatting, replies with quotes, edits, forwards, reactions, pins, links between messages, scheduled and silent messages |
-| **Media** | Photos and albums, video, voice messages with waveform and recording, music, files, stickers, GIFs, stories |
-| **More content** | Polls and quizzes, contacts, places, dice, checklists, previews of links, buttons and commands of bots |
-| **Groups and channels** | Topics, comments, members, administrators, permissions, slow mode, invite links, creation and editing |
+| **Messages** | Text with formatting, replies with quotes, edits, forwards, reactions, pins, links between messages, scheduled and silent messages, translation, who has read a message |
+| **Media** | Photos and albums, video, voice messages with waveform and recording, music, files, GIFs, stickers that move, a search for stickers and sets |
+| **Stories** | Watching, reactions, posting and deleting, and who has seen them |
+| **More content** | Polls and quizzes, contacts, places, dice, checklists, previews of links, also while writing |
+| **Bots** | Commands, keyboards and buttons, results in the input with `@name`, mini apps in a tab of the browser |
+| **Groups and channels** | Topics, comments, members, administrators, permissions, slow mode, invite links, recent actions, creation and editing |
 | **People** | Contacts, profiles, blocking, groups in common, reports |
-| **Settings** | Profile, notifications, privacy, devices, storage, appearance, folders, stickers |
+| **Settings** | Profile, notifications, privacy, devices, the second password, storage, appearance, language of translations, folders, stickers |
 | **Previews** | Source code with colours, Markdown and PDF files open from the chat they are in |
 
 Two panels stand beside the chats: the list on the left, the details on the right. Each one is pinned, waits at
@@ -37,9 +39,8 @@ phone the same views are shown one at a time.
 
 - Calls, group calls and live streams.
 - Secret chats, which exist only between two devices.
-- Mini apps, games and payments of bots. They are shown, and open in Telegram.
-- Moving stickers are shown as their still picture.
-- Posting stories. They can be watched and answered with a reaction.
+- Games and payments of bots. They are shown, and open in Telegram.
+- Stickers made of video are shown as their still picture.
 - In the browser, files above 500 MB.
 
 ## Build

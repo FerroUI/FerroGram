@@ -2,10 +2,12 @@
 
 use crate::common::*;
 use crate::ui::is_sound;
-use ferrogram_client::host::host;
-use ferrogram_controls::{Seek, Waveform};
+use ferrogram_client::host::{after, host};
+use ferrogram_controls::lottie::Animation;
+use ferrogram_controls::{Moving, Seek, Waveform};
 use ferrogram_core::{PreviewKind, Poll, SendState, StickerFormat, WebPage};
 use ferroui_base::CornerRadius as Corners;
+use std::time::Duration;
 
 /// The colours of the parts of a message.
 #[derive(Clone, Copy, PartialEq)]
@@ -283,13 +285,33 @@ pub fn AlbumPart(messages: Vec<MessageRef>, width: f64, radius: f64) -> Element 
     stack_panel().spacing(2.0).children(in_order(out)).into_element()
 }
 
-/// A sticker, or a picture without a frame.
+/// How long a sticker stays before it moves: those that are scrolled past do not.
+const STICKER_WAIT: Duration = Duration::from_millis(120);
+
+/// A sticker, or a picture without a frame. With `moving` it moves, if it can; otherwise, and until
+/// it is loaded, its still picture is shown.
 #[component(rerender)]
-pub fn StickerPart(document: Document, #[prop(default = 176.0)] size: f64) -> Element {
+pub fn StickerPart(document: Document, #[prop(default = 176.0)] size: f64, #[prop(default = false)] moving: bool) -> Element {
     let client = client();
     let p = theme().palette();
+    let ready = use_signal(|| None::<Rc<Animation>>);
+    let moves = moving
+        && matches!(document.kind, DocumentKind::Sticker { format: StickerFormat::Animated, .. })
+        && client.settings.with(|settings| settings.move_stickers);
+    let animation = moves.then(|| {
+        client.load_file(&document.file, None);
+        client.file(&document.file).with(|state| state.blob().cloned())
+    });
+    use_effect_with(animation.flatten(), move |file: &Option<Blob>| {
+        ready.set(None);
+        let Some(file) = file.clone() else { return };
+        after(STICKER_WAIT, move || {
+            if ready.is_alive() {
+                ready.set(ferrogram_controls::moving::animation(&file));
+            }
+        });
+    });
     let still = matches!(document.kind, DocumentKind::Sticker { format: StickerFormat::Image, .. });
-    // Moving stickers show their still picture.
     let file = match (&document.thumb, still) {
         (Some(thumb), false) => thumb.file.clone(),
         _ => document.file.clone(),
@@ -316,7 +338,9 @@ pub fn StickerPart(document: Document, #[prop(default = 176.0)] size: f64) -> El
             height: h,
             horizontal_alignment: HorizontalAlignment::Center,
             vertical_alignment: VerticalAlignment::Center,
-            if empty {
+            if let Some(animation) = ready.get() {
+                Moving { animation }
+            } else if empty {
                 { line(emoji, size * 0.3, with_alpha(p.text_primary, 0x80)).horizontal_alignment(HorizontalAlignment::Center) }
             } else {
                 Picture { source, small: tiny.clone(), fit: Fit::Contain }
@@ -878,7 +902,7 @@ pub fn MediaPart(message: MessageRef, most: f64, corners: Corners) -> Element {
                                 ui().show(Dialog::Stickers { id, access_hash });
                             }
                         },
-                        StickerPart { document: document.clone() }
+                        StickerPart { document: document.clone(), moving: true }
                     }
                 }
             }

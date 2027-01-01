@@ -4,6 +4,8 @@ pub mod avatar;
 pub mod device_fonts;
 pub mod font_file;
 pub mod icons;
+pub mod lottie;
+pub mod moving;
 pub mod picture;
 pub mod qr_code;
 pub mod rows;
@@ -15,6 +17,7 @@ pub mod waveform;
 
 pub use avatar::{Avatar, Face, Ring};
 pub use icons::{glyph, Icon};
+pub use moving::Moving;
 pub use picture::{decoded, set_decoder, Fit, Picture, PictureKey, Pixels};
 pub use qr_code::QrCode;
 pub use rows::{RowMaker, Rows};

@@ -100,6 +100,19 @@ try {
         await shoot("02-chat");
     });
 
+    await check("a sticker moves", async () => {
+        const looks = new Set();
+        for (let at = 0; at < 4; at += 1) {
+            await sleep(450);
+            // Only the place of the sticker: elsewhere the cursor of the input blinks.
+            const clip = { x: 470, y: 450, width: 170, height: 170, scale: 1 };
+            const look = await page.send("Page.captureScreenshot", { format: "png", clip });
+            looks.add(look.data);
+            if (pictures) { fs.writeFileSync(path.join(pictures, `02-sticker-${at}.png`), Buffer.from(look.data, "base64")); }
+        }
+        assert(looks.size > 1, "nothing moved in the chat");
+    });
+
     await check("a message is sent, and the chat follows it", async () => {
         await go("send:Hello from the check");
         const sent = await until("the message", ({ messages, newest }) => messages > 0 && newest.length > 0);

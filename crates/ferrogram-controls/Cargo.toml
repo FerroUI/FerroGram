@@ -15,4 +15,6 @@ ferrogram-theme = { workspace = true }
 ferroui-base = { workspace = true }
 ferroui-controls = { workspace = true }
 ferroui-view = { workspace = true }
+flate2 = { workspace = true }
+serde_json = { workspace = true }
 url = { workspace = true }

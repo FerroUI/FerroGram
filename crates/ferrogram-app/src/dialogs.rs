@@ -897,7 +897,7 @@ fn StickersDialog(id: i64, access_hash: i64) -> Element {
                             crate::message_list::show_end(thread);
                         }
                     },
-                    StickerPart { document: document.clone(), size: side - 12.0 }
+                    StickerPart { document: document.clone(), size: side - 12.0, moving: true }
                 }
             }
         })

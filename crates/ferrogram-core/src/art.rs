@@ -114,18 +114,22 @@ impl Mood {
         (Mood::Cool, "😎"),
         (Mood::Sad, "😢"),
     ];
+
+    pub(crate) fn color(self) -> u32 {
+        match self {
+            Mood::Happy => 0xff8a3d,
+            Mood::Love => 0xff5d8f,
+            Mood::Surprised => 0x35b6e6,
+            Mood::Sleepy => 0x8b7cf6,
+            Mood::Cool => 0x2fbf8f,
+            Mood::Sad => 0x5b8def,
+        }
+    }
 }
 
 /// A sticker: a small robot with an expression, on a transparent ground.
 pub fn sticker(mood: Mood, size: usize) -> Art {
-    let body = match mood {
-        Mood::Happy => rgb(0xff8a3d),
-        Mood::Love => rgb(0xff5d8f),
-        Mood::Surprised => rgb(0x35b6e6),
-        Mood::Sleepy => rgb(0x8b7cf6),
-        Mood::Cool => rgb(0x2fbf8f),
-        Mood::Sad => rgb(0x5b8def),
-    };
+    let body = rgb(mood.color());
     let ink = rgb(0x1f2430);
     let white = [1.0; 3];
     let edge = 2.4 / size as f32;

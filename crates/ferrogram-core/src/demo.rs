@@ -63,14 +63,16 @@ pub fn sticker(mood: Mood) -> Document {
     let (_, emoji) = Mood::ALL.into_iter().find(|(known, _)| *known == mood).expect("every mood has an emoji");
     let art = art::sticker(mood, 256);
     let (width, height) = (art.width, art.height);
-    let mut document = document(7000 + mood as i64, "sticker.png", "image/png", art.png);
+    let moving = crate::robot::moving_sticker(mood);
+    let mut document = document(7000 + mood as i64, "sticker.tgs", "application/x-tgsticker", moving);
+    document.thumb = Some(picture(&format!("sticker-{}", mood as i64), art));
     document.width = width;
     document.height = height;
     document.kind = DocumentKind::Sticker {
         emoji: emoji.into(),
         set_id: 1,
         set_hash: 0,
-        format: StickerFormat::Image,
+        format: StickerFormat::Animated,
     };
     document
 }

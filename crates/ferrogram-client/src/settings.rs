@@ -38,7 +38,8 @@ pub struct Settings {
     pub load_photos: bool,
     /// Files up to this size are downloaded without a click.
     pub load_files_mb: i32,
-    pub play_gifs: bool,
+    /// Stickers that can move do so in the chats.
+    pub move_stickers: bool,
     pub recent_emoji: Vec<String>,
     pub chats_panel: PanelPlace,
     pub info_panel: PanelPlace,
@@ -62,7 +63,7 @@ impl Default for Settings {
             sounds: true,
             load_photos: true,
             load_files_mb: 5,
-            play_gifs: true,
+            move_stickers: true,
             recent_emoji: Vec::new(),
             chats_panel: PanelPlace::Pinned,
             info_panel: PanelPlace::Hidden,

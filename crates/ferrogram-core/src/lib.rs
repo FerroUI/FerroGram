@@ -5,6 +5,7 @@ pub mod art;
 pub mod demo;
 pub mod emoji;
 pub mod model;
+pub mod robot;
 pub mod sample_pdfs;
 pub mod store;
 pub mod text;

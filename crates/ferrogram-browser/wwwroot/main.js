@@ -4,13 +4,24 @@ import { FerroExports } from "./ferroui.js";
 import { loadModule } from "./ferroui-loader.js";
 import { attachHost } from "./host.js";
 
-function tell(text) {
+/** Says on the splash why nothing opens, and offers to try again. */
+function tell(error) {
     const line = document.getElementById("progress");
-    if (line) {
-        line.hidden = false;
-        line.textContent = text;
-        line.parentElement.classList.add("failed");
-    }
+    if (!line) { return; }
+    const reason = String(error?.message ?? error);
+    const away = !navigator.onLine || /fetch|network|load failed/i.test(reason);
+    line.hidden = false;
+    line.textContent = away
+        ? "FerroGram could not be loaded. Check your connection and try again."
+        : "FerroGram could not start. It needs a current version of Chrome, Edge, Safari or Firefox.";
+    const again = document.createElement("button");
+    again.type = "button";
+    again.textContent = "Try again";
+    again.addEventListener("click", () => globalThis.location.reload());
+    const detail = document.createElement("small");
+    detail.textContent = reason.slice(0, 200);
+    line.after(again, detail);
+    line.parentElement.classList.add("failed");
 }
 
 try {
@@ -30,6 +41,6 @@ try {
         performance.mark("application started");
     }
 } catch (error) {
-    tell(`FerroGram could not start. ${error?.message ?? error}`);
+    tell(error);
     throw error;
 }
