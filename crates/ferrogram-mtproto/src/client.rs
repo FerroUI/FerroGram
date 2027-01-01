@@ -12,17 +12,17 @@ use crate::crypto::{
     aes256_ige_decrypt, aes256_ige_encrypt, base64url_decode, base64url_encode,
     calc_new_nonce_hash, compute_auth_key_id, decrypt_mtproto2_message, encrypt_mtproto2_message,
     factorize_pq, fill_random, random_array, random_i64, rsa_pad_encrypt,
-    server_rsa_key_for_fingerprint, sha1, sha1_slices, BigUint,
+    server_rsa_key_for_fingerprint, sha1, sha1_slices, sha256, BigUint,
 };
 use crate::obfuscated::ObfuscatedTransport;
 use crate::tl::{
     encode_client_dh_inner_data, encode_invoke_with_layer_init, encode_msgs_ack,
     encode_ping_delay_disconnect, encode_pq_inner_data, encode_pq_inner_data_dc,
     encode_req_dh_params, encode_req_pq_multi, encode_set_client_dh_params, TlReader, TlValue,
-    TlWriter, CTOR_RPC_ERROR,
+    CTOR_RPC_ERROR,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Per-DC persisted MTProto 2.0 authorization state.
@@ -145,6 +145,9 @@ pub enum MtProtoEvent {
         req_id: u64,
         result: Result<TlValue, RpcError>,
     },
+    /// The server started a new session: updates from before it may have been lost, so the client
+    /// asks for the difference.
+    SessionCreated,
     /// Unsolicited server update (`updates`, `updateShort`, `updateShortMessage`, `updateLoginToken`, etc.).
     Update(TlValue),
     /// Transport or protocol error (caller should display or reconnect).
@@ -199,6 +202,8 @@ pub struct MtProtoClient {
     pending_acks: Vec<i64>,
     outbound: Vec<Vec<u8>>,
     use_pq_inner_dc: bool,
+    /// The ids of the last messages from the server, to drop repeated ones.
+    received: BTreeSet<i64>,
 }
 
 impl MtProtoClient {
@@ -241,6 +246,7 @@ impl MtProtoClient {
             pending_acks: Vec::new(),
             outbound: Vec::new(),
             use_pq_inner_dc: true,
+            received: BTreeSet::new(),
         };
         client.outbound.append(&mut outbound);
         if matches!(client.phase, HandshakePhase::Idle) {
@@ -263,6 +269,11 @@ impl MtProtoClient {
 
     pub fn time_offset(&self) -> i32 {
         self.time_offset
+    }
+
+    /// Forgets a query, so a late answer to it is dropped.
+    pub fn cancel_rpc(&mut self, req_id: u64) {
+        self.pending.retain(|_, pending| pending.req_id != req_id);
     }
 
     /// Updates `api_id` on an existing client and ensures `invokeWithLayer(initConnection(...))`
@@ -469,7 +480,7 @@ impl MtProtoClient {
             return;
         }
         let _salt = i64::from_le_bytes(plain[0..8].try_into().unwrap());
-        let _sess = i64::from_le_bytes(plain[8..16].try_into().unwrap());
+        let session_id = i64::from_le_bytes(plain[8..16].try_into().unwrap());
         let msg_id = i64::from_le_bytes(plain[16..24].try_into().unwrap());
         let seq_no = i32::from_le_bytes(plain[24..28].try_into().unwrap());
         let body_len = u32::from_le_bytes(plain[28..32].try_into().unwrap()) as usize;
@@ -477,8 +488,19 @@ impl MtProtoClient {
             events.push(MtProtoEvent::Error("decrypted message length mismatch".to_string()));
             return;
         }
+        // A message of another session, or one that was received before, is not handled.
+        if session_id != self.session_id {
+            return;
+        }
         if (seq_no & 1) != 0 {
             self.pending_acks.push(msg_id);
+        }
+        if !self.received.insert(msg_id) {
+            return;
+        }
+        if self.received.len() > 2000 {
+            let half = self.received.iter().copied().nth(1000).unwrap_or_default();
+            self.received = self.received.split_off(&half);
         }
 
         let mut reader = TlReader::new(&plain[32..32 + body_len]);
@@ -622,6 +644,7 @@ impl MtProtoClient {
                 let big_p = BigUint::from_bytes_be(dh_prime);
                 let big_g = BigUint::from_u64(g as u64);
                 let big_g_a = BigUint::from_bytes_be(g_a_bytes);
+                check_dh_parameters(g, dh_prime, g_a_bytes)?;
 
                 let mut b_bytes = [0u8; 256];
                 fill_random(&mut b_bytes);
@@ -797,6 +820,7 @@ impl MtProtoClient {
                     if let Some(salt) = obj.long("server_salt") {
                         self.server_salt = salt;
                     }
+                    events.push(MtProtoEvent::SessionCreated);
                 }
                 "msgs_ack" | "pong" | "msg_detailed_info" | "msg_new_detailed_info" => {}
                 _ => {
@@ -829,6 +853,34 @@ impl MtProtoClient {
     }
 }
 
+/// The SHA-256 of the prime the servers use for the key exchange.
+const DH_PRIME_SHA256: [u8; 32] = [
+    0x02, 0xf8, 0x5e, 0x76, 0x87, 0xfc, 0x6f, 0x33, 0xba, 0x67, 0x82, 0x26, 0xa9, 0x63, 0xb3, 0xc8, 0xa1, 0x91, 0xb4,
+    0x7c, 0x89, 0x0c, 0xf3, 0x0d, 0xeb, 0xe1, 0x7c, 0x1d, 0x62, 0x3b, 0x5a, 0xf1,
+];
+
+/// Whether a prime is the one the servers use, for the key exchange and for passwords.
+pub fn is_known_prime(prime: &[u8]) -> bool {
+    prime.len() == 256 && sha256(prime) == DH_PRIME_SHA256
+}
+
+/// Refuses a key exchange whose numbers would weaken the key: the prime has to be the known one,
+/// and the public number of the server has to lie well inside of the group.
+pub(crate) fn check_dh_parameters(g: i32, prime: &[u8], g_a: &[u8]) -> Result<(), String> {
+    if !is_known_prime(prime) {
+        return Err("the key exchange uses an unknown prime".to_string());
+    }
+    if !(2..=7).contains(&g) {
+        return Err(format!("the key exchange uses the generator {g}"));
+    }
+    // 2^1984 <= g_a <= prime - 2^1984, which 64 leading bits decide.
+    let lead = |bytes: &[u8]| u64::from_be_bytes(bytes[..8].try_into().unwrap_or_default());
+    if g_a.len() != 256 || lead(g_a) == 0 || lead(g_a) >= lead(prime) {
+        return Err("the public number of the server is out of range".to_string());
+    }
+    Ok(())
+}
+
 /// Computes `tmp_aes_key` and `tmp_aes_iv` for Step 2/3 of MTProto DH handshake.
 pub fn dh_tmp_aes_key_iv(new_nonce: &[u8; 32], server_nonce: &[u8; 16]) -> ([u8; 32], [u8; 32]) {
     let h1 = sha1_slices(&[new_nonce, server_nonce]);
@@ -847,9 +899,49 @@ pub fn dh_tmp_aes_key_iv(new_nonce: &[u8; 32], server_nonce: &[u8; 16]) -> ([u8;
     (key, iv)
 }
 
-/// Helper to build an unencrypted test request (used by unit tests).
-pub fn build_plain_pq_query(nonce: &[u8; 16]) -> Vec<u8> {
-    let mut w = TlWriter::new();
-    w.write_raw(&encode_req_pq_multi(nonce));
-    w.into_bytes()
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// A server with a known key: what it encrypts, the client has to accept.
+    fn from_server(client: &MtProtoClient, session: i64, msg_id: i64, body: &[u8]) -> Vec<u8> {
+        let mut plain = Vec::new();
+        plain.extend(client.server_salt.to_le_bytes());
+        plain.extend(session.to_le_bytes());
+        plain.extend(msg_id.to_le_bytes());
+        plain.extend(1i32.to_le_bytes());
+        plain.extend((body.len() as i32).to_le_bytes());
+        plain.extend_from_slice(body);
+        crate::crypto::encrypt_from_server_for_tests(&client.auth_key.unwrap(), &plain)
+    }
+
+    #[test]
+    fn messages_of_other_sessions_and_repeated_ones_are_dropped() {
+        let mut client = MtProtoClient::new(2, 1, "d", "s", "a", Some(([7; 256], 1, 0)));
+        let update = crate::tl("updatesTooLong").encode().unwrap();
+        let mut events = Vec::new();
+        let packet = from_server(&client, client.session_id, 9, &update);
+        client.handle_mtproto_packet(&packet, &mut events);
+        assert!(matches!(events[..], [MtProtoEvent::Update(_)]), "{events:?}");
+        client.handle_mtproto_packet(&packet, &mut events);
+        assert_eq!(1, events.len());
+        let packet = from_server(&client, client.session_id ^ 1, 13, &update);
+        client.handle_mtproto_packet(&packet, &mut events);
+        assert_eq!(1, events.len());
+    }
+
+    #[test]
+    fn a_new_session_asks_for_the_difference() {
+        let mut client = MtProtoClient::new(2, 1, "d", "s", "a", Some(([7; 256], 1, 0)));
+        let body = crate::tl("new_session_created").arg("server_salt", 99i64).encode().unwrap();
+        let mut events = Vec::new();
+        let packet = from_server(&client, client.session_id, 9, &body);
+        client.handle_mtproto_packet(&packet, &mut events);
+        assert!(matches!(events[..], [MtProtoEvent::SessionCreated]));
+        assert_eq!(99, client.server_salt());
+    }
+
+    #[test]
+    fn weak_key_exchanges_are_refused() {
+        assert!(check_dh_parameters(3, &[0xc7; 256], &[1; 256]).is_err());
+    }
 }

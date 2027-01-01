@@ -319,6 +319,18 @@ impl<'a> TlReader<'a> {
         Ok(String::from_utf8_lossy(&b).into_owned())
     }
 
+    /// Whether the next four bytes are the id of a known constructor.
+    fn next_is_constructor(&self) -> bool {
+        let Some(bytes) = self.data.get(self.pos..self.pos + 4) else {
+            return false;
+        };
+        let id = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        matches!(
+            id,
+            CTOR_BOOL_FALSE | CTOR_BOOL_TRUE | CTOR_VECTOR | CTOR_GZIP_PACKED
+        ) || SCHEMA_CTORS.binary_search_by_key(&id, |c| c.id).is_ok()
+    }
+
     /// Decodes any boxed TL value (including `gzip_packed`, `msg_container`, `rpc_result`, `Vector<T>`, and all Layer 222 types).
     pub fn read_boxed(&mut self) -> Result<TlValue, String> {
         let id = self.read_u32()?;
@@ -377,6 +389,22 @@ impl<'a> TlReader<'a> {
                 // Boxed top-level vector (e.g. response to `users.getUsers`)
                 let count = self.read_u32()? as usize;
                 let mut items = Vec::with_capacity(count.min(1024));
+                // The result of a few functions is a vector of bare numbers, which carries no
+                // type: the first item names no constructor and the rest is exactly the numbers.
+                if count > 0 && !self.next_is_constructor() {
+                    if self.remaining() == count * 8 {
+                        for _ in 0..count {
+                            items.push(TlValue::Long(self.read_i64()?));
+                        }
+                        return Ok(TlValue::Vec(items));
+                    }
+                    if self.remaining() == count * 4 {
+                        for _ in 0..count {
+                            items.push(TlValue::Int(self.read_i32()?));
+                        }
+                        return Ok(TlValue::Vec(items));
+                    }
+                }
                 for _ in 0..count {
                     items.push(self.read_boxed()?);
                 }

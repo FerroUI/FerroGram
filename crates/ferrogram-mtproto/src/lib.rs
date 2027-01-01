@@ -4,13 +4,15 @@
 //! Designed for both native desktop (TCP port 443) and WebAssembly browser
 //! (`wss://*.web.telegram.org/apiws`) with zero native OpenSSL or heavy crypto crate bloat.
 
+pub mod build;
 pub mod client;
 pub mod crypto;
 pub mod obfuscated;
 pub mod qr;
 pub mod tl;
 
-pub use client::{DcAuthState, MtProtoClient, MtProtoEvent, MtProtoSession, RpcError};
+pub use build::{call, tl, Tl};
+pub use client::{is_known_prime, DcAuthState, MtProtoClient, MtProtoEvent, MtProtoSession, RpcError};
 pub use crypto::{
     base64url_decode, base64url_encode, compute_srp_2fa, hex_decode, hex_encode, random_array,
     random_i64,
@@ -171,6 +173,12 @@ mod tests {
         assert_eq!(dh_obj.name, "server_DH_inner_data");
 
         let g = dh_obj.int("g").unwrap();
+        crate::client::check_dh_parameters(
+            g,
+            dh_obj.bytes("dh_prime").unwrap(),
+            dh_obj.bytes("g_a").unwrap(),
+        )
+        .unwrap();
         let big_p = BigUint::from_bytes_be(dh_obj.bytes("dh_prime").unwrap());
         let big_ga = BigUint::from_bytes_be(dh_obj.bytes("g_a").unwrap());
 
@@ -297,7 +305,7 @@ mod tests {
                         }
                     }
                     MtProtoEvent::Error(e) => panic!("Live MTProto error: {e}"),
-                    MtProtoEvent::Update(_) => {}
+                    MtProtoEvent::Update(_) | MtProtoEvent::SessionCreated => {}
                 }
             }
             for frame in client.drain_outbound() {

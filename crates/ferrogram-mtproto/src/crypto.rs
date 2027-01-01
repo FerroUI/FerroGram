@@ -1431,6 +1431,21 @@ pub fn encrypt_mtproto2_message(auth_key: &[u8; 256], inner_plain: &[u8]) -> Vec
     out
 }
 
+/// Encrypts as the server does, for the tests of what the client receives.
+#[cfg(test)]
+pub(crate) fn encrypt_from_server_for_tests(auth_key: &[u8; 256], inner_plain: &[u8]) -> Vec<u8> {
+    let mut padded = inner_plain.to_vec();
+    padded.resize((inner_plain.len() + 12).next_multiple_of(16), 0);
+    let digest = sha256_slices(&[&auth_key[96..128], &padded]);
+    let msg_key: [u8; 16] = digest[8..24].try_into().unwrap();
+    let (aes_key, aes_iv) = mtproto2_kdf(auth_key, &msg_key, true);
+    aes256_ige_encrypt(&mut padded, &aes_key, &aes_iv);
+    let mut out = compute_auth_key_id(auth_key).to_le_bytes().to_vec();
+    out.extend_from_slice(&msg_key);
+    out.extend_from_slice(&padded);
+    out
+}
+
 /// Decrypts & authenticates a server-to-client MTProto 2.0 encrypted packet.
 pub fn decrypt_mtproto2_message(auth_key: &[u8; 256], packet: &[u8]) -> Result<Vec<u8>, String> {
     if packet.len() < 24 + 32 || (packet.len() - 24) % 16 != 0 {

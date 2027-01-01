@@ -1,7 +1,7 @@
-//! Compiles `tl/mtproto.tl` and `tl/api.tl` (Telegram Layer 222) into a compact,
-//! sorted binary-searchable schema table (`tl_schema_gen.rs`) so the runtime TL decoder
-//! parses every single Telegram Layer 222 type with 100% exact byte alignment and tiny
-//! WebAssembly code size.
+//! Compiles `tl/mtproto.tl` and `tl/api.tl` into compact schema tables (`tl_schema_gen.rs`):
+//! the constructors by id (for the decoder), the constructors by name and the functions by name
+//! (for the encoder). One small interpreter reads the tables, so supporting a method of the API
+//! costs no generated code.
 
 use std::collections::{BTreeMap, HashMap};
 use std::env;
@@ -44,8 +44,16 @@ struct ParsedCtor {
     fields: Vec<ParsedField>,
 }
 
+/// Which declarations of a schema file are read.
+#[derive(Clone, Copy, PartialEq)]
+enum Section {
+    Types,
+    Functions,
+}
+
 fn parse_tl_file(
     src: &str,
+    section: Section,
     bare_ids: &mut HashMap<String, u32>,
     out: &mut BTreeMap<u32, ParsedCtor>,
 ) {
@@ -65,7 +73,7 @@ fn parse_tl_file(
             in_functions = false;
             continue;
         }
-        if in_functions {
+        if in_functions != (section == Section::Functions) {
             continue;
         }
         let line = line.trim_end_matches(';').trim();
@@ -83,7 +91,9 @@ fn parse_tl_file(
         let Ok(id) = u32::from_str_radix(hex_id, 16) else {
             continue;
         };
-        bare_ids.insert(name.to_string(), id);
+        if section == Section::Types {
+            bare_ids.insert(name.to_string(), id);
+        }
         raw_lines.push((id, name.to_string(), parts.map(|s| s.to_string()).collect::<Vec<_>>()));
     }
 
@@ -99,7 +109,6 @@ fn parse_tl_file(
                 | "gzip_packed"
                 | "msg_container"
                 | "rpc_result"
-                | "message"
         ) {
             continue;
         }
@@ -235,6 +244,27 @@ fn format_kind(k: &FieldKindCode) -> String {
     }
 }
 
+fn write_table<'a>(code: &mut String, name: &str, rows: impl Iterator<Item = &'a ParsedCtor>) {
+    code.push_str(&format!("pub static {name}: &[SchemaCtor] = &[\n"));
+    for ctor in rows {
+        code.push_str(&format!(
+            "    SchemaCtor {{ id: 0x{:08x}, name: {:?}, fields: &[\n",
+            ctor.id, ctor.name
+        ));
+        for f in &ctor.fields {
+            code.push_str(&format!(
+                "        SchemaField {{ name: {:?}, cond_slot: {}, cond_bit: {}, kind: {} }},\n",
+                f.name,
+                f.cond_slot,
+                f.cond_bit,
+                format_kind(&f.kind)
+            ));
+        }
+        code.push_str("    ] },\n");
+    }
+    code.push_str("];\n");
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=tl/mtproto.tl");
     println!("cargo:rerun-if-changed=tl/api.tl");
@@ -250,8 +280,10 @@ fn main() {
 
     let mut bare_ids = HashMap::new();
     let mut ctors = BTreeMap::new();
-    parse_tl_file(&mtproto_src, &mut bare_ids, &mut ctors);
-    parse_tl_file(&api_src, &mut bare_ids, &mut ctors);
+    parse_tl_file(&mtproto_src, Section::Types, &mut bare_ids, &mut ctors);
+    parse_tl_file(&api_src, Section::Types, &mut bare_ids, &mut ctors);
+    let mut functions = BTreeMap::new();
+    parse_tl_file(&api_src, Section::Functions, &mut bare_ids, &mut functions);
 
     let mut code = String::with_capacity(256 * 1024);
     code.push_str(&format!("pub const TELEGRAM_LAYER: i32 = {layer};\n\n"));
@@ -292,24 +324,22 @@ fn main() {
          }\n\n",
     );
 
-    code.push_str("pub static SCHEMA_CTORS: &[SchemaCtor] = &[\n");
-    for ctor in ctors.values() {
-        code.push_str(&format!(
-            "    SchemaCtor {{ id: 0x{:08x}, name: {:?}, fields: &[\n",
-            ctor.id, ctor.name
-        ));
-        for f in &ctor.fields {
-            code.push_str(&format!(
-                "        SchemaField {{ name: {:?}, cond_slot: {}, cond_bit: {}, kind: {} }},\n",
-                f.name,
-                f.cond_slot,
-                f.cond_bit,
-                format_kind(&f.kind)
-            ));
-        }
-        code.push_str("    ] },\n");
+    write_table(&mut code, "SCHEMA_CTORS", ctors.values());
+
+    // Indices into `SCHEMA_CTORS`, sorted by the name of the constructor.
+    let mut by_name: Vec<(usize, &str)> =
+        ctors.values().enumerate().map(|(index, ctor)| (index, ctor.name.as_str())).collect();
+    by_name.sort_by(|a, b| a.1.cmp(b.1));
+    code.push_str("pub static SCHEMA_CTORS_BY_NAME: &[u16] = &[");
+    for (index, _) in &by_name {
+        code.push_str(&format!("{index},"));
     }
     code.push_str("];\n");
+
+    // The functions, sorted by name.
+    let mut sorted: Vec<&ParsedCtor> = functions.values().collect();
+    sorted.sort_by(|a, b| a.name.cmp(&b.name));
+    write_table(&mut code, "SCHEMA_FUNCTIONS", sorted.into_iter());
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     fs::write(out_dir.join("tl_schema_gen.rs"), code).expect("write tl_schema_gen.rs");
