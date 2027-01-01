@@ -497,6 +497,18 @@ impl Ui {
         }
     }
 
+    /// The button of the panel: it opens beside the chat where there is room, and over it otherwise.
+    pub fn toggle_info_panel(&self, peer: PeerId) {
+        let wide = self.size.with_untracked(|size| size.0 >= NARROW);
+        let hidden = untrack(|| self.info_place()) == PanelPlace::Hidden;
+        if wide && hidden && !self.right_open.get_untracked() {
+            self.show_right(vec![RightPage::Info(peer)]);
+            self.place_info(PanelPlace::Pinned);
+        } else {
+            self.toggle_info(peer);
+        }
+    }
+
     pub fn show_right(&self, pages: Vec<RightPage>) {
         if let Some(page) = pages.last() {
             client().load_profile(page.peer());

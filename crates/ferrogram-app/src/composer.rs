@@ -926,6 +926,8 @@ fn Picker(pen: Pen) -> Element {
     let (tab, query) = (pen.tab, pen.query);
     use_hook(|| client().load_stickers());
     let now = tab.get();
+    // A phone has no room for the search beside the tabs.
+    let phone = ui().is_phone();
     let tabs: Vec<Element> = [(PickerTab::Emoji, icons::SMILE, "Emoji"), (PickerTab::Stickers, icons::STICKER, "Stickers"), (PickerTab::Gifs, icons::GIF, "GIFs")]
         .into_iter()
         .map(|(kind, icon, word)| {
@@ -954,20 +956,27 @@ fn Picker(pen: Pen) -> Element {
         .collect();
     rsx! {
         Border {
-            height: 300.0,
+            height: if phone { 332.0 } else { 300.0 },
             border_brush: color(p.divider),
             border_thickness: (0.0, 1.0, 0.0, 0.0),
             Grid {
                 row_definitions: "Auto,*",
                 Grid {
-                    column_definitions: "Auto,*",
+                    column_definitions: if phone { "*" } else { "Auto,*" },
+                    row_definitions: "Auto,Auto",
                     margin: (10.0, 8.0, 12.0, 6.0),
-                    StackPanel { orientation: Orientation::Horizontal, spacing: 4.0, { in_order(tabs) } }
+                    StackPanel {
+                        orientation: Orientation::Horizontal,
+                        spacing: 4.0,
+                        horizontal_alignment: if phone { HorizontalAlignment::Center } else { HorizontalAlignment::Left },
+                        { in_order(tabs) }
+                    }
                     if now != PickerTab::Gifs {
                         Decorator {
-                            Grid.column: 1,
-                            max_width: 300.0,
-                            margin: (12.0, 0.0, 0.0, 0.0),
+                            Grid.column: if phone { 0 } else { 1 },
+                            Grid.row: if phone { 1 } else { 0 },
+                            max_width: if phone { f64::INFINITY } else { 300.0 },
+                            margin: if phone { (0.0, 8.0, 0.0, 0.0) } else { (12.0, 0.0, 0.0, 0.0) },
                             horizontal_alignment: HorizontalAlignment::Stretch,
                             SearchField { key: (now == PickerTab::Emoji) as i32, value: query, hint: if now == PickerTab::Emoji { "Search emoji" } else { "Search stickers" } }
                         }
@@ -1014,6 +1023,7 @@ pub fn EmojiPage(query: Signal<String>, pick: Pick) -> Element {
     let recent = client().settings.with(|settings| settings.recent_emoji.clone());
     let words = query.get();
     let columns = ((width.get() - 24.0) / CELL).floor().max(4.0) as usize;
+    let wide = ((width.get() - 20.0) / columns as f64).floor().clamp(CELL, CELL * 1.5);
     // The rows: a title, or emoji side by side.
     let mut rows: Vec<Result<&'static str, Vec<String>>> = Vec::new();
     let mut add = |title: &'static str, list: Vec<String>| {
@@ -1045,7 +1055,7 @@ pub fn EmojiPage(query: Signal<String>, pick: Pick) -> Element {
                         rsx! {
                             Button {
                                 class: "plain",
-                                width: CELL,
+                                width: wide,
                                 height: CELL,
                                 min_width: 0.0,
                                 min_height: 0.0,
@@ -1060,7 +1070,7 @@ pub fn EmojiPage(query: Signal<String>, pick: Pick) -> Element {
                 stack_panel().orientation(Orientation::Horizontal).margin((10.0, 0.0)).children(in_order(cells)).into_element()
             }
         };
-        (Key::from(format!("{columns}:{index}")), element)
+        (Key::from(format!("{columns}:{wide}:{index}")), element)
     }));
     rsx! {
         Border {
@@ -1089,6 +1099,7 @@ fn StickerPage(pen: Pen) -> Element {
     let width = use_signal(|| 360.0_f64);
     let (recent, sets) = client().read(Part::ACCOUNT, |store| (store.recent_stickers.clone(), store.sticker_sets.clone()));
     let columns = ((width.get() - 20.0) / CELL).floor().max(3.0) as usize;
+    let wide = ((width.get() - 20.0) / columns as f64).floor().clamp(CELL, CELL * 1.3);
     for set in sets.iter().filter(|set| !set.loaded).take(6) {
         client().load_sticker_set(set.id, set.access_hash, |_, _| {});
     }
@@ -1129,12 +1140,12 @@ fn StickerPage(pen: Pen) -> Element {
                             Button {
                                 key: document.id,
                                 class: "plain",
-                                width: CELL,
-                                height: CELL,
+                                width: wide,
+                                height: wide,
                                 padding: 0.0,
                                 corner_radius: Radius::SURFACE,
                                 on_click: move |_| send_document(pen, &sticker),
-                                StickerPart { document: document.clone(), size: CELL - 14.0 }
+                                StickerPart { document: document.clone(), size: wide - 14.0 }
                             }
                         }
                     })

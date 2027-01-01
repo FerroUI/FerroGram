@@ -487,6 +487,9 @@ fn HoverTools(shown: Signal<bool>, message: MessageRef, look: ChatLook, menu: Ac
     rsx! {
         Border {
             vertical_alignment: VerticalAlignment::Bottom,
+            margin: (6.0, 0.0),
+            corner_radius: 14.0,
+            background: color(if shown { p.service_bg } else { 0 }),
             opacity: if shown { 1.0 } else { 0.0 },
             is_hit_test_visible: shown,
             transitions: transitions([transition(ferroui_base::Visual::opacity_property(), ms(120))]),
@@ -496,14 +499,14 @@ fn HoverTools(shown: Signal<bool>, message: MessageRef, look: ChatLook, menu: Ac
                     IconButton {
                         icon: icons::REPLY,
                         tip: "Reply",
-                        size: 30.0,
-                        glyph_size: 17.0,
+                        size: 28.0,
+                        glyph_size: 16.0,
                         tint: p.service_text,
                         press: act({ let message = message.clone(); move || ui().reply_to(key, &message, String::new()) }),
                     }
                 }
                 if shown {
-                    IconButton { icon: icons::MORE, tip: "More", size: 30.0, glyph_size: 17.0, tint: p.service_text, press: menu }
+                    IconButton { icon: icons::MORE, tip: "More", size: 28.0, glyph_size: 16.0, tint: p.service_text, press: menu }
                 }
             }
         }

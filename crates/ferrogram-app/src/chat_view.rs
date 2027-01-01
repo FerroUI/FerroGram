@@ -190,7 +190,7 @@ fn TitleHead(thread: ThreadKey) -> Element {
                         tip: if info_shown.get() { "Hide info" } else { "Show info" },
                         size: 38.0,
                         active: info_shown.get(),
-                        press: act(move || ui().toggle_info(peer)),
+                        press: act(move || ui().toggle_info_panel(peer)),
                     }
                 }
                 MenuButton { size: 38.0, entries: Rc::new(move || head_menu(thread)) as Rc<dyn Fn() -> Vec<Entry>> }
