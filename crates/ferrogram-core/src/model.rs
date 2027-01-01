@@ -1,602 +1,1245 @@
-//! Telegram domain types used across FerroGram UI controls, TreeDataGrid views,
-//! FerroDock panes, and live transport adapters.
+//! The domain model: peers, chats, messages and their media, as the views show them.
+//!
+//! Nothing here knows the protocol. The service translates what the server sends into these types,
+//! and the demo workspace makes them directly.
 
-use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::ops::Deref;
+use std::rc::Rc;
 
-/// Unique identifier for a Telegram chat or channel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct ChatId(pub u64);
-
-/// Unique identifier for a Telegram user or bot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct UserId(pub u64);
-
-/// Unique identifier for a message within the workspace.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct MessageId(pub u64);
-
-/// Unique identifier for a forum topic inside a supergroup.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct TopicId(pub u64);
-
-/// Unique identifier for a chat folder.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct FolderId(pub u64);
-
-/// Classification of a Telegram conversation.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ChatKind {
-    Private,
+/// What a [`PeerId`] names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PeerKind {
+    User,
     Group,
-    Supergroup { is_forum: bool },
     Channel,
-    Bot,
-    SavedMessages,
-    SecretChat { fingerprint: String },
 }
 
-impl ChatKind {
-    /// Human-readable short badge label for TreeDataGrid and headers.
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::Private => "Direct",
-            Self::Group => "Group",
-            Self::Supergroup { is_forum: true } => "Forum",
-            Self::Supergroup { is_forum: false } => "Supergroup",
-            Self::Channel => "Channel",
-            Self::Bot => "Bot",
-            Self::SavedMessages => "Cloud",
-            Self::SecretChat { .. } => "Secret E2E",
+/// A user, a basic group or a channel in one number: users are positive, basic groups negative and
+/// channels (and supergroups) below `-1_000_000_000_000`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PeerId(pub i64);
+
+const CHANNEL_BASE: i64 = 1_000_000_000_000;
+
+impl PeerId {
+    pub const fn user(id: i64) -> Self {
+        Self(id)
+    }
+
+    pub const fn group(id: i64) -> Self {
+        Self(-id)
+    }
+
+    pub const fn channel(id: i64) -> Self {
+        Self(-CHANNEL_BASE - id)
+    }
+
+    pub fn kind(self) -> PeerKind {
+        if self.0 >= 0 {
+            PeerKind::User
+        } else if self.0 > -CHANNEL_BASE {
+            PeerKind::Group
+        } else {
+            PeerKind::Channel
         }
     }
 
-    /// True if this chat supports forum topics.
-    pub fn is_forum(&self) -> bool {
-        matches!(self, Self::Supergroup { is_forum: true })
+    /// The id of the user, group or channel itself.
+    pub fn bare(self) -> i64 {
+        match self.kind() {
+            PeerKind::User => self.0,
+            PeerKind::Group => -self.0,
+            PeerKind::Channel => -self.0 - CHANNEL_BASE,
+        }
+    }
+
+    pub fn is_user(self) -> bool {
+        self.kind() == PeerKind::User
+    }
+
+    pub fn is_channel(self) -> bool {
+        self.kind() == PeerKind::Channel
     }
 }
 
-/// Real-time presence state of a peer.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PeerPresence {
-    Online,
-    Typing(String),
-    RecordingVoice,
+/// The place of a message in its chat. Messages of the server lie a thousand apart, so a message
+/// that is still being sent has a place after the last one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct MessageId(pub i64);
+
+const ID_STEP: i64 = 1000;
+
+impl MessageId {
+    pub const fn server(id: i32) -> Self {
+        Self(id as i64 * ID_STEP)
+    }
+
+    /// The `nth` message sent after this one that the server has not confirmed.
+    pub fn pending_after(self, nth: i64) -> Self {
+        Self(self.0 - self.0.rem_euclid(ID_STEP) + nth.clamp(1, ID_STEP - 1))
+    }
+
+    /// The id the server knows, unless the message is still being sent.
+    pub fn server_id(self) -> Option<i32> {
+        (self.0 > 0 && self.0 % ID_STEP == 0).then(|| (self.0 / ID_STEP) as i32)
+    }
+}
+
+/// A chat, or one topic of a forum.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ThreadKey {
+    pub peer: PeerId,
+    pub topic: Option<i32>,
+}
+
+impl ThreadKey {
+    pub fn chat(peer: PeerId) -> Self {
+        Self { peer, topic: None }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Files
+// ---------------------------------------------------------------------------------------------
+
+/// Where the bytes of a file come from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FileSource {
+    /// One size of a photo.
+    Photo { id: i64, access_hash: i64, reference: Rc<[u8]>, size: String },
+    /// A document, or one of its thumbnails when `thumb` is not empty.
+    Document { id: i64, access_hash: i64, reference: Rc<[u8]>, thumb: String },
+    /// The picture of a user, a group or a channel.
+    PeerPhoto { peer: PeerId, photo_id: i64, big: bool },
+    /// Bytes that are in memory: what is being sent, and the files of the demo workspace.
+    Memory(Blob),
+    /// A file beside the application.
+    Url(Rc<str>),
+}
+
+/// Bytes shared by everything that shows them. Two blobs are equal when they are the same bytes in
+/// memory.
+#[derive(Clone)]
+pub struct Blob(pub Rc<[u8]>);
+
+impl Blob {
+    pub fn new(bytes: impl Into<Rc<[u8]>>) -> Self {
+        Self(bytes.into())
+    }
+}
+
+impl PartialEq for Blob {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for Blob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Blob({} bytes)", self.0.len())
+    }
+}
+
+/// A file that can be downloaded, under the key of its place in the cache.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileRef {
+    pub key: Rc<str>,
+    pub source: FileSource,
+    pub dc: i32,
+    pub size: i64,
+}
+
+impl FileRef {
+    pub fn memory(key: impl Into<Rc<str>>, bytes: impl Into<Rc<[u8]>>) -> Self {
+        let blob = Blob::new(bytes);
+        let size = blob.0.len() as i64;
+        Self { key: key.into(), source: FileSource::Memory(blob), dc: 0, size }
+    }
+
+    /// The bytes, when they are in memory already.
+    pub fn bytes(&self) -> Option<&Blob> {
+        match &self.source {
+            FileSource::Memory(blob) => Some(blob),
+            _ => None,
+        }
+    }
+}
+
+/// A picture with what can be shown before it is downloaded.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture {
+    pub file: FileRef,
+    pub width: i32,
+    pub height: i32,
+    /// A JPEG of a few dozen pixels that came with the message.
+    pub tiny: Option<Blob>,
+}
+
+/// A photo in the sizes that are used: one for the chat and the largest for the viewer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Photo {
+    pub id: i64,
+    pub preview: Picture,
+    pub full: Picture,
+    pub spoiler: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StickerFormat {
+    Image,
+    /// A compressed Lottie animation.
+    Animated,
+    Video,
+}
+
+/// What a document is shown as.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DocumentKind {
+    File,
+    Video { round: bool },
+    Gif,
+    Sticker { emoji: String, set_id: i64, set_hash: i64, format: StickerFormat },
+    Voice { waveform: Rc<[u8]> },
+    Audio { title: String, performer: String },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Document {
+    pub id: i64,
+    pub file: FileRef,
+    pub name: String,
+    pub mime: String,
+    pub width: i32,
+    pub height: i32,
+    pub duration: f64,
+    pub thumb: Option<Picture>,
+    pub kind: DocumentKind,
+    pub spoiler: bool,
+}
+
+/// How a file opens inside of the application.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PreviewKind {
+    Code,
+    Markdown,
+    Pdf,
+    Image,
+    None,
+}
+
+impl Document {
+    pub fn extension(&self) -> String {
+        match self.name.rsplit_once('.') {
+            Some((stem, ext)) if !stem.is_empty() && ext.len() <= 10 => ext.to_lowercase(),
+            _ => String::new(),
+        }
+    }
+
+    pub fn preview_kind(&self) -> PreviewKind {
+        let ext = self.extension();
+        match ext.as_str() {
+            "pdf" => PreviewKind::Pdf,
+            "md" | "markdown" => PreviewKind::Markdown,
+            "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" => PreviewKind::Image,
+            _ if code_language(&self.name).is_some() => PreviewKind::Code,
+            _ if self.mime == "application/pdf" => PreviewKind::Pdf,
+            _ if self.mime.starts_with("image/") => PreviewKind::Image,
+            _ if self.mime.starts_with("text/") => PreviewKind::Code,
+            _ => PreviewKind::None,
+        }
+    }
+}
+
+/// The language of a source file by its name, for the files that open in the code viewer.
+pub fn code_language(name: &str) -> Option<&'static str> {
+    let lower = name.to_lowercase();
+    let ext = lower.rsplit_once('.').map_or(lower.as_str(), |(_, ext)| ext);
+    Some(match ext {
+        "rs" => "rust",
+        "c" | "h" => "c",
+        "cc" | "cpp" | "cxx" | "hpp" | "hh" => "cpp",
+        "cs" => "csharp",
+        "js" | "mjs" | "cjs" | "jsx" => "javascript",
+        "ts" | "tsx" => "typescript",
+        "py" => "python",
+        "go" => "go",
+        "java" | "kt" | "kts" => "java",
+        "swift" => "swift",
+        "rb" => "ruby",
+        "php" => "php",
+        "sh" | "bash" | "zsh" => "shellscript",
+        "ps1" => "powershell",
+        "sql" => "sql",
+        "html" | "htm" => "html",
+        "css" | "scss" | "less" => "css",
+        "json" | "jsonl" => "json",
+        "yaml" | "yml" => "yaml",
+        "toml" | "ini" | "cfg" | "conf" | "env" => "ini",
+        "xml" | "xaml" | "axaml" | "svg" | "plist" => "xml",
+        "wgsl" | "glsl" | "hlsl" | "metal" => "hlsl",
+        "txt" | "log" | "csv" | "diff" | "patch" => "plaintext",
+        "lua" => "lua",
+        "dart" => "dart",
+        "r" => "r",
+        "makefile" | "dockerfile" | "cmake" => "makefile",
+        _ => return None,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WebPage {
+    pub url: String,
+    pub display_url: String,
+    pub site_name: String,
+    pub title: String,
+    pub description: String,
+    pub photo: Option<Photo>,
+    pub document: Option<Box<Document>>,
+    /// Whether the picture is shown small beside the text.
+    pub small: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PollOption {
+    pub text: String,
+    pub data: Vec<u8>,
+    pub voters: i32,
+    pub chosen: bool,
+    pub correct: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Poll {
+    pub id: i64,
+    pub question: String,
+    pub options: Vec<PollOption>,
+    pub total_voters: i32,
+    pub closed: bool,
+    pub quiz: bool,
+    pub multiple: bool,
+    pub public_voters: bool,
+    pub solution: String,
+    pub close_date: i64,
+}
+
+impl Poll {
+    pub fn voted(&self) -> bool {
+        self.options.iter().any(|option| option.chosen)
+    }
+
+    /// The share of an option in percent.
+    pub fn percent(&self, option: &PollOption) -> i32 {
+        if self.total_voters <= 0 {
+            0
+        } else {
+            ((option.voters as f64 / self.total_voters as f64) * 100.0).round() as i32
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Media {
+    Photo(Photo),
+    Document(Document),
+    WebPage(WebPage),
+    Poll(Poll),
+    Contact { first_name: String, last_name: String, phone: String, user: Option<PeerId> },
+    Location { latitude: f64, longitude: f64, title: String, address: String, live_until: i64 },
+    Dice { emoji: String, value: i32 },
+    Invoice { title: String, description: String, amount: String },
+    Game { title: String, description: String, photo: Option<Photo> },
+    Story { peer: PeerId, id: i32 },
+    /// Something this version cannot show, with the words that say what it is.
+    Unsupported(String),
+}
+
+// ---------------------------------------------------------------------------------------------
+// Messages
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum EntityKind {
+    Bold,
+    Italic,
+    Underline,
+    Strike,
+    Spoiler,
+    Code,
+    Pre(String),
+    Quote,
+    Url,
+    TextUrl(String),
+    Email,
+    Phone,
+    Mention,
+    MentionUser(i64),
+    Hashtag,
+    Command,
+}
+
+/// A part of a text with a meaning or a look. Offsets count bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TextEntity {
+    pub start: usize,
+    pub len: usize,
+    pub kind: EntityKind,
+}
+
+impl TextEntity {
+    pub fn end(&self) -> usize {
+        self.start + self.len
+    }
+}
+
+/// Text with its entities.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RichText {
+    pub text: String,
+    pub entities: Vec<TextEntity>,
+}
+
+impl RichText {
+    pub fn plain(text: impl Into<String>) -> Self {
+        Self { text: text.into(), entities: Vec::new() }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReplyInfo {
+    pub message: MessageId,
+    /// The chat of the message when it is another one.
+    pub peer: Option<PeerId>,
+    /// The quoted part, or empty.
+    pub quote: String,
+    pub sender: String,
+    pub excerpt: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ForwardInfo {
+    pub name: String,
+    pub peer: Option<PeerId>,
+    pub message: Option<MessageId>,
+    pub date: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ReactionKind {
+    Emoji(String),
+    Custom(i64),
+    Paid,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reaction {
+    pub kind: ReactionKind,
+    pub count: i32,
+    pub chosen: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ButtonAction {
+    Url(String),
+    Callback(Vec<u8>),
+    SwitchInline { query: String, same_chat: bool },
+    WebApp(String),
+    Copy(String),
+    Buy,
+    /// A button of a reply keyboard: its text is sent.
+    Text,
+    RequestPhone,
+    RequestLocation,
+    RequestPoll,
+    Unsupported,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyboardButton {
+    pub text: String,
+    pub action: ButtonAction,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Keyboard {
+    Inline(Vec<Vec<KeyboardButton>>),
+    Reply { rows: Vec<Vec<KeyboardButton>>, one_time: bool, placeholder: String },
+    Hide,
+    ForceReply { placeholder: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendState {
+    Sending,
+    Sent,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Message {
+    pub id: MessageId,
+    pub peer: PeerId,
+    pub topic: Option<i32>,
+    pub sender: Option<PeerId>,
+    pub sender_name: String,
+    pub date: i64,
+    pub edited: Option<i64>,
+    pub outgoing: bool,
+    pub silent: bool,
+    pub pinned: bool,
+    pub mentioned: bool,
+    /// A message of a channel, which has no sender of its own.
+    pub post: bool,
+    pub signature: String,
+    pub body: RichText,
+    pub media: Option<Media>,
+    pub reply: Option<ReplyInfo>,
+    pub forward: Option<ForwardInfo>,
+    pub via_bot: String,
+    /// The album the message belongs to.
+    pub album: Option<i64>,
+    pub reactions: Vec<Reaction>,
+    pub views: i32,
+    pub forwards: i32,
+    /// The number of comments of a post, when it has a discussion.
+    pub comments: Option<i32>,
+    pub keyboard: Option<Keyboard>,
+    /// The text of a message about the chat ("Ada joined the group").
+    pub service: Option<String>,
+    pub state: SendState,
+    /// What the message was sent with, to find it when the server confirms it.
+    pub random_id: i64,
+    pub scheduled: bool,
+    /// Whether the chat forbids to copy and forward.
+    pub protected: bool,
+}
+
+impl Message {
+    pub fn new(id: MessageId, peer: PeerId, date: i64) -> Self {
+        Self {
+            id,
+            peer,
+            topic: None,
+            sender: None,
+            sender_name: String::new(),
+            date,
+            edited: None,
+            outgoing: false,
+            silent: false,
+            pinned: false,
+            mentioned: false,
+            post: false,
+            signature: String::new(),
+            body: RichText::default(),
+            media: None,
+            reply: None,
+            forward: None,
+            via_bot: String::new(),
+            album: None,
+            reactions: Vec::new(),
+            views: 0,
+            forwards: 0,
+            comments: None,
+            keyboard: None,
+            service: None,
+            state: SendState::Sent,
+            random_id: 0,
+            scheduled: false,
+            protected: false,
+        }
+    }
+
+    pub fn document(&self) -> Option<&Document> {
+        match &self.media {
+            Some(Media::Document(document)) => Some(document),
+            _ => None,
+        }
+    }
+
+    pub fn photo(&self) -> Option<&Photo> {
+        match &self.media {
+            Some(Media::Photo(photo)) => Some(photo),
+            _ => None,
+        }
+    }
+
+    /// The name of what the message carries, or empty.
+    pub fn media_label(&self) -> String {
+        match &self.media {
+            None | Some(Media::WebPage(_)) => String::new(),
+            Some(Media::Photo(_)) => "Photo".into(),
+            Some(Media::Document(document)) => match &document.kind {
+                DocumentKind::File => document.name.clone(),
+                DocumentKind::Video { round: true } => "Video message".into(),
+                DocumentKind::Video { .. } => "Video".into(),
+                DocumentKind::Gif => "GIF".into(),
+                DocumentKind::Sticker { emoji, .. } => format!("{emoji} Sticker").trim().to_string(),
+                DocumentKind::Voice { .. } => "Voice message".into(),
+                DocumentKind::Audio { title, performer } => match (title.is_empty(), performer.is_empty()) {
+                    (false, false) => format!("{performer} – {title}"),
+                    (false, true) => title.clone(),
+                    _ => document.name.clone(),
+                },
+            },
+            Some(Media::Poll(poll)) => format!("Poll: {}", poll.question),
+            Some(Media::Contact { first_name, last_name, .. }) => {
+                format!("Contact: {}", format!("{first_name} {last_name}").trim())
+            }
+            Some(Media::Location { live_until, .. }) if *live_until > 0 => "Live location".into(),
+            Some(Media::Location { title, .. }) if !title.is_empty() => title.clone(),
+            Some(Media::Location { .. }) => "Location".into(),
+            Some(Media::Dice { emoji, .. }) => emoji.clone(),
+            Some(Media::Invoice { title, .. }) => format!("Invoice: {title}"),
+            Some(Media::Game { title, .. }) => format!("Game: {title}"),
+            Some(Media::Story { .. }) => "Story".into(),
+            Some(Media::Unsupported(what)) => what.clone(),
+        }
+    }
+
+    /// The message in one line, for the chat list, replies and notifications.
+    pub fn summary(&self) -> String {
+        if let Some(service) = &self.service {
+            return service.clone();
+        }
+        let label = self.media_label();
+        let text = first_line(&self.body.text);
+        match (label.is_empty(), text.is_empty()) {
+            (true, _) => text,
+            (false, true) => label,
+            (false, false) => match &self.media {
+                Some(Media::Photo(_)) | Some(Media::Document(_)) => text,
+                _ => label,
+            },
+        }
+    }
+}
+
+/// The start of a text without line breaks, long enough for any line it is shown in.
+pub fn first_line(text: &str) -> String {
+    let mut out = String::new();
+    let mut count = 0;
+    for ch in text.chars() {
+        if count == 160 {
+            out.push('…');
+            break;
+        }
+        out.push(if ch.is_whitespace() { ' ' } else { ch });
+        count += 1;
+    }
+    out.trim().to_string()
+}
+
+/// A message shared by the store and the views. Two are equal when they are the same message in
+/// the same version, which makes the comparison of a component's parameters cheap.
+#[derive(Clone, Debug)]
+pub struct MessageRef(pub Rc<Message>);
+
+impl MessageRef {
+    pub fn new(message: Message) -> Self {
+        Self(Rc::new(message))
+    }
+}
+
+impl PartialEq for MessageRef {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Deref for MessageRef {
+    type Target = Message;
+
+    fn deref(&self) -> &Message {
+        &self.0
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Peers and chats
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Presence {
+    Online { until: i64 },
+    Offline { was_online: i64 },
     Recently,
-    LastSeen(String),
-    Bot,
-    Service,
+    LastWeek,
+    LastMonth,
+    #[default]
+    Hidden,
 }
 
-impl PeerPresence {
-    pub fn display_text(&self) -> String {
-        match self {
-            Self::Online => "online".to_string(),
-            Self::Typing(action) => format!("typing ({action})..."),
-            Self::RecordingVoice => "recording voice note...".to_string(),
-            Self::Recently => "last seen recently".to_string(),
-            Self::LastSeen(when) => format!("last seen {when}"),
-            Self::Bot => "bot".to_string(),
-            Self::Service => "service notifications".to_string(),
-        }
-    }
-
-    pub fn is_online(&self) -> bool {
-        matches!(self, Self::Online | Self::Typing(_) | Self::RecordingVoice)
-    }
+#[derive(Clone, Debug, PartialEq)]
+pub struct PeerPhoto {
+    pub small: FileRef,
+    pub big: FileRef,
+    pub tiny: Option<Blob>,
 }
 
-/// Role of a member inside a group or channel.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MemberRole {
-    Owner,
-    Admin(String),
-    Member,
-    Bot,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BotCommand {
+    pub command: String,
+    pub description: String,
 }
 
-impl MemberRole {
-    pub fn label(&self) -> &str {
-        match self {
-            Self::Owner => "Owner",
-            Self::Admin(title) => title.as_str(),
-            Self::Member => "Member",
-            Self::Bot => "Bot",
-        }
-    }
-}
-
-/// A Telegram user, contact, or bot profile.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct User {
-    pub id: UserId,
+    pub id: i64,
+    pub access_hash: i64,
     pub first_name: String,
     pub last_name: String,
     pub username: String,
     pub phone: String,
     pub bio: String,
-    pub avatar_color: u32,
-    pub initials: String,
-    pub presence: PeerPresence,
+    pub photo: Option<PeerPhoto>,
+    pub presence: Presence,
+    pub is_self: bool,
+    pub is_contact: bool,
+    pub is_mutual: bool,
+    pub is_bot: bool,
     pub is_verified: bool,
     pub is_premium: bool,
-    pub is_bot: bool,
-    pub has_story: bool,
-    pub mutual_groups: u32,
+    pub is_scam: bool,
+    pub is_deleted: bool,
+    pub is_blocked: bool,
+    pub is_support: bool,
+    pub commands: Vec<BotCommand>,
+    /// The index of the colour of the name.
+    pub color: i32,
+    /// What the server sent holds only the parts others may see.
+    pub min: bool,
 }
 
 impl User {
-    pub fn full_name(&self) -> String {
-        if self.last_name.is_empty() {
-            self.first_name.clone()
+    pub fn peer(&self) -> PeerId {
+        PeerId::user(self.id)
+    }
+
+    pub fn name(&self) -> String {
+        if self.is_deleted {
+            return "Deleted Account".into();
+        }
+        let name = format!("{} {}", self.first_name, self.last_name);
+        let name = name.trim();
+        if !name.is_empty() {
+            name.to_string()
+        } else if !self.username.is_empty() {
+            format!("@{}", self.username)
+        } else if !self.phone.is_empty() {
+            format!("+{}", self.phone)
         } else {
-            format!("{} {}", self.first_name, self.last_name)
+            format!("User {}", self.id)
         }
+    }
+
+    pub fn is_online(&self, now: i64) -> bool {
+        matches!(self.presence, Presence::Online { until } if until > now)
     }
 }
 
-/// A member entry inside a group or supergroup.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChatMember {
-    pub user_id: UserId,
-    pub name: String,
-    pub username: String,
-    pub initials: String,
-    pub avatar_color: u32,
-    pub role: MemberRole,
-    pub presence: PeerPresence,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChatKind {
+    Private,
+    Bot,
+    Saved,
+    Group,
+    Supergroup,
+    Channel,
 }
 
-/// A forum topic thread inside a supergroup.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ForumTopic {
-    pub id: TopicId,
+/// What an administrator may do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AdminRights {
+    pub change_info: bool,
+    pub post_messages: bool,
+    pub edit_messages: bool,
+    pub delete_messages: bool,
+    pub ban_users: bool,
+    pub invite_users: bool,
+    pub pin_messages: bool,
+    pub add_admins: bool,
+    pub manage_call: bool,
+    pub manage_topics: bool,
+}
+
+impl AdminRights {
+    pub const ALL: Self = Self {
+        change_info: true,
+        post_messages: true,
+        edit_messages: true,
+        delete_messages: true,
+        ban_users: true,
+        invite_users: true,
+        pin_messages: true,
+        add_admins: true,
+        manage_call: true,
+        manage_topics: true,
+    };
+}
+
+/// What a member may not do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Restrictions {
+    pub send_messages: bool,
+    pub send_media: bool,
+    pub send_stickers: bool,
+    pub send_polls: bool,
+    pub embed_links: bool,
+    pub invite_users: bool,
+    pub pin_messages: bool,
+    pub change_info: bool,
+    pub until: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Topic {
+    pub id: i32,
     pub title: String,
-    pub icon_color: u32,
-    pub icon_badge: String,
-    pub unread_count: u32,
-    pub is_pinned: bool,
-    pub last_message_preview: String,
-    pub last_timestamp: String,
-}
-
-/// A Telegram chat folder (filter tab).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChatFolder {
-    pub id: FolderId,
-    pub name: String,
-    pub badge: String,
-    pub include_archived: bool,
-}
-
-/// A poll option with live vote counts.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PollOption {
-    pub text: String,
-    pub votes: u32,
-    pub chosen_by_me: bool,
-}
-
-/// Rich structured attachment carried by a Telegram message.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Attachment {
-    CodeSnippet {
-        id: String,
-        filename: String,
-        language: String,
-        code: String,
-        description: String,
-    },
-    PdfDocument {
-        id: String,
-        title: String,
-        filename: String,
-        page_count: usize,
-        size_kb: u32,
-        author: String,
-        bytes: Vec<u8>,
-    },
-    MarkdownArticle {
-        id: String,
-        title: String,
-        subtitle: String,
-        author: String,
-        read_minutes: u32,
-        markdown: String,
-    },
-    VoiceNote {
-        id: String,
-        duration_secs: u32,
-        waveform: Vec<f32>,
-        transcript: Option<String>,
-        listened: bool,
-    },
-    Poll {
-        id: String,
-        question: String,
-        options: Vec<PollOption>,
-        is_anonymous: bool,
-        allows_multiple: bool,
-        is_quiz: bool,
-        correct_option: Option<usize>,
-        explanation: Option<String>,
-        closed: bool,
-    },
-    PhotoCard {
-        id: String,
-        title: String,
-        caption: String,
-        width: u32,
-        height: u32,
-        accent_hex: u32,
-        secondary_hex: u32,
-        badge: String,
-    },
-    LinkPreview {
-        url: String,
-        site_name: String,
-        title: String,
-        description: String,
-    },
-}
-
-impl Attachment {
-    pub fn kind_badge(&self) -> &'static str {
-        match self {
-            Self::CodeSnippet { .. } => "CODE",
-            Self::PdfDocument { .. } => "PDF",
-            Self::MarkdownArticle { .. } => "ARTICLE",
-            Self::VoiceNote { .. } => "VOICE",
-            Self::Poll { .. } => "POLL",
-            Self::PhotoCard { .. } => "MEDIA",
-            Self::LinkPreview { .. } => "LINK",
-        }
-    }
-}
-
-/// Interactive bot inline keyboard button.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InlineButton {
-    pub text: String,
-    pub callback_data: String,
-    pub accent: bool,
-}
-
-/// Emoji reaction counter on a message.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Reaction {
-    pub emoji: String,
-    pub count: u32,
-    pub chosen_by_me: bool,
-}
-
-/// Delivery & read state of an outgoing message.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DeliveryStatus {
-    Sending,
-    Sent,
-    Read,
-    Scheduled(String),
-    Failed(String),
-}
-
-/// Compact quoted reply reference shown above a message body.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReplyPreview {
-    pub message_id: MessageId,
-    pub sender_name: String,
-    pub excerpt: String,
-}
-
-/// A single Telegram message inside a chat (and optionally a forum topic).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Message {
-    pub id: MessageId,
-    pub chat_id: ChatId,
-    pub topic_id: Option<TopicId>,
-    pub sender_id: UserId,
-    pub sender_name: String,
-    pub sender_color: u32,
-    pub is_outgoing: bool,
-    pub timestamp: String,
-    pub text: String,
-    pub reply_to: Option<ReplyPreview>,
-    pub forwarded_from: Option<String>,
-    pub attachment: Option<Attachment>,
-    pub reactions: Vec<Reaction>,
-    pub inline_keyboard: Vec<Vec<InlineButton>>,
-    pub status: DeliveryStatus,
-    pub edited: bool,
+    pub color: u32,
+    pub unread: i32,
     pub pinned: bool,
-    pub views: Option<u32>,
+    pub closed: bool,
+    pub read_inbox_max: i32,
+    pub read_outbox_max: i32,
+    pub top_message: Option<MessageRef>,
+    pub draft: Option<Draft>,
 }
 
-/// A Telegram chat, supergroup, channel, bot, or cloud thread.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Draft {
+    pub body: RichText,
+    pub reply_to: Option<MessageId>,
+    pub date: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemberRole {
+    Owner,
+    Admin,
+    Member,
+    Restricted,
+    Banned,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Member {
+    pub user: i64,
+    pub role: MemberRole,
+    pub title: String,
+    pub joined: i64,
+    pub rights: AdminRights,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Typing {
+    pub user: i64,
+    pub action: String,
+    pub until: i64,
+}
+
+/// A chat with its place in the list.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Chat {
-    pub id: ChatId,
+    pub id: PeerId,
+    pub access_hash: i64,
     pub kind: ChatKind,
     pub title: String,
     pub username: String,
-    pub description: String,
-    pub avatar_color: u32,
-    pub initials: String,
-    pub member_count: u32,
-    pub online_count: u32,
-    pub is_verified: bool,
-    pub is_pinned: bool,
-    pub is_muted: bool,
-    pub is_archived: bool,
-    pub unread_count: u32,
-    pub unread_mentions: u32,
-    pub draft: String,
-    pub folder_ids: Vec<FolderId>,
-    pub topics: Vec<ForumTopic>,
-    pub active_topic_id: Option<TopicId>,
-    pub members: Vec<ChatMember>,
-    pub pinned_message_id: Option<MessageId>,
-    pub messages: Vec<Message>,
+    pub photo: Option<PeerPhoto>,
+    pub color: i32,
+    pub verified: bool,
+    pub scam: bool,
+    pub forum: bool,
+    pub protected: bool,
+    pub creator: bool,
+    /// The user is no member (a channel that was opened from a link or the search).
+    pub left: bool,
+    pub admin: Option<AdminRights>,
+    pub restrictions: Restrictions,
+    pub default_restrictions: Restrictions,
+    pub member_count: i32,
+    pub online_count: i32,
+
+    // What the full information adds.
+    pub full_loaded: bool,
+    pub about: String,
+    pub invite_link: String,
+    pub linked_chat: Option<PeerId>,
+    pub slow_mode: i32,
+    pub members: Vec<Member>,
+    pub commands: Vec<BotCommand>,
+    pub common_chats: i32,
+    pub auto_delete: i32,
+
+    // The place in the list.
+    pub listed: bool,
+    pub pinned: bool,
+    pub pin_order: i32,
+    pub archived: bool,
+    pub muted_until: i64,
+    pub unread: i32,
+    pub unread_mark: bool,
+    pub unread_mentions: i32,
+    pub unread_reactions: i32,
+    pub read_inbox_max: i32,
+    pub read_outbox_max: i32,
+    pub top_message: Option<MessageRef>,
+    pub draft: Option<Draft>,
+    pub topics: Vec<Topic>,
+    pub typing: Vec<Typing>,
+    pub pinned_messages: Vec<MessageRef>,
+    /// The position of the changes of a channel.
+    pub pts: i32,
 }
 
 impl Chat {
-    /// Returns the preview snippet shown in the chat list TreeDataGrid.
-    pub fn last_preview(&self) -> String {
-        if !self.draft.trim().is_empty() {
-            return format!("Draft: {}", self.draft.trim());
+    pub fn new(id: PeerId, kind: ChatKind, title: impl Into<String>) -> Self {
+        Self {
+            id,
+            access_hash: 0,
+            kind,
+            title: title.into(),
+            username: String::new(),
+            photo: None,
+            color: (id.bare().rem_euclid(7)) as i32,
+            verified: false,
+            scam: false,
+            forum: false,
+            protected: false,
+            creator: false,
+            left: false,
+            admin: None,
+            restrictions: Restrictions::default(),
+            default_restrictions: Restrictions::default(),
+            member_count: 0,
+            online_count: 0,
+            full_loaded: false,
+            about: String::new(),
+            invite_link: String::new(),
+            linked_chat: None,
+            slow_mode: 0,
+            members: Vec::new(),
+            commands: Vec::new(),
+            common_chats: 0,
+            auto_delete: 0,
+            listed: false,
+            pinned: false,
+            pin_order: 0,
+            archived: false,
+            muted_until: 0,
+            unread: 0,
+            unread_mark: false,
+            unread_mentions: 0,
+            unread_reactions: 0,
+            read_inbox_max: 0,
+            read_outbox_max: 0,
+            top_message: None,
+            draft: None,
+            topics: Vec::new(),
+            typing: Vec::new(),
+            pinned_messages: Vec::new(),
+            pts: 0,
         }
-        let Some(msg) = self.messages.last() else {
-            return "No messages yet".to_string();
-        };
-        let prefix = if msg.is_outgoing {
-            "You: ".to_string()
-        } else if matches!(
-            self.kind,
-            ChatKind::Group | ChatKind::Supergroup { .. }
-        ) {
-            format!("{}: ", msg.sender_name.split_whitespace().next().unwrap_or(&msg.sender_name))
-        } else {
-            String::new()
-        };
-        let body = if !msg.text.trim().is_empty() {
-            first_line_clean(&msg.text)
-        } else if let Some(att) = &msg.attachment {
-            match att {
-                Attachment::CodeSnippet { filename, language, .. } => {
-                    format!("[Code] {filename} ({language})")
-                }
-                Attachment::PdfDocument { filename, page_count, .. } => {
-                    format!("[PDF] {filename} ({page_count} pp.)")
-                }
-                Attachment::MarkdownArticle { title, .. } => format!("[Article] {title}"),
-                Attachment::VoiceNote { duration_secs, .. } => {
-                    format!("[Voice] 0:{duration_secs:02}")
-                }
-                Attachment::Poll { question, .. } => format!("[Poll] {question}"),
-                Attachment::PhotoCard { title, .. } => format!("[Media] {title}"),
-                Attachment::LinkPreview { title, .. } => format!("[Link] {title}"),
+    }
+
+    pub fn is_muted(&self, now: i64) -> bool {
+        self.muted_until > now
+    }
+
+    pub fn is_group(&self) -> bool {
+        matches!(self.kind, ChatKind::Group | ChatKind::Supergroup)
+    }
+
+    pub fn is_broadcast(&self) -> bool {
+        self.kind == ChatKind::Channel
+    }
+
+    /// When the chat last changed: what it is sorted by.
+    pub fn activity(&self) -> i64 {
+        let message = self.top_message.as_ref().map_or(0, |message| message.date);
+        let draft = self.draft.as_ref().map_or(0, |draft| draft.date);
+        message.max(draft)
+    }
+
+    pub fn has_unread(&self) -> bool {
+        self.unread > 0 || self.unread_mark
+    }
+
+    /// Whether the user may write here.
+    pub fn can_send(&self) -> bool {
+        if self.left && self.kind != ChatKind::Private {
+            return false;
+        }
+        match self.kind {
+            ChatKind::Channel => self.creator || self.admin.is_some_and(|rights| rights.post_messages),
+            ChatKind::Group | ChatKind::Supergroup => {
+                self.creator
+                    || self.admin.is_some()
+                    || !(self.restrictions.send_messages || self.default_restrictions.send_messages)
             }
-        } else {
-            "Attachment".to_string()
-        };
-        format!("{prefix}{body}")
+            _ => true,
+        }
     }
 
-    pub fn last_timestamp(&self) -> String {
-        self.messages
-            .last()
-            .map(|m| m.timestamp.clone())
-            .unwrap_or_else(|| "Now".to_string())
+    pub fn can_pin(&self) -> bool {
+        match self.kind {
+            ChatKind::Private | ChatKind::Bot | ChatKind::Saved => true,
+            ChatKind::Channel => self.creator || self.admin.is_some_and(|rights| rights.edit_messages),
+            _ => {
+                self.creator
+                    || self.admin.is_some_and(|rights| rights.pin_messages)
+                    || !(self.default_restrictions.pin_messages || self.restrictions.pin_messages)
+            }
+        }
     }
 
-    /// Messages filtered by the active forum topic (if any).
-    pub fn visible_messages(&self) -> Vec<&Message> {
-        match self.active_topic_id {
-            Some(topic) => self
-                .messages
-                .iter()
-                .filter(|m| m.topic_id == Some(topic))
-                .collect(),
-            None => self.messages.iter().collect(),
+    pub fn can_change_info(&self) -> bool {
+        self.creator
+            || self.admin.is_some_and(|rights| rights.change_info)
+            || (self.is_group() && !self.default_restrictions.change_info)
+    }
+
+    pub fn can_invite(&self) -> bool {
+        self.creator
+            || self.admin.is_some_and(|rights| rights.invite_users)
+            || (self.is_group() && !self.default_restrictions.invite_users)
+    }
+
+    pub fn can_delete_of_others(&self) -> bool {
+        match self.kind {
+            ChatKind::Private | ChatKind::Bot | ChatKind::Saved => true,
+            _ => self.creator || self.admin.is_some_and(|rights| rights.delete_messages),
         }
     }
 }
 
-fn first_line_clean(input: &str) -> String {
-    let line = input
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty() && !l.starts_with("```"))
-        .unwrap_or("");
-    let cleaned = line
-        .trim_start_matches('#')
-        .trim_start_matches('>')
-        .trim()
-        .replace("**", "")
-        .replace('`', "");
-    if cleaned.chars().count() > 54 {
-        let short: String = cleaned.chars().take(53).collect();
-        format!("{short}…")
-    } else {
-        cleaned
-    }
-}
+// ---------------------------------------------------------------------------------------------
+// Folders, sessions, settings of the account
+// ---------------------------------------------------------------------------------------------
 
-/// Participant in an active Telegram group voice chat / call.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct VoiceParticipant {
-    pub user_id: UserId,
-    pub name: String,
-    pub initials: String,
-    pub avatar_color: u32,
-    pub is_speaking: bool,
-    pub is_muted: bool,
-    pub hand_raised: bool,
-    pub audio_level: f32,
-}
-
-/// Live group voice chat stage state.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct VoiceCallState {
-    pub active: bool,
-    pub chat_id: ChatId,
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Folder {
+    pub id: i32,
     pub title: String,
-    pub elapsed_secs: u32,
-    pub self_muted: bool,
-    pub self_deafened: bool,
-    pub screen_sharing: bool,
-    pub participants: Vec<VoiceParticipant>,
+    pub emoji: String,
+    pub contacts: bool,
+    pub non_contacts: bool,
+    pub groups: bool,
+    pub channels: bool,
+    pub bots: bool,
+    pub exclude_muted: bool,
+    pub exclude_read: bool,
+    pub exclude_archived: bool,
+    pub pinned: Vec<PeerId>,
+    pub include: Vec<PeerId>,
+    pub exclude: Vec<PeerId>,
 }
 
-/// Active transport / backend mode.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ConnectionMode {
-    Disconnected,
-    LocalWorkspace,
-    MtProtoConnecting {
-        dc_id: u8,
-        status: String,
-    },
-    MtProtoLive {
-        dc_id: u8,
-        user_name: String,
-        username: String,
-        phone: String,
-    },
-    TelegramBotApi {
-        bot_token: String,
-        bot_username: String,
-        api_base: String,
-        default_chat_id: String,
-        connected: bool,
-        last_update_id: i64,
-    },
-    MtProtoGateway {
-        endpoint: String,
-        phone_number: String,
-        dc_id: u8,
-        connected: bool,
-    },
+/// The folder of every chat, and the one of the archive.
+pub const FOLDER_ALL: i32 = 0;
+pub const FOLDER_ARCHIVE: i32 = -1;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Session {
+    pub hash: i64,
+    pub current: bool,
+    pub app: String,
+    pub device: String,
+    pub platform: String,
+    pub location: String,
+    pub ip: String,
+    pub active: i64,
 }
 
-impl ConnectionMode {
-    pub fn short_label(&self) -> String {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum PrivacyKey {
+    LastSeen,
+    ProfilePhoto,
+    PhoneNumber,
+    Forwards,
+    Calls,
+    Groups,
+    Bio,
+}
+
+impl PrivacyKey {
+    pub const ALL: [PrivacyKey; 7] = [
+        Self::PhoneNumber,
+        Self::LastSeen,
+        Self::ProfilePhoto,
+        Self::Bio,
+        Self::Forwards,
+        Self::Calls,
+        Self::Groups,
+    ];
+
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Disconnected => "Sign in to Telegram".to_string(),
-            Self::LocalWorkspace => "Demo Mode (Offline)".to_string(),
-            Self::MtProtoConnecting { dc_id, status } => {
-                format!("DC{dc_id} · {status}")
-            }
-            Self::MtProtoLive {
-                dc_id,
-                user_name,
-                username,
-                ..
-            } => {
-                if !username.is_empty() {
-                    format!("Telegram DC{dc_id} · @{username}")
-                } else {
-                    format!("Telegram DC{dc_id} · {user_name}")
-                }
-            }
-            Self::TelegramBotApi {
-                bot_username,
-                connected,
-                ..
-            } => {
-                if *connected {
-                    format!("Bot API · @{bot_username}")
-                } else {
-                    "Bot API (Disconnected)".to_string()
-                }
-            }
-            Self::MtProtoGateway {
-                dc_id, connected, ..
-            } => {
-                if *connected {
-                    format!("MTProto DC{dc_id} · Live")
-                } else {
-                    format!("MTProto DC{dc_id} (Standby)")
-                }
-            }
-        }
-    }
-
-    pub fn is_live_connected(&self) -> bool {
-        matches!(
-            self,
-            Self::MtProtoLive { .. }
-                | Self::TelegramBotApi {
-                    connected: true,
-                    ..
-                }
-                | Self::MtProtoGateway {
-                    connected: true,
-                    ..
-                }
-        )
-    }
-}
-
-/// Telemetry log entry shown in the Activity & Network TreeDataGrid.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ActivityEvent {
-    pub id: u64,
-    pub timestamp: String,
-    pub protocol: String,
-    pub category: String,
-    pub summary: String,
-    pub latency_ms: u32,
-    pub status: String,
-}
-
-/// A search hit across chats, messages, code snippets, and PDFs.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SearchResult {
-    pub chat_id: ChatId,
-    pub chat_title: String,
-    pub message_id: MessageId,
-    pub sender_name: String,
-    pub snippet: String,
-    pub kind_badge: String,
-    pub timestamp: String,
-}
-
-/// Categorized shared artifact for the Chat Inspector TreeDataGrid.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ArtifactKind {
-    Pdf,
-    Code,
-    Article,
-    Voice,
-    Poll,
-    Media,
-    Link,
-    Pinned,
-}
-
-impl ArtifactKind {
-    pub fn category_name(&self) -> &'static str {
-        match self {
-            Self::Pdf => "PDF Documents",
-            Self::Code => "Code Snippets",
-            Self::Article => "Markdown Notes & Articles",
-            Self::Voice => "Voice Messages",
-            Self::Poll => "Polls & Quizzes",
-            Self::Media => "Shared Media",
-            Self::Link => "Shared Links",
-            Self::Pinned => "Pinned Messages",
+            Self::LastSeen => "Last seen and online",
+            Self::ProfilePhoto => "Profile photo",
+            Self::PhoneNumber => "Phone number",
+            Self::Forwards => "Forwarded messages",
+            Self::Calls => "Calls",
+            Self::Groups => "Groups and channels",
+            Self::Bio => "Bio",
         }
     }
 }
 
-/// A shared item extracted from a chat for quick opening in FerroDock tabs.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SharedArtifact {
-    pub id: String,
-    pub chat_id: ChatId,
-    pub message_id: MessageId,
-    pub kind: ArtifactKind,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PrivacyRule {
+    #[default]
+    Everybody,
+    Contacts,
+    Nobody,
+}
+
+impl PrivacyRule {
+    pub const ALL: [PrivacyRule; 3] = [Self::Everybody, Self::Contacts, Self::Nobody];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Everybody => "Everybody",
+            Self::Contacts => "My contacts",
+            Self::Nobody => "Nobody",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StickerSet {
+    pub id: i64,
+    pub access_hash: i64,
     pub title: String,
-    pub subtitle: String,
-    pub timestamp: String,
+    pub short_name: String,
+    pub count: i32,
+    pub stickers: Vec<Document>,
+    pub loaded: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Story {
+    pub id: i32,
+    pub date: i64,
+    pub expires: i64,
+    pub caption: RichText,
+    pub media: Option<Media>,
+    pub seen: bool,
+    pub views: i32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PeerStories {
+    pub peer: PeerId,
+    pub stories: Vec<Story>,
+}
+
+impl PeerStories {
+    pub fn all_seen(&self) -> bool {
+        self.stories.iter().all(|story| story.seen)
+    }
+}
+
+/// The loaded part of the history of a chat.
+#[derive(Clone, Debug, Default)]
+pub struct Thread {
+    pub messages: BTreeMap<MessageId, MessageRef>,
+    /// The start of the history is not loaded.
+    pub has_older: bool,
+    /// The newest messages are not loaded (the history was opened at an old message).
+    pub has_newer: bool,
+    pub loaded: bool,
+    pub loading: bool,
+}
+
+impl Thread {
+    pub fn newest(&self) -> Option<&MessageRef> {
+        self.messages.values().next_back()
+    }
+
+    pub fn oldest(&self) -> Option<&MessageRef> {
+        self.messages.values().next()
+    }
+}
+
+/// The letters shown in place of a picture.
+pub fn initials(name: &str) -> String {
+    let mut letters = name
+        .split_whitespace()
+        .filter_map(|word| word.chars().find(|ch| ch.is_alphanumeric()))
+        .flat_map(char::to_uppercase);
+    match (letters.next(), letters.next_back()) {
+        (Some(first), Some(last)) => format!("{first}{last}"),
+        (Some(first), None) => first.to_string(),
+        _ => name.chars().next().map(String::from).unwrap_or_default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peer_ids_keep_their_kind_and_number() {
+        for id in [1, 777_000, 8_500_000_000] {
+            assert_eq!((PeerKind::User, id), (PeerId::user(id).kind(), PeerId::user(id).bare()));
+            assert_eq!((PeerKind::Group, id), (PeerId::group(id).kind(), PeerId::group(id).bare()));
+            assert_eq!((PeerKind::Channel, id), (PeerId::channel(id).kind(), PeerId::channel(id).bare()));
+        }
+    }
+
+    #[test]
+    fn pending_messages_lie_between_those_of_the_server() {
+        let last = MessageId::server(41);
+        let pending = last.pending_after(1);
+        assert!(last < pending && pending < MessageId::server(42));
+        assert!(pending < last.pending_after(2));
+        assert_eq!(Some(41), last.server_id());
+        assert_eq!(None, pending.server_id());
+        assert_eq!(last.pending_after(3), pending.pending_after(3));
+    }
+
+    #[test]
+    fn a_summary_names_the_media_or_shows_the_text() {
+        let mut message = Message::new(MessageId::server(1), PeerId::user(5), 0);
+        message.body.text = "first\nsecond".into();
+        assert_eq!("first second", message.summary());
+        message.media = Some(Media::Dice { emoji: "🎲".into(), value: 4 });
+        message.body.text.clear();
+        assert_eq!("🎲", message.summary());
+        message.service = Some("Ada joined the group".into());
+        assert_eq!("Ada joined the group", message.summary());
+    }
+
+    #[test]
+    fn files_open_in_the_matching_preview() {
+        let document = |name: &str, mime: &str| Document {
+            id: 1,
+            file: FileRef::memory("k", vec![0u8]),
+            name: name.into(),
+            mime: mime.into(),
+            width: 0,
+            height: 0,
+            duration: 0.0,
+            thumb: None,
+            kind: DocumentKind::File,
+            spoiler: false,
+        };
+        assert_eq!(PreviewKind::Code, document("main.rs", "").preview_kind());
+        assert_eq!(PreviewKind::Pdf, document("Report.PDF", "").preview_kind());
+        assert_eq!(PreviewKind::Markdown, document("README.md", "text/markdown").preview_kind());
+        assert_eq!(PreviewKind::None, document("archive.zip", "application/zip").preview_kind());
+        assert_eq!("zip", document("archive.zip", "").extension());
+    }
+
+    #[test]
+    fn initials_take_the_first_and_last_word() {
+        assert_eq!("AL", initials("Ada King Lovelace"));
+        assert_eq!("F", initials("Ferro"));
+        assert_eq!("", initials(""));
+    }
 }

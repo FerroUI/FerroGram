@@ -1,12 +1,14 @@
-//! Pure-Rust Telegram domain model, workspace store, search engine, embedded sample PDFs,
-//! and live Telegram Bot API / MTProto gateway protocol support.
+//! The domain of the client: the model, the store and its rules, formatted text, local time, and
+//! the demo workspace.
 
+pub mod art;
+pub mod demo;
+pub mod emoji;
 pub mod model;
 pub mod sample_pdfs;
-pub mod seed;
 pub mod store;
-pub mod transport;
+pub mod text;
+pub mod time;
 
 pub use model::*;
-pub use store::TelegramWorkspace;
-pub use transport::{BotApiClient, HttpMethod, HttpRequest, HttpResponse};
+pub use store::{presence_text, thread_rows, LoadedPart, Row, Store};

@@ -1,1166 +1,1041 @@
-//! Complete mutable Telegram workspace state & operations engine.
+//! Everything the client knows about the account, and the rules by which it changes.
+//!
+//! The service and the demo workspace change it through the same functions, so what the views show
+//! after an update does not depend on where the update came from.
 
 use crate::model::*;
-use crate::sample_pdfs::progpu_architecture_pdf;
-use crate::seed::{
-    initial_activity_events, initial_chats, initial_folders, initial_users, initial_voice_call,
-    FOLDER_ALL, FOLDER_ARCHIVED, FOLDER_DIRECT,
-};
-use crate::transport::TgUpdate;
+use crate::time;
+use std::collections::{BTreeMap, HashMap};
 
-/// Complete state of a FerroGram Telegram session.
-#[derive(Clone, Debug)]
-pub struct TelegramWorkspace {
-    pub current_user: User,
-    pub users: Vec<User>,
-    pub folders: Vec<ChatFolder>,
-    pub chats: Vec<Chat>,
-    pub active_folder_id: FolderId,
-    pub active_chat_id: ChatId,
-    pub voice_call: VoiceCallState,
-    pub connection_mode: ConnectionMode,
-    pub activity_log: Vec<ActivityEvent>,
-    next_message_id: u64,
-    next_chat_id: u64,
-    next_event_id: u64,
-    clock_minute: u32,
+/// Where loaded messages lie relative to what a thread holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadedPart {
+    /// The end of the history: replaces what is loaded.
+    Latest { complete: bool },
+    /// A part around an old message: replaces what is loaded.
+    Around { has_older: bool, has_newer: bool },
+    Older { complete: bool },
+    Newer { complete: bool },
 }
 
-impl Default for TelegramWorkspace {
-    fn default() -> Self {
-        Self::new()
-    }
+#[derive(Default)]
+pub struct Store {
+    pub me: i64,
+    pub users: HashMap<i64, User>,
+    pub chats: HashMap<PeerId, Chat>,
+    pub threads: HashMap<ThreadKey, Thread>,
+    pub scheduled: HashMap<PeerId, Vec<MessageRef>>,
+    pub folders: Vec<Folder>,
+    pub contacts: Vec<i64>,
+    pub blocked: Vec<i64>,
+    pub sessions: Vec<Session>,
+    pub privacy: BTreeMap<PrivacyKey, PrivacyRule>,
+    pub sticker_sets: Vec<StickerSet>,
+    pub recent_stickers: Vec<Document>,
+    pub saved_gifs: Vec<Document>,
+    pub stories: Vec<PeerStories>,
+    /// Every chat of the list is loaded.
+    pub list_complete: bool,
+    pub list_loading: bool,
 }
 
-impl TelegramWorkspace {
-    /// Creates a freshly seeded demo workspace (enabled only via the Settings -> Demo Mode switch).
-    pub fn new() -> Self {
-        let users = initial_users();
-        let current_user = users[0].clone();
-        let folders = initial_folders();
-        let chats = initial_chats();
-        let activity_log = initial_activity_events();
-        let voice_call = initial_voice_call();
-        Self {
-            current_user,
-            users,
-            folders,
-            chats,
-            active_folder_id: FOLDER_ALL,
-            active_chat_id: ChatId(1001),
-            voice_call,
-            connection_mode: ConnectionMode::LocalWorkspace,
-            activity_log,
-            next_message_id: 200_000,
-            next_chat_id: 2_000,
-            next_event_id: 100,
-            clock_minute: 31,
+impl Store {
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn self_peer(&self) -> PeerId {
+        PeerId::user(self.me)
+    }
+
+    pub fn self_user(&self) -> Option<&User> {
+        self.users.get(&self.me)
+    }
+
+    // ---- Peers ------------------------------------------------------------------------------
+
+    /// Takes a user from the server. What a partial user lacks stays as it was known.
+    pub fn upsert_user(&mut self, mut user: User) {
+        if let Some(known) = self.users.get(&user.id) {
+            if user.min {
+                let mut merged = known.clone();
+                if known.min {
+                    merged = user.clone();
+                } else if merged.photo.is_none() {
+                    merged.photo = user.photo.take();
+                }
+                user = merged;
+            } else {
+                user.bio = known.bio.clone();
+                user.commands = if user.commands.is_empty() { known.commands.clone() } else { user.commands };
+                user.is_blocked = known.is_blocked;
+                if user.access_hash == 0 {
+                    user.access_hash = known.access_hash;
+                }
+            }
+        }
+        if user.is_self {
+            self.me = user.id;
+        }
+        let peer = user.peer();
+        if let Some(chat) = self.chats.get_mut(&peer) {
+            apply_user_to_chat(&user, chat);
+        }
+        self.users.insert(user.id, user);
+    }
+
+    /// Takes a group or a channel from the server and keeps its place in the list, its members and
+    /// the rest of what only other answers say.
+    pub fn upsert_chat(&mut self, chat: Chat, partial: bool) {
+        match self.chats.get_mut(&chat.id) {
+            None => {
+                self.chats.insert(chat.id, chat);
+            }
+            Some(known) => {
+                known.title = chat.title;
+                known.username = chat.username;
+                known.photo = chat.photo;
+                known.verified = chat.verified;
+                known.scam = chat.scam;
+                known.forum = chat.forum;
+                known.protected = chat.protected;
+                known.kind = chat.kind;
+                known.color = chat.color;
+                if !partial {
+                    if chat.access_hash != 0 {
+                        known.access_hash = chat.access_hash;
+                    }
+                    known.creator = chat.creator;
+                    known.left = chat.left;
+                    known.admin = chat.admin;
+                    known.restrictions = chat.restrictions;
+                    known.default_restrictions = chat.default_restrictions;
+                    if chat.member_count > 0 {
+                        known.member_count = chat.member_count;
+                    }
+                }
+            }
         }
     }
 
-    /// Creates a clean, empty real-Telegram workspace with zero seeded demo data.
-    /// Populated exclusively from live Telegram MTProto 2.0 dialogs, messages, and contacts.
-    pub fn new_live_empty() -> Self {
-        Self {
-            current_user: User {
-                id: UserId(0),
-                first_name: "Telegram".to_string(),
-                last_name: "User".to_string(),
-                username: String::new(),
-                phone: String::new(),
-                bio: String::new(),
-                avatar_color: 0xFF2AABEE,
-                initials: "TG".to_string(),
-                presence: PeerPresence::Recently,
-                is_verified: false,
-                is_premium: false,
-                is_bot: false,
-                has_story: false,
-                mutual_groups: 0,
-            },
-            users: Vec::new(),
-            folders: vec![
-                ChatFolder {
-                    id: FOLDER_ALL,
-                    name: "All Chats".to_string(),
-                    badge: "ALL".to_string(),
-                    include_archived: false,
-                },
-                ChatFolder {
-                    id: FOLDER_ARCHIVED,
-                    name: "Archived".to_string(),
-                    badge: "ARC".to_string(),
-                    include_archived: true,
-                },
-            ],
-            chats: Vec::new(),
-            active_folder_id: FOLDER_ALL,
-            active_chat_id: ChatId(0),
-            voice_call: VoiceCallState {
-                active: false,
-                chat_id: ChatId(0),
-                title: "Voice Stage".to_string(),
-                elapsed_secs: 0,
-                self_muted: true,
-                self_deafened: false,
-                screen_sharing: false,
-                participants: Vec::new(),
-            },
-            connection_mode: ConnectionMode::Disconnected,
-            activity_log: Vec::new(),
-            next_message_id: 1,
-            next_chat_id: 1,
-            next_event_id: 1,
-            clock_minute: 0,
+    /// The chat with a user, made when it was not in the list.
+    pub fn ensure_private_chat(&mut self, id: i64) -> PeerId {
+        let peer = PeerId::user(id);
+        if !self.chats.contains_key(&peer) {
+            let mut chat = Chat::new(peer, ChatKind::Private, format!("User {id}"));
+            if let Some(user) = self.users.get(&id) {
+                apply_user_to_chat(user, &mut chat);
+            }
+            self.chats.insert(peer, chat);
+        }
+        peer
+    }
+
+    pub fn peer_name(&self, peer: PeerId) -> String {
+        if peer.is_user() {
+            if let Some(user) = self.users.get(&peer.bare()) {
+                return user.name();
+            }
+        }
+        self.chats.get(&peer).map_or_else(String::new, |chat| chat.title.clone())
+    }
+
+    pub fn peer_photo(&self, peer: PeerId) -> Option<PeerPhoto> {
+        if peer.is_user() {
+            if let Some(user) = self.users.get(&peer.bare()) {
+                return user.photo.clone();
+            }
+        }
+        self.chats.get(&peer).and_then(|chat| chat.photo.clone())
+    }
+
+    pub fn peer_color(&self, peer: PeerId) -> i32 {
+        if peer.is_user() {
+            if let Some(user) = self.users.get(&peer.bare()) {
+                return user.color;
+            }
+        }
+        self.chats.get(&peer).map_or((peer.bare().rem_euclid(7)) as i32, |chat| chat.color)
+    }
+
+    /// The peer with a public name.
+    pub fn find_username(&self, name: &str) -> Option<PeerId> {
+        let name = name.trim_start_matches('@');
+        if name.is_empty() {
+            return None;
+        }
+        self.users
+            .values()
+            .find(|user| user.username.eq_ignore_ascii_case(name))
+            .map(User::peer)
+            .or_else(|| {
+                self.chats.values().find(|chat| chat.username.eq_ignore_ascii_case(name)).map(|chat| chat.id)
+            })
+    }
+
+    // ---- The list ---------------------------------------------------------------------------
+
+    fn in_folder(&self, chat: &Chat, folder: i32, now: i64) -> bool {
+        match folder {
+            FOLDER_ALL => !chat.archived,
+            FOLDER_ARCHIVE => chat.archived,
+            id => self.folders.iter().find(|folder| folder.id == id).is_some_and(|folder| {
+                self.folder_has(folder, chat, now)
+            }),
         }
     }
 
-    fn next_timestamp(&mut self) -> String {
-        let hour = 17 + (self.clock_minute / 60) % 7;
-        let minute = self.clock_minute % 60;
-        self.clock_minute += 1;
-        format!("{hour:02}:{minute:02}")
-    }
-
-    pub fn push_event(
-        &mut self,
-        protocol: impl Into<String>,
-        category: impl Into<String>,
-        summary: impl Into<String>,
-        latency_ms: u32,
-        status: impl Into<String>,
-    ) {
-        self.next_event_id += 1;
-        let ts = format!("17:{:02}:{:02}", (30 + self.next_event_id / 60) % 60, self.next_event_id % 60);
-        self.activity_log.insert(
-            0,
-            ActivityEvent {
-                id: self.next_event_id,
-                timestamp: ts,
-                protocol: protocol.into(),
-                category: category.into(),
-                summary: summary.into(),
-                latency_ms,
-                status: status.into(),
-            },
-        );
-        if self.activity_log.len() > 200 {
-            self.activity_log.truncate(200);
+    fn folder_has(&self, folder: &Folder, chat: &Chat, now: i64) -> bool {
+        if folder.exclude.contains(&chat.id) {
+            return false;
+        }
+        if folder.pinned.contains(&chat.id) || folder.include.contains(&chat.id) {
+            return true;
+        }
+        if folder.exclude_archived && chat.archived
+            || folder.exclude_muted && chat.is_muted(now) && chat.unread_mentions == 0
+            || folder.exclude_read && !chat.has_unread()
+        {
+            return false;
+        }
+        match chat.kind {
+            ChatKind::Bot => folder.bots,
+            ChatKind::Group | ChatKind::Supergroup => folder.groups,
+            ChatKind::Channel => folder.channels,
+            ChatKind::Saved => folder.contacts,
+            ChatKind::Private => {
+                let contact = self.users.get(&chat.id.bare()).is_some_and(|user| user.is_contact);
+                if contact {
+                    folder.contacts
+                } else {
+                    folder.non_contacts
+                }
+            }
         }
     }
 
-    /// Returns total unread message count across non-archived chats.
-    pub fn total_unread(&self) -> u32 {
+    /// The chats of a folder in the order of the list.
+    pub fn chat_list(&self, folder: i32, now: i64) -> Vec<PeerId> {
+        let order: Option<&Folder> = self.folders.iter().find(|f| f.id == folder && folder > 0);
+        let mut rows: Vec<(u8, i64, PeerId)> = self
+            .chats
+            .values()
+            .filter(|chat| chat.listed && self.in_folder(chat, folder, now))
+            .map(|chat| {
+                let pin = match order {
+                    Some(folder) => folder.pinned.iter().position(|&id| id == chat.id).map(|place| place as i64),
+                    None => chat.pinned.then_some(chat.pin_order as i64),
+                };
+                match pin {
+                    Some(place) => (0, place, chat.id),
+                    None => (1, -chat.activity(), chat.id),
+                }
+            })
+            .collect();
+        rows.sort_unstable();
+        rows.into_iter().map(|(_, _, id)| id).collect()
+    }
+
+    pub fn is_pinned_in(&self, chat: &Chat, folder: i32) -> bool {
+        if folder > 0 {
+            self.folders.iter().any(|f| f.id == folder && f.pinned.contains(&chat.id))
+        } else {
+            chat.pinned
+        }
+    }
+
+    /// The chats with unread messages of a folder, and whether one of them is not muted.
+    pub fn folder_unread(&self, folder: i32, now: i64) -> (usize, bool) {
+        let mut count = 0;
+        let mut loud = false;
+        for chat in self.chats.values() {
+            if chat.listed && chat.has_unread() && self.in_folder(chat, folder, now) {
+                count += 1;
+                loud |= !chat.is_muted(now) || chat.unread_mentions > 0;
+            }
+        }
+        (count, loud)
+    }
+
+    /// The unread messages of the chats that are not muted, for the title of the window.
+    pub fn total_unread(&self, now: i64) -> i32 {
         self.chats
-            .iter()
-            .filter(|c| !c.is_archived)
-            .map(|c| c.unread_count)
+            .values()
+            .filter(|chat| chat.listed && !chat.archived && !chat.is_muted(now))
+            .map(|chat| chat.unread.max(i32::from(chat.unread_mark)))
             .sum()
     }
 
-    /// Looks up a chat by ID.
-    pub fn chat(&self, id: ChatId) -> Option<&Chat> {
-        self.chats.iter().find(|c| c.id == id)
+    // ---- Messages ---------------------------------------------------------------------------
+
+    pub fn thread(&self, key: ThreadKey) -> Option<&Thread> {
+        self.threads.get(&key)
     }
 
-    /// Mutable lookup of a chat by ID.
-    pub fn chat_mut(&mut self, id: ChatId) -> Option<&mut Chat> {
-        self.chats.iter_mut().find(|c| c.id == id)
-    }
-
-    /// Returns chats matching a folder and optional filter query, pinned first.
-    pub fn filtered_chats(&self, folder_id: FolderId, query: &str) -> Vec<&Chat> {
-        let q = query.trim().to_ascii_lowercase();
-        let include_archived = self
-            .folders
+    pub fn message(&self, peer: PeerId, id: MessageId) -> Option<MessageRef> {
+        self.threads
             .iter()
-            .find(|f| f.id == folder_id)
-            .is_some_and(|f| f.include_archived);
-
-        let mut list: Vec<&Chat> = self
-            .chats
-            .iter()
-            .filter(|chat| {
-                if include_archived {
-                    chat.is_archived
-                } else {
-                    !chat.is_archived
-                        && (folder_id == FOLDER_ALL || chat.folder_ids.contains(&folder_id))
-                }
+            .filter(|(key, _)| key.peer == peer)
+            .find_map(|(_, thread)| thread.messages.get(&id).cloned())
+            .or_else(|| {
+                let chat = self.chats.get(&peer)?;
+                chat.top_message
+                    .iter()
+                    .chain(&chat.pinned_messages)
+                    .find(|message| message.id == id)
+                    .cloned()
             })
-            .filter(|chat| {
-                if q.is_empty() {
-                    return true;
-                }
-                chat.title.to_ascii_lowercase().contains(&q)
-                    || chat.username.to_ascii_lowercase().contains(&q)
-                    || chat.last_preview().to_ascii_lowercase().contains(&q)
-                    || chat
-                        .topics
-                        .iter()
-                        .any(|t| t.title.to_ascii_lowercase().contains(&q))
+    }
+
+    /// Puts a loaded part of the history in its place.
+    pub fn load(&mut self, key: ThreadKey, messages: Vec<Message>, part: LoadedPart) {
+        let thread = self.threads.entry(key).or_default();
+        thread.loading = false;
+        thread.loaded = true;
+        match part {
+            LoadedPart::Latest { complete } => {
+                // What is being sent is known only here.
+                thread.messages.retain(|id, _| id.server_id().is_none());
+                thread.has_older = !complete;
+                thread.has_newer = false;
+            }
+            LoadedPart::Around { has_older, has_newer } => {
+                thread.messages.clear();
+                thread.has_older = has_older;
+                thread.has_newer = has_newer;
+            }
+            LoadedPart::Older { complete } => thread.has_older = !complete,
+            LoadedPart::Newer { complete } => thread.has_newer = !complete,
+        }
+        for message in messages {
+            thread.messages.insert(message.id, MessageRef::new(message));
+        }
+        self.link_replies(key);
+    }
+
+    /// Fills in who and what replies answer, from the messages that are loaded.
+    fn link_replies(&mut self, key: ThreadKey) {
+        let Some(thread) = self.threads.get(&key) else { return };
+        let open: Vec<(MessageId, MessageId)> = thread
+            .messages
+            .values()
+            .filter_map(|message| {
+                let reply = message.reply.as_ref()?;
+                (reply.sender.is_empty() && reply.peer.is_none()).then_some((message.id, reply.message))
             })
             .collect();
-
-        list.sort_by(|a, b| {
-            b.is_pinned
-                .cmp(&a.is_pinned)
-                .then_with(|| b.unread_count.cmp(&a.unread_count))
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        list
-    }
-
-    /// Selects a chat, clears its unread count, and optionally selects a forum topic.
-    pub fn select_chat(&mut self, chat_id: ChatId, topic_id: Option<TopicId>) {
-        self.active_chat_id = chat_id;
-        if let Some(chat) = self.chat_mut(chat_id) {
-            chat.active_topic_id = topic_id;
-            chat.unread_count = 0;
-            chat.unread_mentions = 0;
-            if let Some(tid) = topic_id {
-                if let Some(topic) = chat.topics.iter_mut().find(|t| t.id == tid) {
-                    topic.unread_count = 0;
+        for (id, target) in open {
+            let Some(found) = self.message(key.peer, target) else { continue };
+            let (sender, excerpt) = (self.sender_name(&found), found.summary());
+            self.update_message(key.peer, id, |message| {
+                if let Some(reply) = &mut message.reply {
+                    reply.sender = sender.clone();
+                    reply.excerpt = excerpt.clone();
                 }
-            }
-        }
-    }
-
-    /// Persists an unsent draft message for a chat.
-    pub fn set_draft(&mut self, chat_id: ChatId, draft: String) {
-        if let Some(chat) = self.chat_mut(chat_id) {
-            chat.draft = draft;
-        }
-    }
-
-    /// Sends a new outgoing text/Markdown message (with optional reply, attachment, or schedule).
-    pub fn send_message(
-        &mut self,
-        chat_id: ChatId,
-        text: String,
-        reply_to: Option<ReplyPreview>,
-        attachment: Option<Attachment>,
-        scheduled_label: Option<String>,
-    ) -> Option<MessageId> {
-        let trimmed = text.trim().to_string();
-        if trimmed.is_empty() && attachment.is_none() {
-            return None;
-        }
-        let timestamp = self.next_timestamp();
-        self.next_message_id += 1;
-        let msg_id = MessageId(self.next_message_id);
-
-        let (topic_id, chat_kind, chat_title) = {
-            let chat = self.chat(chat_id)?;
-            (chat.active_topic_id, chat.kind.clone(), chat.title.clone())
-        };
-
-        let status = match scheduled_label {
-            Some(when) => DeliveryStatus::Scheduled(when),
-            None => DeliveryStatus::Read,
-        };
-
-        let msg = Message {
-            id: msg_id,
-            chat_id,
-            topic_id,
-            sender_id: self.current_user.id,
-            sender_name: self.current_user.full_name(),
-            sender_color: self.current_user.avatar_color,
-            is_outgoing: true,
-            timestamp: timestamp.clone(),
-            text: trimmed.clone(),
-            reply_to,
-            forwarded_from: None,
-            attachment,
-            reactions: vec![],
-            inline_keyboard: vec![],
-            status,
-            edited: false,
-            pinned: false,
-            views: matches!(chat_kind, ChatKind::Channel).then_some(1),
-        };
-
-        if let Some(chat) = self.chat_mut(chat_id) {
-            chat.messages.push(msg);
-            chat.draft.clear();
-            if let Some(tid) = topic_id {
-                if let Some(topic) = chat.topics.iter_mut().find(|t| t.id == tid) {
-                    topic.last_message_preview = trimmed.chars().take(48).collect();
-                    topic.last_timestamp = timestamp;
-                }
-            }
-        }
-
-        self.push_event(
-            "Telegram",
-            "Message",
-            format!("Sent message to {chat_title}"),
-            8,
-            "SENT",
-        );
-
-        // If sent to @FerroBot or starts with a slash command, produce an instant smart bot reply.
-        if matches!(chat_kind, ChatKind::Bot) || trimmed.starts_with('/') {
-            self.handle_bot_command(chat_id, &trimmed);
-        }
-
-        Some(msg_id)
-    }
-
-    /// Handles built-in interactive bot slash commands and callback buttons.
-    pub fn handle_bot_command(&mut self, chat_id: ChatId, command: &str) {
-        let cmd = command.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
-        let (reply_text, attachment, keyboard) = match cmd.as_str() {
-            "/start" | "/help" => (
-                "**@FerroBot Commands**\n\n- `/code` — Generate a syntax-highlighted Rust snippet for **FerroText**\n- `/pdf` — Deliver a fresh multi-page **ProGPU** PDF report\n- `/poll` — Create a live interactive poll\n- `/stats` — Show live workspace metrics\n- `/ping` — Check ProGPU & transport latency".to_string(),
-                None,
-                vec![vec![
-                    InlineButton { text: "🦀 /code".to_string(), callback_data: "bot:gen_code".to_string(), accent: true },
-                    InlineButton { text: "/pdf".to_string(), callback_data: "bot:send_pdf".to_string(), accent: false },
-                    InlineButton { text: "/stats".to_string(), callback_data: "bot:stats".to_string(), accent: false },
-                ]],
-            ),
-            "/code" | "bot:gen_code" => (
-                "Generated a ready-to-edit **Declarative RSX Component** snippet — click **Open IDE** to customize it!".to_string(),
-                Some(Attachment::CodeSnippet {
-                    id: format!("bot-code-{}", self.next_message_id),
-                    filename: "bot_component.rs".to_string(),
-                    language: "rust".to_string(),
-                    code: r##"use ferroui_view::prelude::*;
-
-#[component(rerender)]
-pub fn StatusBadge(label: String, online: bool) -> Element {
-    let color = if online { "#22C55E" } else { "#94A3B8" };
-    rsx! {
-        Border { corner_radius: 10.0, background: color, padding: (8.0, 3.0),
-            TextBlock { text: label, foreground: "White", font_size: 11.0 }
-        }
-    }
-}
-"##
-                    .to_string(),
-                    description: "Generated by @FerroBot for FerroText".to_string(),
-                }),
-                vec![],
-            ),
-            "/pdf" | "bot:send_pdf" => {
-                let pdf = progpu_architecture_pdf();
-                (
-                    "Attached a live **3-page PDF 1.4 Architecture Report** — click **View** to inspect vector pages, outline bookmarks, and full-text search!".to_string(),
-                    Some(Attachment::PdfDocument {
-                        id: format!("bot-pdf-{}", self.next_message_id),
-                        title: pdf.title,
-                        filename: pdf.filename,
-                        page_count: pdf.page_count,
-                        size_kb: ((pdf.bytes.len() / 1024).max(1)) as u32,
-                        author: "FerroBot Generator".to_string(),
-                        bytes: pdf.bytes,
-                    }),
-                    vec![],
-                )
-            }
-            "/poll" | "bot:poll" => (
-                "Created an instant interactive poll:".to_string(),
-                Some(Attachment::Poll {
-                    id: format!("bot-poll-{}", self.next_message_id),
-                    question: "Favorite FerroGram Workspace Preset?".to_string(),
-                    options: vec![
-                        PollOption { text: "Telegram Classic (Spacious 2-Pane)".to_string(), votes: 14, chosen_by_me: false },
-                        PollOption { text: "Split IDE (Chat + FerroText)".to_string(), votes: 11, chosen_by_me: false },
-                        PollOption { text: "Document & PDF Studio".to_string(), votes: 7, chosen_by_me: false },
-                        PollOption { text: "Focus Mode (Pinned Auto-Hide Tools)".to_string(), votes: 5, chosen_by_me: false },
-                    ],
-                    is_anonymous: false,
-                    allows_multiple: false,
-                    is_quiz: false,
-                    correct_option: None,
-                    explanation: None,
-                    closed: false,
-                }),
-                vec![],
-            ),
-            "/stats" | "bot:stats" => {
-                let total_msgs: usize = self.chats.iter().map(|c| c.messages.len()).sum();
-                let total_chats = self.chats.len();
-                let total_contacts = self.users.len();
-                (
-                    format!(
-                        "### FerroGram Telemetry\n\n| Metric | Value |\n| :--- | ---: |\n| Conversations | **{total_chats}** |\n| Indexed Messages | **{total_msgs}** |\n| Contacts & Bots | **{total_contacts}** |\n| Unread Counter | **{}** |\n| Transport | `{}` |",
-                        self.total_unread(),
-                        self.connection_mode.short_label(),
-                    ),
-                    None,
-                    vec![],
-                )
-            }
-            "/ping" => (
-                "**Pong!** ProGPU command pipeline active · local dispatch `< 1 ms`.".to_string(),
-                None,
-                vec![],
-            ),
-            _ => {
-                if !matches!(self.chat(chat_id).map(|c| &c.kind), Some(ChatKind::Bot)) {
-                    return;
-                }
-                (
-                    format!(
-                        "Received: *\"{command}\"*. Use `/help`, `/code`, `/pdf`, `/poll`, or `/stats` — or click a quick button below!"
-                    ),
-                    None,
-                    vec![vec![
-                        InlineButton { text: "🦀 Generate Code".to_string(), callback_data: "bot:gen_code".to_string(), accent: true },
-                        InlineButton { text: "★ Workspace Stats".to_string(), callback_data: "bot:stats".to_string(), accent: false },
-                    ]],
-                )
-            }
-        };
-
-        let ts = self.next_timestamp();
-        self.next_message_id += 1;
-        let msg_id = MessageId(self.next_message_id);
-        let topic_id = self.chat(chat_id).and_then(|c| c.active_topic_id);
-
-        if let Some(chat) = self.chat_mut(chat_id) {
-            chat.messages.push(Message {
-                id: msg_id,
-                chat_id,
-                topic_id,
-                sender_id: UserId(7),
-                sender_name: "FerroBot".to_string(),
-                sender_color: 0xFF06B6D4,
-                is_outgoing: false,
-                timestamp: ts,
-                text: reply_text,
-                reply_to: None,
-                forwarded_from: None,
-                attachment,
-                reactions: vec![],
-                inline_keyboard: keyboard,
-                status: DeliveryStatus::Read,
-                edited: false,
-                pinned: false,
-                views: None,
             });
         }
-        self.push_event("BotAPI", "Reply", format!("@FerroBot handled {cmd}"), 3, "OK");
     }
 
-    /// Edits the text of an existing message.
-    pub fn edit_message(&mut self, chat_id: ChatId, message_id: MessageId, new_text: String) -> bool {
-        let trimmed = new_text.trim().to_string();
-        if trimmed.is_empty() {
-            return false;
+    pub fn sender_name(&self, message: &Message) -> String {
+        if !message.sender_name.is_empty() {
+            return message.sender_name.clone();
         }
-        if let Some(chat) = self.chat_mut(chat_id) {
-            if let Some(msg) = chat.messages.iter_mut().find(|m| m.id == message_id) {
-                msg.text = trimmed;
-                msg.edited = true;
-                self.push_event("Telegram", "Edit", format!("Edited message #{}", message_id.0), 4, "OK");
-                return true;
-            }
-        }
-        false
-    }
-
-    /// Deletes a message from a chat.
-    pub fn delete_message(&mut self, chat_id: ChatId, message_id: MessageId) -> bool {
-        if let Some(chat) = self.chat_mut(chat_id) {
-            let before = chat.messages.len();
-            chat.messages.retain(|m| m.id != message_id);
-            if chat.pinned_message_id == Some(message_id) {
-                chat.pinned_message_id = None;
-            }
-            if chat.messages.len() < before {
-                self.push_event("Telegram", "Delete", format!("Deleted message #{}", message_id.0), 2, "OK");
-                return true;
-            }
-        }
-        false
-    }
-
-    /// Pins or unpins a message in a chat.
-    pub fn toggle_pin_message(&mut self, chat_id: ChatId, message_id: MessageId) -> bool {
-        if let Some(chat) = self.chat_mut(chat_id) {
-            let mut now_pinned = false;
-            for msg in &mut chat.messages {
-                if msg.id == message_id {
-                    msg.pinned = !msg.pinned;
-                    now_pinned = msg.pinned;
-                } else {
-                    msg.pinned = false;
-                }
-            }
-            chat.pinned_message_id = now_pinned.then_some(message_id);
-            self.push_event(
-                "Telegram",
-                "Pin",
-                if now_pinned {
-                    format!("Pinned message #{}", message_id.0)
-                } else {
-                    format!("Unpinned message #{}", message_id.0)
-                },
-                2,
-                "OK",
-            );
-            return now_pinned;
-        }
-        false
-    }
-
-    /// Forwards a message into a target chat (defaults to Saved Messages if target == source).
-    pub fn forward_message(
-        &mut self,
-        source_chat_id: ChatId,
-        message_id: MessageId,
-        target_chat_id: ChatId,
-    ) -> Option<MessageId> {
-        let orig = self
-            .chat(source_chat_id)?
-            .messages
-            .iter()
-            .find(|m| m.id == message_id)?
-            .clone();
-        let target_title = self.chat(target_chat_id)?.title.clone();
-        let ts = self.next_timestamp();
-        self.next_message_id += 1;
-        let new_id = MessageId(self.next_message_id);
-
-        let forwarded = Message {
-            id: new_id,
-            chat_id: target_chat_id,
-            topic_id: self.chat(target_chat_id).and_then(|c| c.active_topic_id),
-            sender_id: self.current_user.id,
-            sender_name: self.current_user.full_name(),
-            sender_color: self.current_user.avatar_color,
-            is_outgoing: true,
-            timestamp: ts,
-            text: orig.text,
-            reply_to: None,
-            forwarded_from: Some(orig.sender_name),
-            attachment: orig.attachment,
-            reactions: vec![],
-            inline_keyboard: vec![],
-            status: DeliveryStatus::Read,
-            edited: false,
-            pinned: false,
-            views: None,
-        };
-        if let Some(target) = self.chat_mut(target_chat_id) {
-            target.messages.push(forwarded);
-        }
-        self.push_event(
-            "Telegram",
-            "Forward",
-            format!("Forwarded message to {target_title}"),
-            5,
-            "SENT",
-        );
-        Some(new_id)
-    }
-
-    /// Toggles an emoji reaction on a message.
-    pub fn toggle_reaction(&mut self, chat_id: ChatId, message_id: MessageId, emoji: &str) {
-        if let Some(chat) = self.chat_mut(chat_id) {
-            if let Some(msg) = chat.messages.iter_mut().find(|m| m.id == message_id) {
-                if let Some(pos) = msg.reactions.iter().position(|r| r.emoji == emoji) {
-                    if msg.reactions[pos].chosen_by_me {
-                        msg.reactions[pos].chosen_by_me = false;
-                        if msg.reactions[pos].count <= 1 {
-                            msg.reactions.remove(pos);
-                        } else {
-                            msg.reactions[pos].count -= 1;
-                        }
-                    } else {
-                        msg.reactions[pos].chosen_by_me = true;
-                        msg.reactions[pos].count += 1;
-                    }
-                } else {
-                    msg.reactions.push(Reaction {
-                        emoji: emoji.to_string(),
-                        count: 1,
-                        chosen_by_me: true,
-                    });
-                }
-            }
-        }
-    }
-
-    /// Casts or retracts a vote on an interactive poll attachment.
-    pub fn vote_poll(&mut self, chat_id: ChatId, message_id: MessageId, option_index: usize) {
-        if let Some(chat) = self.chat_mut(chat_id) {
-            if let Some(msg) = chat.messages.iter_mut().find(|m| m.id == message_id) {
-                if let Some(Attachment::Poll {
-                    options,
-                    allows_multiple,
-                    closed,
-                    ..
-                }) = &mut msg.attachment
-                {
-                    if *closed || option_index >= options.len() {
-                        return;
-                    }
-                    let already = options[option_index].chosen_by_me;
-                    if !*allows_multiple {
-                        for opt in options.iter_mut() {
-                            if opt.chosen_by_me {
-                                opt.chosen_by_me = false;
-                                opt.votes = opt.votes.saturating_sub(1);
-                            }
-                        }
-                    }
-                    if already && *allows_multiple {
-                        options[option_index].chosen_by_me = false;
-                        options[option_index].votes = options[option_index].votes.saturating_sub(1);
-                    } else if !already {
-                        options[option_index].chosen_by_me = true;
-                        options[option_index].votes += 1;
-                    }
-                }
-            }
-        }
-        self.push_event("Telegram", "Poll", format!("Updated poll vote on #{}", message_id.0), 2, "OK");
-    }
-
-    /// Marks a chat pinned/unpinned, muted/unmuted, or archived/unarchived.
-    pub fn toggle_pin_chat(&mut self, chat_id: ChatId) {
-        if let Some(chat) = self.chat_mut(chat_id) {
-            chat.is_pinned = !chat.is_pinned;
-        }
-    }
-
-    pub fn toggle_mute_chat(&mut self, chat_id: ChatId) {
-        if let Some(chat) = self.chat_mut(chat_id) {
-            chat.is_muted = !chat.is_muted;
-        }
-    }
-
-    pub fn toggle_archive_chat(&mut self, chat_id: ChatId) {
-        if let Some(chat) = self.chat_mut(chat_id) {
-            chat.is_archived = !chat.is_archived;
-            if chat.is_archived && !chat.folder_ids.contains(&FOLDER_ARCHIVED) {
-                chat.folder_ids.push(FOLDER_ARCHIVED);
-            }
-        }
-    }
-
-    /// Creates a brand-new chat, group, or channel and activates it.
-    pub fn create_chat(&mut self, title: String, kind: ChatKind, description: String) -> ChatId {
-        self.next_chat_id += 1;
-        let id = ChatId(self.next_chat_id);
-        let initials: String = title
-            .split_whitespace()
-            .filter_map(|w| w.chars().next())
-            .take(2)
-            .collect::<String>()
-            .to_uppercase();
-        let initials = if initials.is_empty() {
-            "FG".to_string()
+        let name = message.sender.map(|peer| self.peer_name(peer)).unwrap_or_default();
+        if name.is_empty() {
+            self.peer_name(message.peer)
         } else {
-            initials
-        };
-        let handle = title
-            .to_ascii_lowercase()
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric())
-            .collect::<String>();
-        let palette = [0xFF2AABEE, 0xFF8B5CF6, 0xFF10B981, 0xFFF59E0B, 0xFFEC4899];
-        let avatar_color = palette[(id.0 as usize) % palette.len()];
-
-        let chat = Chat {
-            id,
-            kind: kind.clone(),
-            title: title.clone(),
-            username: format!("@{handle}"),
-            description,
-            avatar_color,
-            initials,
-            member_count: 1,
-            online_count: 1,
-            is_verified: false,
-            is_pinned: false,
-            is_muted: false,
-            is_archived: false,
-            unread_count: 0,
-            unread_mentions: 0,
-            draft: String::new(),
-            folder_ids: vec![FOLDER_ALL, FOLDER_DIRECT],
-            topics: vec![],
-            active_topic_id: None,
-            members: vec![],
-            pinned_message_id: None,
-            messages: vec![],
-        };
-        self.chats.insert(0, chat);
-        self.active_chat_id = id;
-        self.push_event(
-            "Telegram",
-            "Create",
-            format!("Created {} \"{}\"", kind.label(), title),
-            4,
-            "OK",
-        );
-        id
+            name
+        }
     }
 
-    /// Ensures a direct chat exists for a contact user and returns its ChatId.
-    pub fn open_or_create_direct_chat(&mut self, user_id: UserId) -> ChatId {
-        if user_id == self.current_user.id {
-            return ChatId(1005); // Saved Messages
+    /// Takes a new message: into the thread when its end is loaded, and to the top of the list.
+    /// Returns whether it was not known yet.
+    pub fn add_message(&mut self, message: Message, now: i64) -> bool {
+        let peer = message.peer;
+        let message = MessageRef::new(message);
+        let known = self.message(peer, message.id).is_some();
+        let keys = [Some(ThreadKey::chat(peer)), message.topic.map(|topic| ThreadKey { peer, topic: Some(topic) })];
+        for key in keys.into_iter().flatten() {
+            if let Some(thread) = self.threads.get_mut(&key) {
+                if thread.loaded && !thread.has_newer {
+                    thread.messages.insert(message.id, message.clone());
+                }
+            }
         }
-        let Some(user) = self.users.iter().find(|u| u.id == user_id).cloned() else {
-            return self.active_chat_id;
-        };
-        let handle = format!("@{}", user.username);
-        if let Some(existing) = self
-            .chats
+        if !self.chats.contains_key(&peer) && peer.is_user() {
+            self.ensure_private_chat(peer.bare());
+        }
+        let sender = message.sender;
+        if let Some(chat) = self.chats.get_mut(&peer) {
+            let newer = chat.top_message.as_ref().is_none_or(|top| top.id <= message.id);
+            if newer {
+                chat.top_message = Some(message.clone());
+            }
+            if !chat.left {
+                chat.listed = true;
+            }
+            if let Some(sender) = sender {
+                chat.typing.retain(|typing| PeerId::user(typing.user) != sender);
+            }
+            let unread = !message.outgoing && !known && message.id.server_id().is_some_and(|id| id > chat.read_inbox_max);
+            if unread {
+                chat.unread += 1;
+                if message.mentioned {
+                    chat.unread_mentions += 1;
+                }
+            }
+            if let Some(topic) = message.topic.and_then(|id| chat.topics.iter_mut().find(|topic| topic.id == id)) {
+                if topic.top_message.as_ref().is_none_or(|top| top.id <= message.id) {
+                    topic.top_message = Some(message.clone());
+                }
+                if unread {
+                    topic.unread += 1;
+                }
+            }
+        }
+        if let Some(PeerKind::User) = sender.map(PeerId::kind) {
+            if let Some(user) = sender.and_then(|sender| self.users.get_mut(&sender.bare())) {
+                if let Presence::Offline { .. } = user.presence {
+                    user.presence = Presence::Online { until: now + 30 };
+                }
+            }
+        }
+        self.link_replies(ThreadKey::chat(peer));
+        !known
+    }
+
+    /// Changes a message everywhere it is kept.
+    pub fn update_message(&mut self, peer: PeerId, id: MessageId, change: impl Fn(&mut Message)) -> bool {
+        let Some(found) = self.message(peer, id) else { return false };
+        let mut message = (*found.0).clone();
+        change(&mut message);
+        self.replace_message(peer, id, MessageRef::new(message));
+        true
+    }
+
+    fn replace_message(&mut self, peer: PeerId, id: MessageId, message: MessageRef) {
+        for (key, thread) in &mut self.threads {
+            if key.peer == peer && thread.messages.remove(&id).is_some() {
+                thread.messages.insert(message.id, message.clone());
+            }
+        }
+        if let Some(chat) = self.chats.get_mut(&peer) {
+            let Chat { top_message, pinned_messages, topics, .. } = chat;
+            let places = top_message
+                .iter_mut()
+                .chain(pinned_messages)
+                .chain(topics.iter_mut().filter_map(|topic| topic.top_message.as_mut()));
+            for place in places {
+                if place.id == id {
+                    *place = message.clone();
+                }
+            }
+            pin_change(chat, &message);
+        }
+    }
+
+    /// Takes the new version of a message that was edited. What the server left out stays.
+    pub fn edit_message(&mut self, mut message: Message) {
+        let Some(known) = self.message(message.peer, message.id) else { return };
+        if let (Some(reply), Some(old)) = (&mut message.reply, &known.reply) {
+            if reply.sender.is_empty() {
+                *reply = old.clone();
+            }
+        }
+        self.replace_message(message.peer, message.id, MessageRef::new(message));
+    }
+
+    /// Gives a sent message its place on the server.
+    pub fn confirm_sent(&mut self, random_id: i64, id: i32, date: i64) -> Option<(PeerId, MessageId)> {
+        let (peer, old) = self.find_pending(random_id)?;
+        let new = MessageId::server(id);
+        // The update with the message can arrive before the answer to the request.
+        let known = self.message(peer, new).is_some();
+        if known {
+            self.remove_messages(peer, &[old]);
+            return Some((peer, new));
+        }
+        let mut message = (*self.message(peer, old)?.0).clone();
+        message.id = new;
+        message.state = SendState::Sent;
+        if date > 0 {
+            message.date = date;
+        }
+        self.replace_message(peer, old, MessageRef::new(message));
+        Some((peer, new))
+    }
+
+    pub fn find_pending(&self, random_id: i64) -> Option<(PeerId, MessageId)> {
+        self.threads.iter().find_map(|(key, thread)| {
+            thread
+                .messages
+                .values()
+                .rev()
+                .find(|message| message.random_id == random_id && random_id != 0 && message.id.server_id().is_none())
+                .map(|message| (key.peer, message.id))
+        })
+    }
+
+    /// The place of the next message that is sent to a chat.
+    pub fn next_pending_id(&self, peer: PeerId) -> MessageId {
+        let last_in_threads = self
+            .threads
             .iter()
-            .find(|c| c.username.eq_ignore_ascii_case(&handle))
-        {
-            let id = existing.id;
-            self.select_chat(id, None);
-            return id;
-        }
-        let kind = if user.is_bot {
-            ChatKind::Bot
-        } else {
-            ChatKind::Private
+            .filter(|(key, _)| key.peer == peer)
+            .filter_map(|(_, thread)| thread.messages.keys().next_back().copied())
+            .max();
+        let top = self.chats.get(&peer).and_then(|chat| chat.top_message.as_ref()).map(|message| message.id);
+        let last = last_in_threads.max(top).unwrap_or_default();
+        last.pending_after(last.0.rem_euclid(1000) + 1)
+    }
+
+    /// Removes messages from a chat, or the messages with these ids wherever they are when the
+    /// server does not name the chat (private chats and basic groups share one sequence).
+    pub fn delete_messages(&mut self, peer: Option<PeerId>, ids: &[i32]) -> Vec<PeerId> {
+        let ids: Vec<MessageId> = ids.iter().map(|&id| MessageId::server(id)).collect();
+        let peers: Vec<PeerId> = match peer {
+            Some(peer) => vec![peer],
+            None => self
+                .chats
+                .keys()
+                .copied()
+                .filter(|peer| !peer.is_channel())
+                .filter(|&peer| ids.iter().any(|&id| self.message(peer, id).is_some()))
+                .collect(),
         };
-        self.create_chat(user.full_name(), kind, user.bio)
+        for &peer in &peers {
+            self.remove_messages(peer, &ids);
+        }
+        peers
     }
 
-    /// Full-text search across every chat, message body, code snippet, PDF title, and Markdown note.
-    pub fn search_all(&self, query: &str) -> Vec<SearchResult> {
-        let q = query.trim().to_ascii_lowercase();
-        let mut results = Vec::new();
-
-        for chat in &self.chats {
-            for msg in &chat.messages {
-                let att_haystack = msg.attachment.as_ref().map(|a| match a {
-                    Attachment::CodeSnippet { filename, language, code, description, .. } => {
-                        format!("{filename} {language} {description} {code}")
-                    }
-                    Attachment::PdfDocument { title, filename, author, .. } => {
-                        format!("{title} {filename} {author}")
-                    }
-                    Attachment::MarkdownArticle { title, subtitle, markdown, .. } => {
-                        format!("{title} {subtitle} {markdown}")
-                    }
-                    Attachment::VoiceNote { transcript, .. } => {
-                        transcript.clone().unwrap_or_default()
-                    }
-                    Attachment::Poll { question, options, .. } => {
-                        let opts = options.iter().map(|o| o.text.as_str()).collect::<Vec<_>>().join(" ");
-                        format!("{question} {opts}")
-                    }
-                    Attachment::PhotoCard { title, caption, .. } => format!("{title} {caption}"),
-                    Attachment::LinkPreview { url, title, description, .. } => {
-                        format!("{url} {title} {description}")
-                    }
-                });
-
-                let matched = q.is_empty()
-                    || msg.text.to_ascii_lowercase().contains(&q)
-                    || msg.sender_name.to_ascii_lowercase().contains(&q)
-                    || chat.title.to_ascii_lowercase().contains(&q)
-                    || att_haystack
-                        .as_ref()
-                        .is_some_and(|h| h.to_ascii_lowercase().contains(&q));
-
-                if matched {
-                    let kind_badge = msg
-                        .attachment
-                        .as_ref()
-                        .map(|a| a.kind_badge())
-                        .unwrap_or("MSG")
-                        .to_string();
-                    let snippet_raw = if !msg.text.trim().is_empty() {
-                        msg.text.replace('\n', " ")
-                    } else {
-                        att_haystack.unwrap_or_else(|| "Attachment".to_string())
-                    };
-                    let snippet: String = snippet_raw.chars().take(88).collect();
-                    results.push(SearchResult {
-                        chat_id: chat.id,
-                        chat_title: chat.title.clone(),
-                        message_id: msg.id,
-                        sender_name: msg.sender_name.clone(),
-                        snippet,
-                        kind_badge,
-                        timestamp: msg.timestamp.clone(),
-                    });
+    pub fn remove_messages(&mut self, peer: PeerId, ids: &[MessageId]) {
+        for (key, thread) in &mut self.threads {
+            if key.peer == peer {
+                for id in ids {
+                    thread.messages.remove(id);
                 }
             }
         }
-        results
+        let newest = self
+            .threads
+            .get(&ThreadKey::chat(peer))
+            .filter(|thread| thread.loaded && !thread.has_newer)
+            .map(|thread| thread.newest().cloned());
+        if let Some(chat) = self.chats.get_mut(&peer) {
+            let unread = ids
+                .iter()
+                .filter(|id| id.server_id().is_some_and(|id| id > chat.read_inbox_max))
+                .filter(|id| chat.top_message.as_ref().is_some_and(|top| top.id >= **id && !top.outgoing))
+                .count() as i32;
+            chat.unread = (chat.unread - unread).max(0);
+            chat.pinned_messages.retain(|message| !ids.contains(&message.id));
+            if chat.top_message.as_ref().is_some_and(|top| ids.contains(&top.id)) {
+                chat.top_message = newest.flatten();
+            }
+        }
     }
 
-    /// Collects all shared PDFs, code snippets, Markdown articles, voice notes, polls, and pinned messages for a chat.
-    pub fn collect_shared_artifacts(&self, chat_id: ChatId) -> Vec<SharedArtifact> {
-        let Some(chat) = self.chat(chat_id) else {
-            return Vec::new();
+    pub fn clear_history(&mut self, peer: PeerId) {
+        for (key, thread) in &mut self.threads {
+            if key.peer == peer {
+                thread.messages.clear();
+                thread.has_older = false;
+                thread.has_newer = false;
+            }
+        }
+        if let Some(chat) = self.chats.get_mut(&peer) {
+            chat.top_message = None;
+            chat.unread = 0;
+            chat.unread_mark = false;
+            chat.unread_mentions = 0;
+            chat.pinned_messages.clear();
+        }
+    }
+
+    // ---- Reading ----------------------------------------------------------------------------
+
+    /// Marks the messages up to `max_id` as read here. `still_unread` is what the server counted.
+    pub fn read_inbox(&mut self, peer: PeerId, max_id: i32, still_unread: Option<i32>) {
+        let rest = self.threads.get(&ThreadKey::chat(peer)).map(|thread| {
+            thread
+                .messages
+                .values()
+                .filter(|message| !message.outgoing && message.id.server_id().is_some_and(|id| id > max_id))
+                .count() as i32
+        });
+        if let Some(chat) = self.chats.get_mut(&peer) {
+            if max_id < chat.read_inbox_max && still_unread.is_none() {
+                return;
+            }
+            chat.read_inbox_max = chat.read_inbox_max.max(max_id);
+            let at_end = chat.top_message.as_ref().is_none_or(|top| top.id <= MessageId::server(max_id));
+            chat.unread = still_unread.or(rest).filter(|_| !at_end || still_unread.is_some()).unwrap_or(0);
+            if chat.unread == 0 {
+                chat.unread_mentions = 0;
+                chat.unread_reactions = 0;
+            }
+            chat.unread_mark = false;
+        }
+    }
+
+    pub fn read_outbox(&mut self, peer: PeerId, max_id: i32) {
+        if let Some(chat) = self.chats.get_mut(&peer) {
+            chat.read_outbox_max = chat.read_outbox_max.max(max_id);
+        }
+    }
+
+    // ---- Presence ---------------------------------------------------------------------------
+
+    pub fn set_typing(&mut self, peer: PeerId, user: i64, action: &str, until: i64) {
+        if let Some(chat) = self.chats.get_mut(&peer) {
+            chat.typing.retain(|typing| typing.user != user);
+            if !action.is_empty() {
+                chat.typing.push(Typing { user, action: action.to_string(), until });
+            }
+        }
+    }
+
+    /// Drops what is over. Returns whether something changed.
+    pub fn expire(&mut self, now: i64) -> bool {
+        let mut changed = false;
+        for chat in self.chats.values_mut() {
+            let before = chat.typing.len();
+            chat.typing.retain(|typing| typing.until > now);
+            changed |= before != chat.typing.len();
+        }
+        for user in self.users.values_mut() {
+            if let Presence::Online { until } = user.presence {
+                if until <= now && !user.is_self {
+                    user.presence = Presence::Offline { was_online: until };
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// What somebody is doing in the chat now ("Ada is typing").
+    pub fn typing_text(&self, chat: &Chat) -> Option<String> {
+        let first = chat.typing.first()?;
+        let name = |typing: &Typing| {
+            self.users.get(&typing.user).map_or_else(String::new, |user| {
+                if user.first_name.is_empty() { user.name() } else { user.first_name.clone() }
+            })
         };
-        let mut out = Vec::new();
-        for msg in &chat.messages {
-            if msg.pinned {
-                out.push(SharedArtifact {
-                    id: format!("pin-{}", msg.id.0),
-                    chat_id,
-                    message_id: msg.id,
-                    kind: ArtifactKind::Pinned,
-                    title: format!("Pinned by {}", msg.sender_name),
-                    subtitle: msg.text.lines().next().unwrap_or("Pinned").chars().take(54).collect(),
-                    timestamp: msg.timestamp.clone(),
-                });
+        Some(match (chat.kind, chat.typing.len()) {
+            (ChatKind::Private | ChatKind::Bot, _) => first.action.clone(),
+            (_, 1) => format!("{} is {}", name(first), first.action),
+            (_, 2) if chat.typing.iter().all(|typing| typing.action == first.action) => {
+                format!("{} and {} are {}", name(first), name(&chat.typing[1]), first.action)
             }
-            if let Some(att) = &msg.attachment {
-                match att {
-                    Attachment::PdfDocument { id, title, filename, page_count, size_kb, .. } => {
-                        out.push(SharedArtifact {
-                            id: id.clone(),
-                            chat_id,
-                            message_id: msg.id,
-                            kind: ArtifactKind::Pdf,
-                            title: title.clone(),
-                            subtitle: format!("{filename} · {page_count} pp · {size_kb} KB"),
-                            timestamp: msg.timestamp.clone(),
-                        });
-                    }
-                    Attachment::CodeSnippet { id, filename, language, code, .. } => {
-                        let lines = code.lines().count();
-                        out.push(SharedArtifact {
-                            id: id.clone(),
-                            chat_id,
-                            message_id: msg.id,
-                            kind: ArtifactKind::Code,
-                            title: filename.clone(),
-                            subtitle: format!("{language} · {lines} lines"),
-                            timestamp: msg.timestamp.clone(),
-                        });
-                    }
-                    Attachment::MarkdownArticle { id, title, author, read_minutes, .. } => {
-                        out.push(SharedArtifact {
-                            id: id.clone(),
-                            chat_id,
-                            message_id: msg.id,
-                            kind: ArtifactKind::Article,
-                            title: title.clone(),
-                            subtitle: format!("{author} · {read_minutes} min read"),
-                            timestamp: msg.timestamp.clone(),
-                        });
-                    }
-                    Attachment::VoiceNote { id, duration_secs, .. } => {
-                        out.push(SharedArtifact {
-                            id: id.clone(),
-                            chat_id,
-                            message_id: msg.id,
-                            kind: ArtifactKind::Voice,
-                            title: format!("Voice note from {}", msg.sender_name),
-                            subtitle: format!("0:{duration_secs:02}"),
-                            timestamp: msg.timestamp.clone(),
-                        });
-                    }
-                    Attachment::Poll { id, question, options, .. } => {
-                        let votes: u32 = options.iter().map(|o| o.votes).sum();
-                        out.push(SharedArtifact {
-                            id: id.clone(),
-                            chat_id,
-                            message_id: msg.id,
-                            kind: ArtifactKind::Poll,
-                            title: question.clone(),
-                            subtitle: format!("{votes} votes"),
-                            timestamp: msg.timestamp.clone(),
-                        });
-                    }
-                    Attachment::PhotoCard { id, title, width, height, .. } => {
-                        out.push(SharedArtifact {
-                            id: id.clone(),
-                            chat_id,
-                            message_id: msg.id,
-                            kind: ArtifactKind::Media,
-                            title: title.clone(),
-                            subtitle: format!("{width}×{height}"),
-                            timestamp: msg.timestamp.clone(),
-                        });
-                    }
-                    Attachment::LinkPreview { url, title, .. } => {
-                        out.push(SharedArtifact {
-                            id: url.clone(),
-                            chat_id,
-                            message_id: msg.id,
-                            kind: ArtifactKind::Link,
-                            title: title.clone(),
-                            subtitle: url.clone(),
-                            timestamp: msg.timestamp.clone(),
-                        });
-                    }
-                }
-            }
-        }
-        out
+            (_, count) => format!("{count} people are typing"),
+        })
     }
 
-    /// Finds an attachment by its ID across all chats.
-    pub fn find_attachment(&self, attachment_id: &str) -> Option<(ChatId, MessageId, Attachment)> {
-        for chat in &self.chats {
-            for msg in &chat.messages {
-                if let Some(att) = &msg.attachment {
-                    let id = match att {
-                        Attachment::CodeSnippet { id, .. }
-                        | Attachment::PdfDocument { id, .. }
-                        | Attachment::MarkdownArticle { id, .. }
-                        | Attachment::VoiceNote { id, .. }
-                        | Attachment::Poll { id, .. }
-                        | Attachment::PhotoCard { id, .. } => id.as_str(),
-                        Attachment::LinkPreview { url, .. } => url.as_str(),
-                    };
-                    if id == attachment_id {
-                        return Some((chat.id, msg.id, att.clone()));
-                    }
-                }
-            }
+    /// The line below the name of a chat, and whether it is shown in the accent colour.
+    pub fn status_line(&self, chat: &Chat, now: i64) -> (String, bool) {
+        if let Some(typing) = self.typing_text(chat) {
+            return (format!("{typing}…"), true);
         }
-        None
-    }
-
-    /// Ingests real live updates returned by Telegram Bot API `getUpdates`.
-    pub fn ingest_bot_api_updates(&mut self, updates: Vec<TgUpdate>) -> usize {
-        let mut ingested = 0;
-        let mut max_update_id = 0_i64;
-        for upd in updates {
-            max_update_id = max_update_id.max(upd.update_id);
-            let Some(tg_msg) = upd.message.or(upd.edited_message).or(upd.channel_post) else {
-                continue;
-            };
-            let chat_id = ChatId(tg_msg.chat.id.unsigned_abs().max(50_000));
-            let title = tg_msg
-                .chat
-                .title
-                .clone()
-                .or_else(|| {
-                    tg_msg.chat.first_name.as_ref().map(|f| {
-                        match &tg_msg.chat.last_name {
-                            Some(l) if !l.is_empty() => format!("{f} {l}"),
-                            _ => f.clone(),
-                        }
-                    })
-                })
-                .unwrap_or_else(|| format!("Telegram #{}", tg_msg.chat.id));
-
-            if self.chat(chat_id).is_none() {
-                let initials: String = title
-                    .split_whitespace()
-                    .filter_map(|w| w.chars().next())
-                    .take(2)
-                    .collect::<String>()
-                    .to_uppercase();
-                let kind = match tg_msg.chat.chat_type.as_str() {
-                    "channel" => ChatKind::Channel,
-                    "supergroup" => ChatKind::Supergroup { is_forum: false },
-                    "group" => ChatKind::Group,
-                    _ => ChatKind::Private,
-                };
-                self.chats.insert(
-                    0,
-                    Chat {
-                        id: chat_id,
-                        kind,
-                        title: title.clone(),
-                        username: tg_msg
-                            .chat
-                            .username
-                            .map(|u| format!("@{u}"))
-                            .unwrap_or_else(|| format!("id:{}", tg_msg.chat.id)),
-                        description: "Live Telegram Bot API chat".to_string(),
-                        avatar_color: 0xFF0EA5E9,
-                        initials: if initials.is_empty() { "TG".to_string() } else { initials },
-                        member_count: 2,
-                        online_count: 1,
-                        is_verified: false,
-                        is_pinned: false,
-                        is_muted: false,
-                        is_archived: false,
-                        unread_count: 0,
-                        unread_mentions: 0,
-                        draft: String::new(),
-                        folder_ids: vec![FOLDER_ALL],
-                        topics: vec![],
-                        active_topic_id: None,
-                        members: vec![],
-                        pinned_message_id: None,
-                        messages: vec![],
-                    },
+        let plural = |count: i32, one: &str, many: &str| {
+            format!("{} {}", time::grouped(count), if count == 1 { one } else { many })
+        };
+        match chat.kind {
+            ChatKind::Saved => ("your cloud storage".into(), false),
+            ChatKind::Bot => ("bot".into(), false),
+            ChatKind::Channel => match chat.member_count {
+                0 => ("channel".into(), false),
+                count => (plural(count, "subscriber", "subscribers"), false),
+            },
+            ChatKind::Group | ChatKind::Supergroup => {
+                let online = chat.online_count.max(
+                    chat.members
+                        .iter()
+                        .filter(|member| self.users.get(&member.user).is_some_and(|user| user.is_online(now)))
+                        .count() as i32,
                 );
-            }
-
-            let sender_name = tg_msg
-                .from
-                .as_ref()
-                .map(|u| u.first_name.clone())
-                .unwrap_or_else(|| title.clone());
-            let text = tg_msg
-                .text
-                .or(tg_msg.caption)
-                .unwrap_or_else(|| "[Media update]".to_string());
-            let msg_id = MessageId(tg_msg.message_id.unsigned_abs() + 900_000);
-            let ts = self.next_timestamp();
-
-            let is_active_chat = self.active_chat_id == chat_id;
-            if let Some(chat) = self.chat_mut(chat_id) {
-                if !chat.messages.iter().any(|m| m.id == msg_id) {
-                    chat.messages.push(Message {
-                        id: msg_id,
-                        chat_id,
-                        topic_id: None,
-                        sender_id: UserId(tg_msg.from.as_ref().map(|u| u.id.unsigned_abs()).unwrap_or(99)),
-                        sender_name,
-                        sender_color: 0xFF38BDF8,
-                        is_outgoing: false,
-                        timestamp: ts,
-                        text,
-                        reply_to: None,
-                        forwarded_from: None,
-                        attachment: None,
-                        reactions: vec![],
-                        inline_keyboard: vec![],
-                        status: DeliveryStatus::Read,
-                        edited: false,
-                        pinned: false,
-                        views: None,
-                    });
-                    if !is_active_chat {
-                        chat.unread_count += 1;
+                match (chat.member_count, online) {
+                    (0, _) => ("group".into(), false),
+                    (count, online) if online > 1 => {
+                        (format!("{}, {} online", plural(count, "member", "members"), time::grouped(online)), false)
                     }
-                    ingested += 1;
+                    (count, _) => (plural(count, "member", "members"), false),
+                }
+            }
+            ChatKind::Private => match self.users.get(&chat.id.bare()) {
+                Some(user) => (presence_text(user, now), user.is_online(now)),
+                None => (String::new(), false),
+            },
+        }
+    }
+
+    // ---- Search -----------------------------------------------------------------------------
+
+    /// The chats and contacts whose name or username has a word that starts with each word of
+    /// the query.
+    pub fn search_peers(&self, query: &str) -> Vec<PeerId> {
+        let words: Vec<String> =
+            query.trim_start_matches('@').split_whitespace().map(str::to_lowercase).collect();
+        if words.is_empty() {
+            return Vec::new();
+        }
+        let matches = |name: &str, username: &str| {
+            let name = name.to_lowercase();
+            let username = username.to_lowercase();
+            words.iter().all(|word| {
+                name.split(|ch: char| !ch.is_alphanumeric()).any(|part| part.starts_with(word.as_str()))
+                    || username.starts_with(word.as_str())
+                    || name.starts_with(word.as_str())
+            })
+        };
+        let mut found: Vec<(bool, i64, PeerId)> = self
+            .chats
+            .values()
+            .filter(|chat| chat.listed || chat.id.is_user())
+            .filter(|chat| {
+                let alias = if chat.kind == ChatKind::Saved { "saved messages" } else { "" };
+                matches(&chat.title, &chat.username) || !alias.is_empty() && matches(alias, "")
+            })
+            .map(|chat| (!chat.listed, -chat.activity(), chat.id))
+            .collect();
+        for &id in &self.contacts {
+            let peer = PeerId::user(id);
+            if let Some(user) = self.users.get(&id) {
+                if !found.iter().any(|(_, _, known)| *known == peer) && matches(&user.name(), &user.username) {
+                    found.push((true, 0, peer));
                 }
             }
         }
-        if let ConnectionMode::TelegramBotApi { last_update_id, .. } = &mut self.connection_mode {
-            if max_update_id >= *last_update_id {
-                *last_update_id = max_update_id + 1;
-            }
-        }
-        if ingested > 0 {
-            self.push_event(
-                "BotAPI",
-                "Sync",
-                format!("Ingested {ingested} live update(s) from api.telegram.org"),
-                42,
-                "LIVE",
-            );
-        }
-        ingested
+        found.sort_unstable();
+        found.into_iter().map(|(_, _, id)| id).collect()
     }
 
-    /// Advances the active voice call timer and animates simulated speaking levels.
-    pub fn tick_voice_call(&mut self) {
-        if !self.voice_call.active {
-            return;
+    /// The loaded messages with a text, the newest first.
+    pub fn search_messages(&self, peer: Option<PeerId>, query: &str) -> Vec<MessageRef> {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return Vec::new();
         }
-        self.voice_call.elapsed_secs += 1;
-        let t = self.voice_call.elapsed_secs;
-        for (i, p) in self.voice_call.participants.iter_mut().enumerate() {
-            if p.user_id == self.current_user.id {
-                p.is_muted = self.voice_call.self_muted;
-                p.is_speaking = !self.voice_call.self_muted && (t % 3 == 0);
-                p.audio_level = if p.is_speaking { 0.65 } else { 0.0 };
-            } else if !p.is_muted {
-                let phase = ((t as usize) + i * 2) % 5;
-                p.is_speaking = phase < 2;
-                p.audio_level = if p.is_speaking {
-                    0.45 + ((t * 17 + (i as u32) * 31) % 50) as f32 / 100.0
-                } else {
-                    0.06
-                };
+        let mut found: Vec<MessageRef> = self
+            .threads
+            .iter()
+            .filter(|(key, _)| key.topic.is_none() && peer.is_none_or(|peer| peer == key.peer))
+            .flat_map(|(_, thread)| thread.messages.values())
+            .filter(|message| {
+                message.service.is_none()
+                    && (message.body.text.to_lowercase().contains(&query)
+                        || message.media_label().to_lowercase().contains(&query))
+            })
+            .cloned()
+            .collect();
+        found.sort_by_key(|message| std::cmp::Reverse((message.date, message.id)));
+        found
+    }
+
+    /// The contacts in the order of their names.
+    pub fn contact_list(&self) -> Vec<i64> {
+        let mut contacts: Vec<(String, i64)> = self
+            .contacts
+            .iter()
+            .filter_map(|id| self.users.get(id).map(|user| (user.name().to_lowercase(), *id)))
+            .collect();
+        contacts.sort();
+        contacts.dedup_by_key(|(_, id)| *id);
+        contacts.into_iter().map(|(_, id)| id).collect()
+    }
+}
+
+fn apply_user_to_chat(user: &User, chat: &mut Chat) {
+    chat.kind = if user.is_self {
+        ChatKind::Saved
+    } else if user.is_bot {
+        ChatKind::Bot
+    } else {
+        ChatKind::Private
+    };
+    chat.title = if user.is_self { "Saved Messages".into() } else { user.name() };
+    chat.username = user.username.clone();
+    chat.photo = if user.is_self { None } else { user.photo.clone() };
+    chat.color = user.color;
+    chat.verified = user.is_verified;
+    chat.scam = user.is_scam;
+    chat.access_hash = user.access_hash;
+}
+
+fn pin_change(chat: &mut Chat, message: &MessageRef) {
+    let place = chat.pinned_messages.iter().position(|known| known.id == message.id);
+    match (message.pinned, place) {
+        (true, None) => {
+            chat.pinned_messages.push(message.clone());
+            chat.pinned_messages.sort_by_key(|message| std::cmp::Reverse(message.id));
+        }
+        (false, Some(place)) => {
+            chat.pinned_messages.remove(place);
+        }
+        _ => {}
+    }
+}
+
+pub fn presence_text(user: &User, now: i64) -> String {
+    if user.is_bot {
+        return "bot".into();
+    }
+    if user.is_support {
+        return "support".into();
+    }
+    match user.presence {
+        Presence::Online { until } if until > now => "online".into(),
+        Presence::Online { until } => time::last_seen(until, now),
+        Presence::Offline { was_online } => time::last_seen(was_online, now),
+        Presence::Recently => "last seen recently".into(),
+        Presence::LastWeek => "last seen within a week".into(),
+        Presence::LastMonth => "last seen within a month".into(),
+        Presence::Hidden => "last seen a long time ago".into(),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The rows of a conversation
+// ---------------------------------------------------------------------------------------------
+
+/// What a conversation shows below each other.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Row {
+    Day { key: i64, title: String },
+    Unread,
+    Service(MessageRef),
+    /// A message, or the messages of an album. The first and the last one of a run of messages of
+    /// one sender carry the name and the picture.
+    Bubble { messages: Vec<MessageRef>, first: bool, last: bool },
+}
+
+/// How long after a message another one still belongs to the same run.
+const RUN_SECONDS: i64 = 10 * 60;
+
+/// Lays messages out in rows. `unread_after` is the last message that had been read when the chat
+/// was opened.
+pub fn thread_rows(thread: &Thread, unread_after: Option<i32>, now: i64) -> Vec<Row> {
+    let mut rows: Vec<Row> = Vec::new();
+    let mut previous: Option<MessageRef> = None;
+    let mut marked = unread_after.is_none();
+    for message in thread.messages.values() {
+        let new_day = previous.as_ref().is_none_or(|last| !time::same_day(last.date, message.date));
+        if new_day {
+            rows.push(Row::Day { key: time::local(message.date).days, title: time::day_title(message.date, now) });
+        }
+        let mut broken = new_day;
+        if !marked && !message.outgoing {
+            if let (Some(id), Some(read)) = (message.id.server_id(), unread_after) {
+                if id > read {
+                    marked = true;
+                    broken = true;
+                    rows.push(Row::Unread);
+                }
             }
         }
+        if message.service.is_some() {
+            rows.push(Row::Service(message.clone()));
+            previous = Some(message.clone());
+            continue;
+        }
+        let same_run = !broken
+            && previous.as_ref().is_some_and(|last| {
+                last.service.is_none()
+                    && last.outgoing == message.outgoing
+                    && last.sender == message.sender
+                    && last.sender_name == message.sender_name
+                    && !message.post
+                    && message.date - last.date < RUN_SECONDS
+            });
+        let same_album = !broken
+            && message.album.is_some()
+            && previous.as_ref().is_some_and(|last| last.album == message.album);
+        if let (true, Some(Row::Bubble { messages, .. })) = (same_album, rows.last_mut()) {
+            messages.push(message.clone());
+        } else {
+            if same_run {
+                if let Some(Row::Bubble { last, .. }) = rows.last_mut() {
+                    *last = false;
+                }
+            }
+            rows.push(Row::Bubble { messages: vec![message.clone()], first: !same_run, last: true });
+        }
+        previous = Some(message.clone());
     }
+    rows
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::BotApiClient;
 
-    #[test]
-    fn seeded_workspace_has_rich_chats_topics_pdfs_and_code() {
-        let ws = TelegramWorkspace::new();
-        assert!(ws.chats.len() >= 10);
-        assert!(ws.total_unread() > 0);
+    const NOW: i64 = 1_798_750_000;
 
-        let core_chat = ws.chat(ChatId(1001)).expect("FerroUI Core Dev chat");
-        assert!(core_chat.kind.is_forum());
-        assert_eq!(core_chat.topics.len(), 4);
+    fn message(id: i32, peer: PeerId, sender: i64, text: &str) -> Message {
+        let mut message = Message::new(MessageId::server(id), peer, NOW - 1000 + id as i64);
+        message.sender = Some(PeerId::user(sender));
+        message.body = RichText::plain(text);
+        message
+    }
 
-        let artifacts = ws.collect_shared_artifacts(ChatId(1001));
-        assert!(artifacts.iter().any(|a| a.kind == ArtifactKind::Pdf));
-        assert!(artifacts.iter().any(|a| a.kind == ArtifactKind::Code));
-        assert!(artifacts.iter().any(|a| a.kind == ArtifactKind::Poll));
-        assert!(artifacts.iter().any(|a| a.kind == ArtifactKind::Voice));
+    fn user(id: i64, name: &str) -> User {
+        User { id, first_name: name.into(), access_hash: 5, ..User::default() }
+    }
+
+    fn group() -> (Store, PeerId) {
+        let mut store = Store::default();
+        store.upsert_user(User { is_self: true, ..user(1, "Me") });
+        store.upsert_user(user(2, "Ada"));
+        store.upsert_user(user(3, "Linus"));
+        let peer = PeerId::channel(10);
+        let mut chat = Chat::new(peer, ChatKind::Supergroup, "Group");
+        chat.listed = true;
+        store.upsert_chat(chat, false);
+        store.load(ThreadKey::chat(peer), vec![message(5, peer, 2, "hi")], LoadedPart::Latest { complete: true });
+        (store, peer)
     }
 
     #[test]
-    fn embedded_pdfs_are_valid_pdf_1_4_documents() {
-        let pdf = progpu_architecture_pdf();
-        assert!(pdf.bytes.starts_with(b"%PDF-1.4"));
-        let text = String::from_utf8_lossy(&pdf.bytes);
-        assert!(text.contains("/Type /Catalog"));
-        assert!(text.contains("/Type /Outlines"));
-        assert!(text.contains("ProGPU Rendering Pipeline"));
-        assert!(text.contains("%%EOF"));
-        assert_eq!(pdf.page_count, 3);
+    fn new_messages_count_as_unread_once() {
+        let (mut store, peer) = group();
+        assert!(store.add_message(message(6, peer, 2, "one"), NOW));
+        assert!(!store.add_message(message(6, peer, 2, "one"), NOW));
+        assert!(store.add_message(message(7, peer, 3, "two"), NOW));
+        assert_eq!(2, store.chats[&peer].unread);
+        store.read_inbox(peer, 6, None);
+        assert_eq!(1, store.chats[&peer].unread);
+        store.read_inbox(peer, 7, None);
+        assert_eq!(0, store.chats[&peer].unread);
+        assert_eq!("two", store.chats[&peer].top_message.as_ref().unwrap().body.text);
     }
 
     #[test]
-    fn send_edit_pin_react_forward_delete_and_poll_vote_work() {
-        let mut ws = TelegramWorkspace::new();
-        let msg_id = ws
-            .send_message(ChatId(1001), "Testing **ProGPU** message!".to_string(), None, None, None)
-            .expect("message id");
-        assert!(ws.edit_message(ChatId(1001), msg_id, "Edited **ProGPU** message!".to_string()));
-        assert!(ws.toggle_pin_message(ChatId(1001), msg_id));
-        ws.toggle_reaction(ChatId(1001), msg_id, "⭐");
-        let fwd_id = ws
-            .forward_message(ChatId(1001), msg_id, ChatId(1005))
-            .expect("forwarded");
-        let saved = ws.chat(ChatId(1005)).unwrap();
-        assert!(saved.messages.iter().any(|m| m.id == fwd_id && m.forwarded_from.is_some()));
-
-        ws.vote_poll(ChatId(1001), MessageId(10004), 1);
-        assert!(ws.delete_message(ChatId(1001), msg_id));
+    fn a_sent_message_takes_the_place_the_server_gives_it() {
+        let (mut store, peer) = group();
+        let id = store.next_pending_id(peer);
+        let mut pending = message(0, peer, 1, "sent");
+        pending.id = id;
+        pending.outgoing = true;
+        pending.random_id = 77;
+        pending.state = SendState::Sending;
+        store.add_message(pending, NOW);
+        assert_eq!(0, store.chats[&peer].unread);
+        assert_eq!(Some((peer, MessageId::server(6))), store.confirm_sent(77, 6, NOW));
+        let thread = store.thread(ThreadKey::chat(peer)).unwrap();
+        assert_eq!(2, thread.messages.len());
+        assert_eq!(SendState::Sent, thread.newest().unwrap().state);
+        assert_eq!(Some(6), store.chats[&peer].top_message.as_ref().unwrap().id.server_id());
+        assert_eq!(None, store.confirm_sent(77, 6, NOW));
     }
 
     #[test]
-    fn bot_commands_and_search_work() {
-        let mut ws = TelegramWorkspace::new();
-        let before = ws.chat(ChatId(1004)).unwrap().messages.len();
-        ws.send_message(ChatId(1004), "/code".to_string(), None, None, None);
-        let after = ws.chat(ChatId(1004)).unwrap().messages.len();
-        assert_eq!(after, before + 2);
-
-        let hits = ws.search_all("ProGPU");
-        assert!(!hits.is_empty());
+    fn the_answer_and_the_update_of_a_sent_message_can_cross() {
+        let (mut store, peer) = group();
+        let mut pending = message(0, peer, 1, "sent");
+        pending.id = store.next_pending_id(peer);
+        pending.outgoing = true;
+        pending.random_id = 9;
+        store.add_message(pending, NOW);
+        let mut confirmed = message(6, peer, 1, "sent");
+        confirmed.outgoing = true;
+        store.add_message(confirmed, NOW);
+        store.confirm_sent(9, 6, NOW);
+        assert_eq!(2, store.thread(ThreadKey::chat(peer)).unwrap().messages.len());
     }
 
     #[test]
-    fn bot_api_json_parsing_and_update_ingestion() {
-        let json = r#"{
-            "ok": true,
-            "result": [{
-                "update_id": 77,
-                "message": {
-                    "message_id": 9,
-                    "date": 1735580000,
-                    "chat": { "id": 555123, "type": "private", "first_name": "Ada", "username": "adalovelace" },
-                    "from": { "id": 555123, "is_bot": false, "first_name": "Ada" },
-                    "text": "Hello from live Telegram Bot API!"
-                }
-            }]
-        }"#;
-        let updates = BotApiClient::parse_updates(json).expect("valid updates");
-        assert_eq!(updates.len(), 1);
-        let mut ws = TelegramWorkspace::new();
-        assert_eq!(ws.ingest_bot_api_updates(updates), 1);
-        assert!(!ws.search_all("live Telegram Bot API").is_empty());
+    fn deleting_moves_the_top_of_the_list_back() {
+        let (mut store, peer) = group();
+        store.add_message(message(6, peer, 2, "gone"), NOW);
+        assert_eq!(vec![peer], store.delete_messages(Some(peer), &[6]));
+        assert_eq!("hi", store.chats[&peer].top_message.as_ref().unwrap().body.text);
+        assert_eq!(0, store.chats[&peer].unread);
+    }
+
+    #[test]
+    fn replies_name_what_they_answer() {
+        let (mut store, peer) = group();
+        let mut reply = message(6, peer, 3, "yes");
+        reply.reply = Some(ReplyInfo {
+            message: MessageId::server(5),
+            peer: None,
+            quote: String::new(),
+            sender: String::new(),
+            excerpt: String::new(),
+        });
+        store.add_message(reply, NOW);
+        let found = store.message(peer, MessageId::server(6)).unwrap();
+        let reply = found.reply.as_ref().unwrap();
+        assert_eq!(("Ada", "hi"), (reply.sender.as_str(), reply.excerpt.as_str()));
+    }
+
+    #[test]
+    fn pinned_chats_come_first_and_folders_filter() {
+        let (mut store, peer) = group();
+        for (id, date) in [(2, 10), (3, 20)] {
+            let chat = store.ensure_private_chat(id);
+            let mut text = message(1, chat, id, "x");
+            text.date = NOW + date;
+            store.add_message(text, NOW);
+        }
+        assert_eq!(vec![PeerId::user(3), PeerId::user(2), peer], store.chat_list(FOLDER_ALL, NOW));
+        store.chats.get_mut(&peer).unwrap().pinned = true;
+        assert_eq!(peer, store.chat_list(FOLDER_ALL, NOW)[0]);
+        store.folders.push(Folder { id: 2, groups: true, ..Folder::default() });
+        assert_eq!(vec![peer], store.chat_list(2, NOW));
+        store.chats.get_mut(&peer).unwrap().archived = true;
+        assert_eq!(vec![peer], store.chat_list(FOLDER_ARCHIVE, NOW));
+        assert_eq!(2, store.chat_list(FOLDER_ALL, NOW).len());
+        assert_eq!((2, true), store.folder_unread(FOLDER_ALL, NOW));
+    }
+
+    #[test]
+    fn rows_group_runs_albums_days_and_the_unread_mark() {
+        let (mut store, peer) = group();
+        for (id, sender, album) in [(6, 2, None), (7, 2, Some(1)), (8, 2, Some(1)), (9, 3, None)] {
+            let mut next = message(id, peer, sender, "m");
+            next.album = album;
+            store.add_message(next, NOW);
+        }
+        let rows = thread_rows(store.thread(ThreadKey::chat(peer)).unwrap(), Some(8), NOW);
+        let shape: Vec<String> = rows
+            .iter()
+            .map(|row| match row {
+                Row::Day { .. } => "day".into(),
+                Row::Unread => "unread".into(),
+                Row::Service(_) => "service".into(),
+                Row::Bubble { messages, first, last } => format!("{}{first}{last}", messages.len()),
+            })
+            .collect();
+        assert_eq!(vec!["day", "1truefalse", "1falsefalse", "2falsetrue", "unread", "1truetrue"], shape);
+    }
+
+    #[test]
+    fn typing_is_shown_and_expires() {
+        let (mut store, peer) = group();
+        store.set_typing(peer, 2, "typing", NOW + 6);
+        assert_eq!(("Ada is typing…".to_string(), true), store.status_line(&store.chats[&peer], NOW));
+        assert!(store.expire(NOW + 7));
+        assert_eq!(("group".to_string(), false), store.status_line(&store.chats[&peer], NOW));
+    }
+
+    #[test]
+    fn partial_users_do_not_replace_what_is_known() {
+        let mut store = Store::default();
+        store.upsert_user(User { phone: "123".into(), ..user(2, "Ada") });
+        store.upsert_user(User { min: true, access_hash: 0, ..user(2, "A.") });
+        assert_eq!("123", store.users[&2].phone);
+        assert_eq!("Ada", store.users[&2].first_name);
+    }
+
+    #[test]
+    fn the_search_finds_words_of_names() {
+        let (mut store, peer) = group();
+        store.contacts = vec![2, 3];
+        assert_eq!(vec![peer], store.search_peers("gro"));
+        assert_eq!(vec![PeerId::user(3)], store.search_peers("lin"));
+        assert!(store.search_peers("").is_empty());
+        assert_eq!(1, store.search_messages(Some(peer), "HI").len());
     }
 }

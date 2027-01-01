@@ -8,3 +8,6 @@ TreeDataGrid (`ferroui-controls-treedatagrid`), FerroEdit (`ferroui-edit`), Text
 (`ferroui-textmate` / `ferroui-textmate-grammars`), Markdown (`ferroui-controls-markdown`), and
 PDF (`ferroui-controls-pdf`) crates. See `FerroUI/NOTICE.md` for full upstream attributions and
 licenses.
+
+The list of emoji with their names (`crates/ferrogram-core/data/emoji.txt`) is made from the Unicode
+CLDR, Copyright (c) 1991-2025 Unicode, Inc., licensed under the Unicode License v3.
