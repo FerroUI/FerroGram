@@ -428,7 +428,9 @@ impl Client {
     /// Signs the account out on the server and forgets it on this device.
     pub fn sign_out(&self) {
         if self.is_demo() {
+            self.forget_notifications();
             self.reset_store();
+            self.publish_unread();
             return self.begin_login();
         }
         self.try_ask(call("auth.logOut"), |client, _| {

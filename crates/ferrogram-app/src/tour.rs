@@ -235,7 +235,7 @@ pub fn go(place: &str) -> bool {
                 ("location", _) => Dialog::Location(key),
                 ("new-contact", _) => Dialog::NewContact,
                 ("edit-contact", _) => Dialog::EditContact(key.peer.bare()),
-                ("mute", _) => Dialog::Mute(key.peer),
+                ("mute", _) => Dialog::Mute(crate::notifications::place_of(key)),
                 ("auto-delete", _) => Dialog::AutoDelete(key.peer),
                 ("report", _) => Dialog::Report(key.peer),
                 ("schedule", _) => Dialog::Schedule { key, text: "Good morning".into() },
@@ -297,6 +297,7 @@ pub fn go(place: &str) -> bool {
             crate::message_list::show_end(key);
         }
         "say" => client.say(rest),
+        "notify" => return crate::notifications::go(rest),
         "wait" => {}
         _ => return false,
     }
@@ -362,6 +363,8 @@ pub fn state() -> String {
             ("file", quoted(&ui.file.get().unwrap_or_default())),
             ("playing", ui.playing.with(Option::is_some).to_string()),
             ("documents", ui.documents.borrow().as_ref().map_or(0, |documents| documents.open.with(Vec::len)).to_string()),
+            ("banner", quoted(&client.banner().get().map(|banner| format!("{}: {}", banner.title, banner.text)).unwrap_or_default())),
+            ("permission", quoted(&format!("{:?}", client.permission().get()))),
             ("notice", quoted(&client.notice.get().map(|notice| notice.text).unwrap_or_default())),
         ];
         let body: Vec<String> = fields.into_iter().map(|(name, value)| format!("\"{name}\":{value}")).collect();

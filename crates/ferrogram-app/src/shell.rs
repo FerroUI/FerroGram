@@ -6,6 +6,7 @@ use crate::common::*;
 use crate::dialogs::Dialogs;
 use crate::info::InfoPanel;
 use crate::login::LoginPage;
+use crate::notifications::NewsBanner;
 use crate::people::{ContactsPage, NewChannelPage, NewGroupPage};
 use crate::settings::{FolderPage, SettingsPage};
 use crate::swipe::SwipeArea;
@@ -29,6 +30,14 @@ ferroui_base::ferro_thread_local! {
 /// Whether a window is the one that holds the chats, and not a floating document.
 pub fn is_main_window(window: &Ref<TopLevel>) -> bool {
     MAIN_WINDOW.with(|slot| slot.borrow().as_ref().is_some_and(|main| Ref::ptr_eq(main, window)))
+}
+
+/// Does something with the window that holds the chats.
+pub fn with_main_window(run: impl FnOnce(&Ref<TopLevel>)) {
+    let window = MAIN_WINDOW.with(|slot| slot.borrow().clone());
+    if let Some(window) = window {
+        run(&window);
+    }
 }
 
 /// Everything in the window.
@@ -68,6 +77,7 @@ pub fn Shell() -> Element {
                 Some(slot) => rsx! { Main { key: slot as i64 } },
                 None => rsx! { LoginPage { key: -1 } },
             }) }
+            NewsBanner {}
             Dialogs {}
             Notices {}
         }

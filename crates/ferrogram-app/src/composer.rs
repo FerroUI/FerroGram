@@ -91,7 +91,7 @@ pub fn Composer(thread: ThreadKey) -> Element {
         Ending::Write { hint } => rsx! { Writer { thread, hint } },
         Ending::Join => wide("Join", act(move || client().join(peer))),
         Ending::Reader { muted } => wide(if muted { "Unmute" } else { "Mute" }, act(move || {
-            client().mute(peer, if muted { 0 } else { crate::chat_list::FOREVER });
+            client().mute(peer, if muted { 0 } else { ferrogram_core::FOREVER });
         })),
         Ending::Start => wide("Start", act(move || client().start_bot(peer.bare(), ""))),
         Ending::Unblock => wide("Unblock", act(move || client().block(peer, false))),

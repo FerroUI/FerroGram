@@ -2,10 +2,11 @@
 
 use crate::activity::new_story;
 use crate::common::*;
+use crate::notifications::mute_entry;
 use crate::people::{PeerAction, PeerRow};
 use crate::shell::FolderTabs;
 use ferrogram_client::SearchResult;
-use ferrogram_core::{Presence, SendState, FOLDER_ALL, FOLDER_ARCHIVE};
+use ferrogram_core::{NotifyPlace, Presence, SendState, FOLDER_ALL, FOLDER_ARCHIVE};
 use std::time::Duration;
 
 const ROW: f64 = 70.0;
@@ -240,7 +241,7 @@ pub fn chat_menu(peer: PeerId, folder: i32) -> Vec<Entry> {
     let store = client.store.borrow();
     let Some(chat) = store.chats.get(&peer) else { return Vec::new() };
     let pinned = store.is_pinned_in(chat, folder);
-    let (muted, archived, unread) = (chat.is_muted(now), chat.archived, chat.has_unread() || chat.unread_mentions + chat.unread_reactions > 0);
+    let (archived, unread) = (chat.archived, chat.has_unread() || chat.unread_mentions + chat.unread_reactions > 0);
     let mut entries = Vec::new();
     if !ui().is_phone() {
         entries.push(entry(icons::OPEN, "Open in new tab", move || ui().open_in_tab(ThreadKey::chat(peer))));
@@ -261,10 +262,10 @@ pub fn chat_menu(peer: PeerId, folder: i32) -> Vec<Entry> {
             }
         }
     }
-    entries.push(match muted {
-        true => entry(icons::BELL, "Unmute", move || crate::common::client().mute(peer, 0)),
-        false => Entry::More { icon: icons::BELL_OFF, text: "Mute".into(), entries: mute_entries(peer) },
-    });
+    if peer != store.self_peer() {
+        let place = NotifyPlace::Chat(peer);
+        entries.push(mute_entry(place, move || ui().push_left(LeftPage::Settings(Section::NoticesOf(place)))));
+    }
     entries.push(entry(
         if unread { icons::CHECK_TWICE } else { icons::CHAT },
         if unread { "Mark as read" } else { "Mark as unread" },
@@ -292,21 +293,6 @@ pub fn chat_menu(peer: PeerId, folder: i32) -> Vec<Entry> {
     entries.extend(removal_entries(peer));
     entries
 }
-
-pub fn mute_entries(peer: PeerId) -> Vec<Entry> {
-    let until = move |title: &str, seconds: i64| {
-        entry(icons::CLOCK, title, move || client().mute(peer, time::now() + seconds))
-    };
-    vec![
-        until("For 1 hour", 3600),
-        until("For 8 hours", 8 * 3600),
-        until("For 2 days", 2 * 86_400),
-        entry(icons::BELL_OFF, "Until I turn it back on", move || client().mute(peer, FOREVER)),
-    ]
-}
-
-/// A time that never comes.
-pub const FOREVER: i64 = i32::MAX as i64;
 
 /// Clearing, leaving and deleting, each after a question.
 pub fn removal_entries(peer: PeerId) -> Vec<Entry> {

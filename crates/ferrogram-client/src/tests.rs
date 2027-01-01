@@ -4,15 +4,20 @@ use crate::host::{set_host, set_timer, Host};
 use crate::{Client, FileState, GroupSwitch, InviteRules, LoginStep, Mode, SendOptions, Unseen};
 use ferrogram_core::*;
 use ferrogram_mtproto::{tl, MtProtoSession, RpcError, Tl, TlValue};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::time::Duration;
 
 #[derive(Default)]
-struct TestHost {
-    kept: RefCell<HashMap<String, String>>,
+pub(crate) struct TestHost {
+    pub kept: RefCell<HashMap<String, String>>,
     opened: RefCell<Vec<String>>,
+    /// The window is not in front.
+    pub away: Cell<bool>,
+    /// How often a sound was played.
+    pub played: Cell<usize>,
+    pub unread: Cell<i32>,
 }
 
 impl Host for TestHost {
@@ -29,33 +34,48 @@ impl Host for TestHost {
     fn open_url(&self, url: &str) {
         self.opened.borrow_mut().push(url.into());
     }
+    fn is_visible(&self) -> bool {
+        !self.away.get()
+    }
+    fn plays_tones(&self) -> bool {
+        true
+    }
+    fn play_tone(&self, _: Option<(Rc<[u8]>, &str)>) {
+        self.played.set(self.played.get() + 1);
+    }
+    fn set_unread(&self, count: i32) {
+        self.unread.set(count);
+    }
+    fn notice_address(&self, name: &str, mime: &str, _: &[u8]) -> Option<String> {
+        Some(format!("memory:{name}:{mime}"))
+    }
 }
 
 type Timers = Rc<RefCell<VecDeque<Box<dyn FnOnce()>>>>;
 
-struct Bench {
-    client: Rc<Client>,
+pub(crate) struct Bench {
+    pub client: Rc<Client>,
     timers: Timers,
-    host: Rc<TestHost>,
+    pub host: Rc<TestHost>,
 }
 
-const ME: i64 = 100;
-const ADA: i64 = 200;
-const TEAM: i64 = 300;
+pub(crate) const ME: i64 = 100;
+pub(crate) const ADA: i64 = 200;
+pub(crate) const TEAM: i64 = 300;
 
-fn ok(value: Tl) -> crate::net::Answer {
+pub(crate) fn ok(value: Tl) -> crate::net::Answer {
     Ok(TlValue::Object(value.into_object()))
 }
 
-fn refused(code: i32, message: &str) -> crate::net::Answer {
+pub(crate) fn refused(code: i32, message: &str) -> crate::net::Answer {
     Err(RpcError { code, message: message.into() })
 }
 
-fn user(id: i64, name: &str) -> Tl {
+pub(crate) fn user(id: i64, name: &str) -> Tl {
     tl("user").arg("id", id).arg("access_hash", id + 1).arg("first_name", name).flag("self", id == ME)
 }
 
-fn team() -> Tl {
+pub(crate) fn team() -> Tl {
     tl("channel")
         .flag("megagroup", true)
         .arg("id", TEAM)
@@ -79,15 +99,15 @@ fn message(id: i32, peer: Tl, from: i64, text: &str) -> Tl {
         .arg("message", text)
 }
 
-fn with_ada() -> Tl {
+pub(crate) fn with_ada() -> Tl {
     tl("peerUser").arg("user_id", ADA)
 }
 
-fn in_team() -> Tl {
+pub(crate) fn in_team() -> Tl {
     tl("peerChannel").arg("channel_id", TEAM)
 }
 
-fn dialog(peer: Tl, top: i32, unread: i32) -> Tl {
+pub(crate) fn dialog(peer: Tl, top: i32, unread: i32) -> Tl {
     tl("dialog")
         .arg("peer", peer)
         .arg("top_message", top)
@@ -99,12 +119,12 @@ fn dialog(peer: Tl, top: i32, unread: i32) -> Tl {
         .arg("notify_settings", tl("peerNotifySettings"))
 }
 
-fn none() -> Vec<Tl> {
+pub(crate) fn none() -> Vec<Tl> {
     Vec::new()
 }
 
 impl Bench {
-    fn new(signed_in: bool) -> Self {
+    pub(crate) fn new(signed_in: bool) -> Self {
         let host = Rc::new(TestHost::default());
         set_host(host.clone());
         let timers: Timers = Rc::default();
@@ -120,7 +140,7 @@ impl Bench {
     }
 
     /// An account with two chats: Ada with one unread message, and a team.
-    fn live() -> Self {
+    pub(crate) fn live() -> Self {
         let bench = Self::new(true);
         bench.client.start_live();
         bench.client.catch_up();
@@ -137,18 +157,18 @@ impl Bench {
         bench
     }
 
-    fn answer(&self, name: &str, answer: crate::net::Answer) {
+    pub(crate) fn answer(&self, name: &str, answer: crate::net::Answer) {
         self.client.net.answer_call(name, answer);
     }
 
-    fn run_timers(&self) {
+    pub(crate) fn run_timers(&self) {
         let due: Vec<_> = self.timers.borrow_mut().drain(..).collect();
         for action in due {
             action();
         }
     }
 
-    fn open_calls(&self) -> Vec<&'static str> {
+    pub(crate) fn open_calls(&self) -> Vec<&'static str> {
         self.client.net.open_calls()
     }
 
@@ -157,7 +177,7 @@ impl Bench {
         store.thread(key).map(|t| t.messages.values().map(|m| m.body.text.clone()).collect()).unwrap_or_default()
     }
 
-    fn open(&self, peer: PeerId, messages: Vec<Tl>) -> ThreadKey {
+    pub(crate) fn open(&self, peer: PeerId, messages: Vec<Tl>) -> ThreadKey {
         let key = ThreadKey::chat(peer);
         self.client.open(key);
         let page =

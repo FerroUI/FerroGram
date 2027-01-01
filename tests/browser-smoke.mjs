@@ -85,8 +85,56 @@ const resize = async (width, height, mobile = false) => {
     await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
     return until("the new size", ({ size }) => Math.abs(size[0] - width) < 2 && Math.abs(size[1] - height) < 2);
 };
+/** The notifications of the page that the system shows now. */
+const notices = () => page.evaluate(`navigator.serviceWorker.getRegistration()
+    .then((worker) => worker.getNotifications())
+    .then((all) => all.map(({ title, body, tag, icon, silent, actions }) =>
+        ({ title, body, tag, icon: icon.slice(0, 22), silent, actions: actions.map(({ title }) => title) })))`);
+/** Chrome does not end while one is open. */
+const closeNotices = () => page.evaluate(`navigator.serviceWorker.getRegistration()
+    .then((worker) => worker?.getNotifications())
+    .then((all) => all?.forEach((notification) => notification.close()))`);
+const untilNotices = async (what, holds) => {
+    const end = Date.now() + 15000;
+    let last;
+    do {
+        last = (await notices()).sort((one, other) => one.tag.localeCompare(other.tag));
+        if (holds(last)) { return last; }
+        await sleep(100);
+    } while (Date.now() < end);
+    assert.fail(`${what}: ${JSON.stringify(last)}`);
+};
+/** Puts the window behind another one, or in front again. */
+const inFront = (front) => page.evaluate(`document.hasFocus = () => ${front}; window.dispatchEvent(new Event("${front ? "focus" : "blur"}")); true`);
+/** What the browser does for a press on a notification: no test can press on what the system draws. */
+const presser = async () => {
+    // The browser wakes the worker for it, which sleeps when it has nothing to do.
+    await page.send("ServiceWorker.enable");
+    await page.send("ServiceWorker.startWorker", { scopeURL: new URL("./", page.url).href });
+    let worker;
+    for (let wait = 0; !worker && wait < 100; wait += 1) {
+        await sleep(100);
+        const { targetInfos } = await page.browserSend("Target.getTargets");
+        worker = targetInfos.find(({ type, url }) => type === "service_worker" && url.includes("ferroui-sw.js"));
+    }
+    assert(worker, "the service worker runs");
+    const { sessionId } = await page.browserSend("Target.attachToTarget", { targetId: worker.targetId, flatten: false });
+    return (title, action) => page.browserSend("Target.sendMessageToTarget", { sessionId, message: JSON.stringify({
+        id: 1,
+        method: "Runtime.evaluate",
+        params: { expression: `(async () => {
+            // Only a real press lets a worker bring a page to the front or open one.
+            WindowClient.prototype.focus = async function () { return this; };
+            clients.openWindow = async (address) => (await caches.open("smoke")).put("opened", new Response(address));
+            const notification = (await registration.getNotifications()).find(({ title }) => title === ${JSON.stringify(title)});
+            self.dispatchEvent(new NotificationEvent("notificationclick", { notification, action: ${JSON.stringify(action)} }));
+        })()` },
+    }) });
+};
 const check = async (name, run) => {
     await run();
+    // A page that stopped still answers, so what it reported is looked at after each part.
+    assert.deepEqual(page.errors, [], `the page reported errors: ${name}`);
     console.log(`ok    ${name}`);
 };
 
@@ -377,6 +425,120 @@ try {
         await go("back");
     });
 
+    await check("notifications are allowed or blocked by the browser", async () => {
+        const browserSays = async (setting, expected) => {
+            await page.setPermission("notifications", setting);
+            await inFront(true);
+            return until(`notifications are ${setting}`, ({ permission }) => permission === expected);
+        };
+        await browserSays("prompt", "Open");
+        await go("settings:Notifications", 400);
+        await shoot("20-notifications-open");
+        await browserSays("denied", "Blocked");
+        await sleep(300);
+        await shoot("20-notifications-blocked");
+        await browserSays("granted", "Allowed");
+        await sleep(300);
+        await shoot("20-notifications");
+        await go("chats");
+    });
+
+    await check("a message of another chat comes inside of the window in front", async () => {
+        await go("chat:0");
+        await go("notify:message");
+        await until("the banner", ({ banner }) => banner.startsWith("Maya Chen: "));
+        assert.deepEqual(await notices(), [], "the system shows it only when the window is behind others");
+        await sleep(400);
+        await shoot("21-banner");
+        await go("notify:read");
+        await until("the banner goes when the message is read", ({ banner }) => banner === "");
+        await go("notify:picture");
+        await until("the banner with a picture", ({ banner }) => banner.startsWith("Tatra weekend: "));
+        await sleep(500);
+        await shoot("21-banner-picture");
+        // A press leads to the chat.
+        await drawn();
+        await page.click(1160, 98);
+        const opened = await until("the chat of the banner", ({ chat }) => chat === "Tatra weekend");
+        assert.equal(opened.banner, "");
+        await go("chat:0");
+    });
+
+    await check("the system shows one notification for each chat while the window is behind others", async () => {
+        // Chrome forgets a notification when it is asked for all of them while it puts that one up.
+        // The application waits for one before the other, and so does this check.
+        await page.evaluate(`(() => {
+            globalThis.pictures = {};
+            const worker = ServiceWorkerRegistration.prototype;
+            const { showNotification, getNotifications } = worker;
+            let last = Promise.resolve();
+            const inTurn = (run) => (last = last.then(run, run));
+            worker.showNotification = function (title, options) {
+                pictures[title] = options.image?.slice(0, 11) ?? "none";
+                return inTurn(() => showNotification.call(this, title, options));
+            };
+            worker.getNotifications = function (filter) { return inTurn(() => getNotifications.call(this, filter)); };
+        })()`);
+        await inFront(false);
+        await go("notify:message");
+        const [first, ...rest] = await untilNotices("the first message", (all) => all.length > 0);
+        assert.deepEqual(rest, []);
+        assert.equal(first.title, "Maya Chen");
+        assert.equal(first.icon, "data:image/png;base64,", "the picture of who wrote it");
+        assert.deepEqual(first.actions, ["Mark as read", "Mute for 1 hour"]);
+        assert.match(await page.evaluate("document.title"), /^\(\d+\) FerroGram$/);
+        await go("notify:message");
+        const [both, ...none] = await untilNotices("the second message", ([one]) => one?.title === "Maya Chen (2 messages)");
+        assert.deepEqual(none, [], "it replaces the first one");
+        assert.equal(both.tag, first.tag);
+        await go("notify:edit");
+        await untilNotices("the changed message", ([one]) => /\(corrected\)$/.test(one?.body));
+        await go("notify:delete");
+        await untilNotices("a message is deleted", ([one]) => one?.title === "Maya Chen");
+        await go("notify:picture");
+        await untilNotices("the photo", (all) => all.length === 2 && all.some(({ title }) => title === "Tatra weekend"));
+        // Not every browser shows a picture, or says that it does: Chrome has none on macOS.
+        assert.match(await page.evaluate(`globalThis.pictures["Tatra weekend"]`), /^data:image/);
+        await go("notify:mention");
+        await go("notify:reaction");
+        await go("notify:story");
+        const all = await untilNotices("a mention, a reaction and a story", (all) => all.length === 5);
+        console.log(`      ${all.map(({ title, body }) => `${title}: ${body.replaceAll("\n", " / ")}`).join("\n      ")}`);
+        await go("notify:read");
+        await untilNotices("what is read elsewhere goes", (all) => all.length === 4);
+    });
+
+    await check("a click on a notification, and on its buttons", async () => {
+        const press = await presser();
+        await sleep(300);
+        const before = (await state()).chat;
+        await press("Tatra weekend", "0");
+        await untilNotices("the chat is marked as read", (all) => !all.some(({ title }) => title === "Tatra weekend"));
+        assert.equal((await state()).chat, before, "a button opens nothing");
+        await press("Maya Chen", "");
+        await until("the chat of the notification", ({ chat }) => chat === "Maya Chen");
+        await inFront(true);
+        await untilNotices("the open chat has none", (all) => !all.some(({ title }) => title.startsWith("Maya Chen")));
+        await closeNotices();
+    });
+
+    await check("the settings of the notifications", async () => {
+        await go("chat:0");
+        for (const place of ["private", "groups", "channels", "stories", "reactions", "add:groups", "exception"]) {
+            await go(`notify:${place}`, 400);
+            await shoot(`22-${place.replace(":", "-")}`);
+        }
+        await go("chats");
+        await go("notify:chat", 400);
+        await shoot("22-chat");
+        assert.equal((await go("notify:tone", 400)).dialog, true);
+        await shoot("22-tone");
+        await go("back");
+        assert.equal((await go("dialog:mute", 400)).dialog, true);
+        await shoot("22-mute-until");
+        await go("close");
+    });
+
     await check("light and dark, and every accent", async () => {
         const around = () => page.evaluate(`document.documentElement.dataset.theme + " " + [...document.querySelectorAll('meta[name="theme-color"]')].map((meta) => meta.content)`);
         assert.equal((await go("theme:light")).dark, false);
@@ -471,9 +633,29 @@ try {
         await resize(320, 640, true);
         await go("chat:Tatra weekend", 400);
         await shoot("11-phone-small");
+        for (const place of ["notify:chat", "notify:tone", "settings:Notifications", "notify:private"]) {
+            if (place.startsWith("settings")) {
+                // The pages of the settings take the place of the chats.
+                await go("close");
+                await go("chats", 300);
+            }
+            await go(place, 400);
+            await shoot(`23-phone-${place.split(":")[1].toLowerCase()}`);
+        }
+        await go("close");
+        await go("chat:0", 300);
+        await go("notify:picture", 900);
+        await shoot("23-phone-banner");
         // A phone on its side.
         await resize(667, 320, true);
         await shoot("11-phone-side");
+        await go("notify:message", 900);
+        await shoot("23-side-banner");
+        await go("notify:chat", 400);
+        await shoot("23-side-chat");
+        await go("dialog:mute", 400);
+        await shoot("23-side-mute-until");
+        await go("close");
         assert.equal((await resize(1440, 900)).documents, tabs, "a phone opens no tabs");
     });
 
@@ -488,6 +670,28 @@ try {
         await shoot("13-signed-out");
     });
 
+    await check("a click on a notification after the page was closed", async () => {
+        await go("demo", 600);
+        await go("chat:0");
+        await inFront(false);
+        await go("notify:message");
+        await untilNotices("the message", ([one]) => one?.title === "Maya Chen");
+        const press = await presser();
+        await page.send("Page.navigate", { url: "about:blank" });
+        await sleep(500);
+        await press("Maya Chen", "");
+        // Only a page of the site can read what its worker has opened.
+        await page.send("Page.navigate", { url: new URL("favicon.svg", page.url).href });
+        const address = `caches.open("smoke").then((store) => store.match("opened")).then((known) => known?.text())`;
+        await page.waitFor(address, 15000);
+        const opened = await page.evaluate(address);
+        assert(opened.startsWith(new URL("./#ferroui-notification=", page.url).href), opened);
+        await page.send("Page.navigate", { url: `${page.url}${new URL(opened).hash}` });
+        await page.waitFor("typeof globalThis.ferrogram === 'object'", 180000);
+        await go("demo", 600);
+        await until("the chat of the notification", ({ chat }) => chat === "Maya Chen");
+    });
+
     assert.deepEqual(failed, [], "requests failed");
     assert.deepEqual(page.errors, [], "the page reported errors");
     console.log("ok    no failed request and no error");
@@ -496,5 +700,6 @@ try {
     await shoot("99-failed").catch(() => {});
     throw error;
 } finally {
+    await closeNotices().catch(() => {});
     await page.close();
 }

@@ -2,6 +2,7 @@
 
 use crate::art::{self, Art, Mood};
 use crate::model::*;
+use crate::notify::{NotifyPlace, NotifySettings};
 use crate::sample_pdfs;
 use crate::store::{LoadedPart, Store};
 use crate::text::parse_markup;
@@ -320,6 +321,19 @@ pub fn fill(store: &mut Store, now: i64) {
     add_bot_talk(store, now);
     add_small_talks(store, now);
     add_account_data(store, now);
+    store.notify.top = [MAYA, ADA].map(PeerId::user).to_vec();
+    store.notify.ringtones = [("Bells", [784, 988, 1175].as_slice(), 1.2), ("Two notes", &[587, 880], 0.7)]
+        .into_iter()
+        .enumerate()
+        .map(|(at, (name, notes, seconds))| {
+            let (wav, _) = art::melody(notes, seconds);
+            let mut tone = document(6900 + at as i64, &format!("{name}.wav"), "audio/wav", wav);
+            tone.duration = seconds as f64;
+            tone.kind = DocumentKind::Audio { title: name.into(), performer: String::new() };
+            tone
+        })
+        .collect();
+    store.notify.loaded = true;
 }
 
 fn add_groups(store: &mut Store, now: i64) {
@@ -436,7 +450,7 @@ fn add_groups(store: &mut Store, now: i64) {
     photos.username = "landscape_of_the_day".into();
     photos.member_count = 48_900;
     photos.full_loaded = true;
-    photos.muted_until = now + 365 * DAY;
+    photos.notify.muted_until = Some(now + 365 * DAY);
     store.upsert_chat(photos, false);
 }
 
@@ -698,7 +712,7 @@ fn add_forum(store: &mut Store, now: i64) {
             read_inbox_max: id + 5 - unread.min(4),
             read_outbox_max: id + 5,
             top_message: last,
-            draft: None,
+            ..Topic::default()
         });
     }
     all.sort_by_key(|message| message.id);
@@ -709,9 +723,9 @@ fn add_forum(store: &mut Store, now: i64) {
         chat.unread = made.iter().map(|topic| topic.unread).sum();
         chat.topics = made;
         chat.top_message = newest;
-        chat.muted_until = now + 30 * DAY;
         chat.read_outbox_max = 100;
     }
+    store.set_notify(NotifyPlace::Chat(FORUM), NotifySettings { muted_until: Some(now + 30 * DAY), ..NotifySettings::default() });
 }
 
 fn add_private_talks(store: &mut Store, now: i64) {
@@ -1112,6 +1126,73 @@ pub fn inline_answer(words: &str) -> InlineAnswer {
     }
 }
 
+/// Something that happens in the demo workspace to see its notification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Happening {
+    Message,
+    Picture,
+    /// In a group that is muted.
+    Mention,
+    Reaction,
+    Story,
+}
+
+/// The message that arrives. A reaction and a story are none.
+pub fn happening(store: &Store, what: Happening, turn: usize, now: i64) -> Option<Message> {
+    let (peer, sender, text) = match what {
+        Happening::Message => {
+            let lines = [
+                "Are you coming on Saturday?",
+                "The train leaves at **8:12**, I have your ticket.",
+                "Bring a warm jacket, it will be windy up there 🏔",
+                "And the map. Mine is ||still at your place||.",
+            ];
+            (PeerId::user(MAYA), MAYA, lines[turn % lines.len()].to_string())
+        }
+        Happening::Picture => (TRIP, SARA, "The view from the last hut".to_string()),
+        Happening::Mention => (FORUM, NOAH, "@alex_morgan can you show how the shadow is drawn?".to_string()),
+        Happening::Reaction | Happening::Story => return None,
+    };
+    let last = store.next_pending_id(peer).0.div_euclid(1000) as i32;
+    let mut message = Message::new(MessageId::server(last + 1), peer, now);
+    message.sender = Some(PeerId::user(sender));
+    message.sender_name = store.peer_name(PeerId::user(sender));
+    message.body = parse_markup(&text);
+    match what {
+        Happening::Picture => message.media = Some(Media::Photo(photo(7, 480, 320))),
+        Happening::Mention => {
+            message.topic = Some(20);
+            message.mentioned = true;
+        }
+        _ => {}
+    }
+    Some(message)
+}
+
+/// The newest message of the user in the group of the team, for somebody to react to.
+pub fn own_message(store: &Store) -> Option<MessageRef> {
+    store.thread(ThreadKey::chat(DEMO_TEAM))?.messages.values().rev().find(|message| message.outgoing).cloned()
+}
+
+/// A story of somebody the user writes to, who has none yet.
+pub fn new_story(store: &Store, now: i64) -> (PeerId, Story) {
+    let peer = PeerId::user(ADA);
+    let known = store.stories.iter().find(|entry| entry.peer == peer);
+    let id = known.and_then(|entry| entry.stories.iter().map(|story| story.id).max()).unwrap_or(0) + 1;
+    let story = Story {
+        id,
+        date: now,
+        expires: now + DAY,
+        caption: parse_markup("The new blur, on a real photo."),
+        media: Some(Media::Photo(photo(11, 360, 640))),
+        seen: false,
+        loaded: true,
+        views: 0,
+        reactions: 0,
+    };
+    (peer, story)
+}
+
 /// What the demo workspace answers to a text, and who answers.
 pub fn answer(store: &Store, key: ThreadKey, text: &str, turn: usize) -> Option<(i64, RichText, Option<Keyboard>)> {
     let chat = store.chats.get(&key.peer)?;
@@ -1215,6 +1296,25 @@ mod tests {
         let thread = store.thread(ThreadKey::chat(DEMO_TEAM)).unwrap();
         let rows = thread_rows(thread, None, NOW);
         assert!(rows.iter().any(|row| matches!(row, Row::Bubble { messages, .. } if messages.len() == 3)));
+    }
+
+    #[test]
+    fn what_happens_is_news() {
+        let mut store = Store::default();
+        fill(&mut store, NOW);
+        let wishes = crate::notify::Wishes { pinned: true };
+        for what in [Happening::Message, Happening::Picture, Happening::Mention] {
+            for turn in 0..5 {
+                let message = happening(&store, what, turn, NOW).expect("a message");
+                assert!(store.message_alert(&message, None, wishes, NOW).is_ok(), "{what:?}");
+                assert!(store.add_message(message, NOW), "{what:?} is new each time");
+            }
+        }
+        assert!(store.chats[&FORUM].is_muted(NOW) && store.chats[&PHOTOS].is_muted(NOW));
+        let mine = own_message(&store).expect("a message of the user");
+        assert!(store.reaction_alert(mine.key(), PeerId::user(ADA), NOW, None, NOW).is_ok());
+        let (peer, story) = new_story(&store, NOW);
+        assert!(store.story_alert(peer, story.date, NOW).is_ok());
     }
 
     #[test]

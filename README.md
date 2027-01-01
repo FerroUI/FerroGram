@@ -29,12 +29,41 @@ The demo workspace needs no account: its people and messages are invented, and n
 | **Groups and channels** | Topics, comments, members, administrators, permissions, slow mode, invite links with their own rules, requests to join, allowed reactions, signatures, discussion groups, writing in the name of a channel, recent actions, creation and editing |
 | **Accounts** | Up to six on one device. One is connected, the others wait with their sessions |
 | **People** | Contacts, profiles with their photos, blocking, groups in common, reports |
-| **Settings** | Profile, notifications, privacy, devices, connected websites, timers, the second password, storage, appearance, language of translations, folders, stickers |
+| **Notifications** | One for each chat or topic, with the picture of who wrote, answers and buttons; settings for every kind of chat, chat and topic; sounds of the account; a count on the icon |
+| **Settings** | Profile, privacy, devices, connected websites, timers, the second password, storage, appearance, language of translations, folders, stickers |
 | **Previews** | Source code with colours, Markdown and PDF files open from the chat they are in |
 
 Two panels stand beside the chats: the list on the left, the details on the right. Each one is pinned, waits at
 the edge of the window or is hidden. Chats and documents open as tabs that can be moved, split and floated. On a
 phone the same views are shown one at a time.
+
+### Notifications
+
+New messages, mentions, pinned messages, reactions, stories and contacts who join appear as notifications of the
+system while another window or tab is in front, and as a banner inside of the window for the chats that are not
+open. Each chat and each topic of a forum has one notification, which grows with new messages, changes when a
+message is edited and goes away when it is deleted or when the chat is read, here or on another device. A muted
+chat is silent, apart from a mention by somebody who is not muted. Silent and scheduled messages make no sound.
+
+The settings of private chats, groups, channels, stories and reactions, the exceptions of single chats and topics,
+and the sounds are kept in the Telegram account, so they are the same on all devices. What a notification may
+show, the banners and the count on the icon are settings of the device.
+
+| | Browser | Windows | macOS | Linux |
+| :--- | :--- | :--- | :--- | :--- |
+| Open the message, mark as read, mute for an hour | Yes | Yes | In a bundle | Yes |
+| Answer in the notification | Not offered by browsers | Yes | In a bundle | In KDE Plasma |
+| Count on the icon | Installed as an app | Yes | Yes | In docks that show one |
+
+macOS shows notifications only for an application in a bundle, which `cargo run` does not make.
+
+In the browser notifications come while FerroGram is open in a tab, also one in the background. The ones that are
+already shown keep working after the tab is closed: a press opens FerroGram at the message. New ones need a tab.
+Telegram can send them to a closed page (`account.registerDevice`, token type 10), but Chrome, Edge and Safari
+accept that only with the public key of the server that sends them, and the documentation of Telegram names none.
+
+The demo workspace has a card in *Settings, Notifications and sounds* that lets messages, mentions, reactions and
+stories arrive, so that all of this can be tried without an account.
 
 ### What it does not do
 
@@ -42,7 +71,7 @@ phone the same views are shown one at a time.
 - Secret chats, which exist only between two devices.
 - Games and payments of bots. They are shown, and open in Telegram.
 - Stickers made of video are shown as their still picture.
-- In the browser, files above 500 MB.
+- In the browser, files above 500 MB, and notifications while no tab is open.
 
 ## Build
 

@@ -1,6 +1,7 @@
 //! The settings: the account, notifications, privacy, data, looks, folders and devices.
 
 use crate::common::*;
+use crate::notifications::{AddExceptionPage, NotificationsPage, PlacePage, ReactionNotices, ScopePage, StoryNotices};
 use crate::people::{PeerAction, PeerRow, PhotoButton};
 use ferrogram_client::host::PickedFile;
 use ferrogram_client::{PasswordState, Settings, ThemeChoice, LANGUAGES};
@@ -14,6 +15,11 @@ pub fn SettingsPage(section: Section) -> Element {
         Section::Main => rsx! { MainPage {} },
         Section::Profile => rsx! { ProfilePage {} },
         Section::Notifications => rsx! { NotificationsPage {} },
+        Section::NoticeScope(scope) => rsx! { ScopePage { key: format!("{scope:?}"), scope } },
+        Section::StoryNotices => rsx! { StoryNotices {} },
+        Section::ReactionNotices => rsx! { ReactionNotices {} },
+        Section::AddException(scope) => rsx! { AddExceptionPage { key: format!("{scope:?}"), scope } },
+        Section::NoticesOf(place) => rsx! { PlacePage { key: format!("{place:?}"), place, left: true } },
         Section::Privacy => rsx! { PrivacyPage {} },
         Section::Blocked => rsx! { BlockedPage {} },
         Section::Password => rsx! { PasswordPage {} },
@@ -201,67 +207,6 @@ fn ProfilePage() -> Element {
                     Card { LinkRow { icon: icons::PHONE, title: "Phone number", value: phone.clone(), press: act(move || client().copy(&phone, "The phone number")) } }
                 }
                 WordButton { text: "Save", wide: true, enabled: first.with(|name| !name.trim().is_empty()), press: save }
-            }
-        }
-    }
-}
-
-// ---- Notifications --------------------------------------------------------------------------
-
-#[component(rerender)]
-fn NotificationsPage() -> Element {
-    let p = theme().palette();
-    let allowed = use_signal(|| None::<bool>);
-    use_hook(move || {
-        host().notifications_allowed(false, Box::new(move |yes| {
-            if allowed.is_alive() {
-                allowed.set(Some(yes));
-            }
-        }));
-    });
-    let on = client().settings.with(|settings| settings.notifications);
-    let change: Rc<dyn Fn(bool)> = Rc::new(move |on| {
-        client().set(|settings| settings.notifications = on);
-        if on {
-            host().notifications_allowed(true, Box::new(move |yes| {
-                if allowed.is_alive() {
-                    allowed.set(Some(yes));
-                }
-            }));
-        }
-    });
-    let refused = on && allowed.get() == Some(false);
-    rsx! {
-        Page {
-            title: "Notifications and sounds",
-            back: back(),
-            StackPanel {
-                Card {
-                    StackPanel {
-                        SwitchRow { title: "Notifications", below: "Show new messages when the app is in the background", on, change }
-                        { device_switch("Message preview", "Show the message text in notifications", |s| s.notification_text, |s, on| s.notification_text = on) }
-                        { device_switch("Sounds", "Play a sound for new messages", |s| s.sounds, |s, on| s.sounds = on) }
-                    }
-                }
-                if refused {
-                    Card {
-                        StackPanel {
-                            margin: (14.0, 12.0),
-                            spacing: 10.0,
-                            { words("Notifications are blocked by your browser or system. Allow them there, then try again.", Font::BODY - 0.5, p.text_primary) }
-                            WordButton {
-                                text: "Try again",
-                                look: "soft",
-                                press: act(move || host().notifications_allowed(true, Box::new(move |yes| {
-                                    if allowed.is_alive() {
-                                        allowed.set(Some(yes));
-                                    }
-                                }))),
-                            }
-                        }
-                    }
-                }
-                { words("Right-click or hold a chat in the list to mute it.", Font::CAPTION, p.text_secondary).margin((12.0, 0.0)) }
             }
         }
     }

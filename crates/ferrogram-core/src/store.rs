@@ -4,6 +4,7 @@
 //! after an update does not depend on where the update came from.
 
 use crate::model::*;
+use crate::notify::{NotifyBook, NotifyScope};
 use crate::time;
 use std::collections::{BTreeMap, HashMap};
 
@@ -30,6 +31,8 @@ pub struct Store {
     /// The links to join a chat, and the people who ask to.
     pub invites: HashMap<PeerId, Vec<InviteLink>>,
     pub requests: HashMap<PeerId, Vec<JoinRequest>>,
+    /// The settings of the notifications that belong to no single chat.
+    pub notify: NotifyBook,
     pub folders: Vec<Folder>,
     pub contacts: Vec<i64>,
     pub blocked: Vec<i64>,
@@ -111,7 +114,7 @@ impl Store {
     pub fn upsert_chat(&mut self, chat: Chat, partial: bool) {
         match self.chats.get_mut(&chat.id) {
             None => {
-                self.chats.insert(chat.id, chat);
+                self.insert_chat(chat);
             }
             Some(known) => {
                 known.title = chat.title;
@@ -156,9 +159,16 @@ impl Store {
             if let Some(user) = self.users.get(&id) {
                 apply_user_to_chat(user, &mut chat);
             }
-            self.chats.insert(peer, chat);
+            self.insert_chat(chat);
         }
         peer
+    }
+
+    /// A chat that is new here is muted when all chats of its kind are.
+    fn insert_chat(&mut self, mut chat: Chat) {
+        let scope = self.notify.scope(NotifyScope::of(chat.kind));
+        chat.muted_until = chat.notify.muted_until.or(scope.muted_until).unwrap_or(0);
+        self.chats.insert(chat.id, chat);
     }
 
     /// The name of a chat in a list: the chat with oneself is called the saved messages.
@@ -294,15 +304,6 @@ impl Store {
             }
         }
         (count, loud)
-    }
-
-    /// The unread messages of the chats that are not muted, for the title of the window.
-    pub fn total_unread(&self, now: i64) -> i32 {
-        self.chats
-            .values()
-            .filter(|chat| chat.listed && !chat.archived && !chat.is_muted(now))
-            .map(|chat| chat.unread.max(i32::from(chat.unread_mark)))
-            .sum()
     }
 
     // ---- Messages ---------------------------------------------------------------------------

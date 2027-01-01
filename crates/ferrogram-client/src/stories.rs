@@ -31,6 +31,7 @@ impl Client {
                 })
                 .collect();
             client.change(Part::ACCOUNT, |store| store.stories = stories);
+            client.use_chosen();
         });
     }
 

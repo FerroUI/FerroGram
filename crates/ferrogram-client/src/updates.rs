@@ -5,7 +5,8 @@
 //! have a sequence each.
 
 use crate::convert::{self, objects, peer_of};
-use crate::host::{after, host};
+use crate::host::after;
+use crate::notify::notify_settings;
 use crate::{Client, Mode, Part};
 use ferrogram_core::*;
 use ferrogram_mtproto::{call, tl, Tl, TlObject, TlValue};
@@ -76,6 +77,7 @@ impl Client {
         self.load_contacts();
         self.load_stories();
         self.load_self();
+        self.load_notify_settings();
         self.try_ask(call("account.updateStatus").arg("offline", false), |_, _| {});
     }
 
@@ -359,13 +361,13 @@ impl Client {
         if message.outgoing {
             self.keep_sent_file(&message);
         }
-        let notify = (!message.outgoing && !message.silent && message.date > now - 120).then(|| message.clone());
+        let news = message.clone();
         let new = self.change(Part::CHATS.and(Part::MESSAGES), |store| store.add_message(message, now));
         if first && self.is_live() {
             self.refresh_chat(peer);
         }
-        if let Some(message) = notify.filter(|_| new) {
-            self.notify(&message);
+        if new {
+            self.tell_message(&news);
         }
     }
 
@@ -382,33 +384,6 @@ impl Client {
                 self.files.also_known_as(&photo.full.file.key, blob);
             }
         }
-    }
-
-    fn notify(&self, message: &Message) {
-        let settings = self.settings.get_untracked();
-        let watched = host().is_visible()
-            && self.active.get().is_some_and(|key| key.peer == message.peer && key.topic.is_none_or(|t| message.topic == Some(t)));
-        let store = self.store.borrow();
-        let Some(chat) = store.chats.get(&message.peer) else { return };
-        if chat.is_muted(time::now()) && !message.mentioned || chat.archived || chat.left || watched {
-            return;
-        }
-        if settings.sounds {
-            host().play_message_sound();
-        }
-        if !settings.notifications || host().is_visible() {
-            return;
-        }
-        let text = if settings.notification_text {
-            let text = message.summary();
-            match chat.is_group() {
-                true => format!("{}: {text}", store.sender_name(message)),
-                false => text,
-            }
-        } else {
-            "New message".to_string()
-        };
-        host().notify(&chat.title, &text, &format!("{}", chat.id.0));
     }
 
     // ---- Single changes ---------------------------------------------------------------------
@@ -444,7 +419,8 @@ impl Client {
             "updateEditMessage" | "updateEditChannelMessage" => {
                 let message = update.obj("message").and_then(|value| convert::message(value, &self.store.borrow()));
                 if let Some(message) = message {
-                    self.change(Part::CHATS.and(Part::MESSAGES), |store| store.edit_message(message));
+                    self.change(Part::CHATS.and(Part::MESSAGES), |store| store.edit_message(message.clone()));
+                    self.news_edited(&message);
                 }
             }
             "updateMessageID" => {
@@ -453,9 +429,11 @@ impl Client {
             }
             "updateDeleteMessages" => {
                 self.change(Part::ALL, |store| store.delete_messages(None, &ids()));
+                self.news_deleted(None, &ids().into_iter().map(MessageId::server).collect::<Vec<_>>());
             }
             "updateDeleteChannelMessages" => {
                 self.change(Part::ALL, |store| store.delete_messages(channel, &ids()));
+                self.news_deleted(channel, &ids().into_iter().map(MessageId::server).collect::<Vec<_>>());
             }
             "updateReadHistoryInbox" => {
                 let (max, rest) = (update.int("max_id").unwrap_or(0), update.int("still_unread_count"));
@@ -520,6 +498,9 @@ impl Client {
                             message.reactions = reactions;
                         })
                     });
+                    if let Some((from, kind, date)) = value.and_then(convert::newest_reaction) {
+                        self.tell_reaction(peer, MessageId::server(id), from, &kind, date);
+                    }
                 }
             }
             "updateMessagePoll" => {
@@ -671,16 +652,8 @@ impl Client {
                     self.channel_difference(channel);
                 }
             }
-            "updateNotifySettings" => {
-                if let Some(peer) = update.obj("peer").and_then(|peer| peer_of(peer, "peer")) {
-                    let until = convert::muted_until(update.obj("notify_settings"));
-                    self.change(chats, |store| {
-                        if let Some(chat) = store.chats.get_mut(&peer) {
-                            chat.muted_until = until;
-                        }
-                    });
-                }
-            }
+            "updateNotifySettings" => self.take_notify_settings(update),
+            "updateSavedRingtones" => self.load_ringtones(),
             "updateDraftMessage" => {
                 if let Some(peer) = peer() {
                     let draft = update.obj("draft").and_then(convert::draft);
@@ -787,6 +760,7 @@ impl Client {
                 if update.flag("popup") {
                     self.say(convert::text(update, "message"));
                 }
+                self.take_service_notice(update);
             }
             "updateStickerSets" | "updateStickerSetsOrder" | "updateNewStickerSet" => {
                 self.forget_asked("stickers");
@@ -795,7 +769,19 @@ impl Client {
             "updateRecentStickers" => self.load_recent_stickers(),
             "updateFavedStickers" => self.load_favorite_stickers(),
             "updateSavedGifs" => self.forget_asked("gifs"),
-            "updateStory" => self.load_stories(),
+            "updateStory" => {
+                let story = update.obj("story").filter(|story| story.name == "storyItem").and_then(|story| convert::story(story, 0));
+                if let (Some(peer), Some(story)) = (peer(), story) {
+                    self.tell_story(peer, &story);
+                }
+                self.load_stories();
+            }
+            "updateNewStoryReaction" => {
+                let kind = update.obj("reaction").and_then(convert::reaction_kind);
+                if let (Some(peer), Some(id), Some(kind)) = (peer(), update.int("story_id"), kind) {
+                    self.tell_story_reaction(id, peer, &kind);
+                }
+            }
             "updateReadStories" => {
                 if let Some(peer) = peer() {
                     let max = update.int("max_id").unwrap_or(0);
@@ -881,13 +867,14 @@ impl Client {
             chat.unread_reactions = dialog.int("unread_reactions_count").unwrap_or(0);
             chat.read_inbox_max = dialog.int("read_inbox_max_id").unwrap_or(0);
             chat.read_outbox_max = dialog.int("read_outbox_max_id").unwrap_or(0);
-            chat.muted_until = convert::muted_until(dialog.obj("notify_settings"));
+            chat.notify = notify_settings(dialog.obj("notify_settings"));
             chat.auto_delete = dialog.int("ttl_period").unwrap_or(0);
             chat.draft = dialog.obj("draft").and_then(convert::draft);
             if let Some(pts) = dialog.int("pts") {
                 chat.pts = pts;
             }
         }
+        store.settle_mutes();
         drop(store);
         self.touch(Part::ALL);
     }
@@ -945,6 +932,7 @@ impl Client {
             }
             client.touch(Part::CHATS);
             client.publish_unread();
+            client.use_chosen();
             // Folders, search and unread counts need the whole list.
             if let Some(last) = last.filter(|_| !complete && page < 50) {
                 let client = client.rc();
