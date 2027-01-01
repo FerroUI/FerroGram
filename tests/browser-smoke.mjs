@@ -106,6 +106,31 @@ const untilNotices = async (what, holds) => {
 };
 /** Puts the window behind another one, or in front again. */
 const inFront = (front) => page.evaluate(`document.hasFocus = () => ${front}; window.dispatchEvent(new Event("${front ? "focus" : "blur"}")); true`);
+/** What the browser does for a press on a notification: no test can press on what the system draws. */
+const presser = async () => {
+    // The browser wakes the worker for it, which sleeps when it has nothing to do.
+    await page.send("ServiceWorker.enable");
+    await page.send("ServiceWorker.startWorker", { scopeURL: new URL("./", page.url).href });
+    let worker;
+    for (let wait = 0; !worker && wait < 100; wait += 1) {
+        await sleep(100);
+        const { targetInfos } = await page.browserSend("Target.getTargets");
+        worker = targetInfos.find(({ type, url }) => type === "service_worker" && url.includes("ferroui-sw.js"));
+    }
+    assert(worker, "the service worker runs");
+    const { sessionId } = await page.browserSend("Target.attachToTarget", { targetId: worker.targetId, flatten: false });
+    return (title, action) => page.browserSend("Target.sendMessageToTarget", { sessionId, message: JSON.stringify({
+        id: 1,
+        method: "Runtime.evaluate",
+        params: { expression: `(async () => {
+            // Only a real press lets a worker bring a page to the front or open one.
+            WindowClient.prototype.focus = async function () { return this; };
+            clients.openWindow = async (address) => (await caches.open("smoke")).put("opened", new Response(address));
+            const notification = (await registration.getNotifications()).find(({ title }) => title === ${JSON.stringify(title)});
+            self.dispatchEvent(new NotificationEvent("notificationclick", { notification, action: ${JSON.stringify(action)} }));
+        })()` },
+    }) });
+};
 const check = async (name, run) => {
     await run();
     // A page that stopped still answers, so what it reported is looked at after each part.
@@ -483,28 +508,7 @@ try {
     });
 
     await check("a click on a notification, and on its buttons", async () => {
-        // What the browser does for a press: no test can press on what the system draws.
-        // The browser wakes the worker for it, which sleeps when it has nothing to do.
-        await page.send("ServiceWorker.enable");
-        await page.send("ServiceWorker.startWorker", { scopeURL: new URL("./", page.url).href });
-        let worker;
-        for (let wait = 0; !worker && wait < 100; wait += 1) {
-            await sleep(100);
-            const { targetInfos } = await page.browserSend("Target.getTargets");
-            worker = targetInfos.find(({ type, url }) => type === "service_worker" && url.includes("ferroui-sw.js"));
-        }
-        assert(worker, "the service worker runs");
-        const { sessionId } = await page.browserSend("Target.attachToTarget", { targetId: worker.targetId, flatten: false });
-        const press = (title, action) => page.browserSend("Target.sendMessageToTarget", { sessionId, message: JSON.stringify({
-            id: 1,
-            method: "Runtime.evaluate",
-            params: { expression: `(async () => {
-                // Only a real press lets a worker bring a page to the front.
-                WindowClient.prototype.focus = async function () { return this; };
-                const notification = (await registration.getNotifications()).find(({ title }) => title === ${JSON.stringify(title)});
-                self.dispatchEvent(new NotificationEvent("notificationclick", { notification, action: ${JSON.stringify(action)} }));
-            })()` },
-        }) });
+        const press = await presser();
         await sleep(300);
         const before = (await state()).chat;
         await press("Tatra weekend", "0");
@@ -663,6 +667,28 @@ try {
     await check("signing out leads back to the sign-in", async () => {
         assert.equal((await go("sign-out", 500)).mode, "Login");
         await shoot("13-signed-out");
+    });
+
+    await check("a click on a notification after the page was closed", async () => {
+        await go("demo", 600);
+        await go("chat:0");
+        await inFront(false);
+        await go("notify:message");
+        await untilNotices("the message", ([one]) => one?.title === "Maya Chen");
+        const press = await presser();
+        await page.send("Page.navigate", { url: "about:blank" });
+        await sleep(500);
+        await press("Maya Chen", "");
+        // Only a page of the site can read what its worker has opened.
+        await page.send("Page.navigate", { url: new URL("favicon.svg", page.url).href });
+        const address = `caches.open("smoke").then((store) => store.match("opened")).then((known) => known?.text())`;
+        await page.waitFor(address, 15000);
+        const opened = await page.evaluate(address);
+        assert(opened.startsWith(new URL("./#ferroui-notification=", page.url).href), opened);
+        await page.send("Page.navigate", { url: `${page.url}${new URL(opened).hash}` });
+        await page.waitFor("typeof globalThis.ferrogram === 'object'", 180000);
+        await go("demo", 600);
+        await until("the chat of the notification", ({ chat }) => chat === "Maya Chen");
     });
 
     assert.deepEqual(failed, [], "requests failed");
