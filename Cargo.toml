@@ -158,6 +158,7 @@ ferroui-build = { version = "=0.7.0-preview.1", path = "FerroUI/src/FerroUI.Buil
 xamlx = { version = "=0.7.0-preview.1", path = "FerroUI/external/XamlX/src/XamlX" }
 ferroui-microcom = { version = "=0.7.0-preview.1", path = "FerroUI/src/FerroUI.MicroCom" }
 microcom-codegen = { version = "=0.7.0-preview.1", path = "FerroUI/src/tools/MicroCom.CodeGenerator" }
+ferroui-setup-core = { version = "=0.7.0-preview.1", path = "FerroUI/src/tools/FerroUI.Setup.Core" }
 ferroui-native = { version = "=0.7.0-preview.1", path = "FerroUI/src/FerroUI.Native" }
 # Without its default feature `angle`: a crate that wants ANGLE asks for it (ferroui-desktop, the
 # desktop catalog, the integration tests), and ferroui-winui, which does not need it to compile, is
