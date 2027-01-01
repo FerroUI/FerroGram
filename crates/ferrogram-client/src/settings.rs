@@ -1,0 +1,91 @@
+//! The settings of this device. They are kept beside the session and never leave the device.
+
+use crate::host::host;
+use serde::{Deserialize, Serialize};
+
+const KEY: &str = "ferrogram_settings_v1";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemeChoice {
+    System,
+    Light,
+    Dark,
+}
+
+/// Where a tool panel is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PanelPlace {
+    /// Beside the chat, always visible.
+    Pinned,
+    /// A tab on the edge of the window that opens over the chat.
+    AutoHide,
+    Hidden,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub theme: ThemeChoice,
+    /// The place of the accent colour in the list of the theme.
+    pub accent: usize,
+    pub wallpaper: usize,
+    pub text_size: i32,
+    /// Enter sends and Shift+Enter starts a line, or the other way round.
+    pub enter_sends: bool,
+    pub notifications: bool,
+    pub notification_text: bool,
+    pub sounds: bool,
+    pub load_photos: bool,
+    /// Files up to this size are downloaded without a click.
+    pub load_files_mb: i32,
+    pub play_gifs: bool,
+    pub recent_emoji: Vec<String>,
+    pub chats_panel: PanelPlace,
+    pub info_panel: PanelPlace,
+    pub chats_width: f64,
+    pub info_width: f64,
+    pub voice_rate: f64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: ThemeChoice::System,
+            accent: 0,
+            wallpaper: 0,
+            text_size: 14,
+            enter_sends: true,
+            notifications: true,
+            notification_text: true,
+            sounds: true,
+            load_photos: true,
+            load_files_mb: 2,
+            play_gifs: true,
+            recent_emoji: Vec::new(),
+            chats_panel: PanelPlace::Pinned,
+            info_panel: PanelPlace::Hidden,
+            chats_width: 340.0,
+            info_width: 340.0,
+            voice_rate: 1.0,
+        }
+    }
+}
+
+impl Settings {
+    pub fn load() -> Self {
+        host().load(KEY).and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        if let Ok(json) = serde_json::to_string(self) {
+            host().save(KEY, &json);
+        }
+    }
+
+    /// Puts an emoji first in the list of those used last.
+    pub fn use_emoji(&mut self, emoji: &str) {
+        self.recent_emoji.retain(|known| known != emoji);
+        self.recent_emoji.insert(0, emoji.to_string());
+        self.recent_emoji.truncate(36);
+    }
+}

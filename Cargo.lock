@@ -455,6 +455,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrogram-client"
+version = "0.1.0"
+dependencies = [
+ "ferrogram-core",
+ "ferrogram-mtproto",
+ "ferroui-base",
+ "ferroui-view",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ferrogram-code"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,445 @@
+//! The client behind the views: the connection, the sign-in, the updates, the files and every
+//! action of the user.
+//!
+//! [`Client`] holds the [`Store`] and a few signals that count its changes. A view reads the store
+//! through [`Client::read`], which makes it depend on the parts it names, and changes it only by
+//! the actions. The demo workspace uses the same store and the same actions; only the calls to the
+//! server are left out.
+
+mod actions;
+mod chat_actions;
+pub mod convert;
+mod demo;
+mod files;
+pub mod host;
+mod login;
+pub mod net;
+mod peer_actions;
+mod settings;
+#[cfg(test)]
+mod tests;
+mod updates;
+
+pub use actions::{MediaKind, SearchResult, SendOptions};
+pub use files::{FileState, Files};
+pub use login::{CodeKind, LoginState, LoginStep};
+pub use net::LinkState;
+pub use peer_actions::{Invite, LinkTarget};
+pub use settings::{PanelPlace, Settings, ThemeChoice};
+
+use ferrogram_core::{time, MessageId, PeerId, Store, ThreadKey};
+use ferrogram_mtproto::{MtProtoSession, RpcError, Tl, TlValue};
+use ferroui_base::ferro_thread_local;
+use ferroui_view::{signal, Owner, Signal};
+use host::{after, host};
+use net::{Net, NetEvent};
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+use std::time::Duration;
+
+/// The parts of the store that change together.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Part(u8);
+
+impl Part {
+    /// The chats: the list, people, unread counts, who is typing.
+    pub const CHATS: Part = Part(1);
+    /// The messages of the open chats.
+    pub const MESSAGES: Part = Part(2);
+    /// The account: folders, contacts, sessions, stickers, stories.
+    pub const ACCOUNT: Part = Part(4);
+    pub const ALL: Part = Part(7);
+
+    pub const fn and(self, other: Part) -> Part {
+        Part(self.0 | other.0)
+    }
+
+    const fn has(self, other: Part) -> bool {
+        self.0 & other.0 != 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Nobody is signed in.
+    Login,
+    /// The workspace with invented content, without a network.
+    Demo,
+    Live,
+}
+
+/// A short message about what happened, shown above the views for a while.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notice {
+    pub id: u64,
+    pub text: String,
+    pub error: bool,
+}
+
+pub struct Client {
+    weak: Weak<Client>,
+    pub net: Rc<Net>,
+    pub store: RefCell<Store>,
+    parts: [Signal<u64>; 3],
+    pub mode: Signal<Mode>,
+    pub link: Signal<LinkState>,
+    /// The chats and messages are being brought up to date after a pause.
+    pub updating: Signal<bool>,
+    pub login: Signal<LoginState>,
+    pub settings: Signal<Settings>,
+    pub notice: Signal<Option<Notice>>,
+    /// The time, once a minute: for what says how long ago something was.
+    pub minute: Signal<i64>,
+    pub files: Files,
+    position: RefCell<updates::Position>,
+    /// The chat the user is looking at, which needs no notifications.
+    active: Cell<Option<ThreadKey>>,
+    seconds: Cell<u32>,
+    turn: Cell<usize>,
+    notices: Cell<u64>,
+    code_hash: RefCell<String>,
+    asked: RefCell<std::collections::HashSet<String>>,
+    typing_sent: Cell<i64>,
+}
+
+ferro_thread_local! {
+    static CLIENT: RefCell<Option<Rc<Client>>> = const { RefCell::new(None) };
+}
+
+/// The client of the application. It is made when it is first asked for, after the host is set.
+pub fn client() -> Rc<Client> {
+    if let Some(client) = CLIENT.with(|slot| slot.borrow().clone()) {
+        return client;
+    }
+    let client = Client::new();
+    CLIENT.with(|slot| *slot.borrow_mut() = Some(client.clone()));
+    client
+}
+
+impl Client {
+    pub fn new() -> Rc<Self> {
+        let owner = Owner::new_root();
+        let session = Net::load_session().filter(|session| (1..=5).contains(&session.active_dc));
+        let session = session.unwrap_or_else(|| MtProtoSession::new(0, ""));
+        let net = Net::new(session);
+        let client = owner.with(|| {
+            Rc::new_cyclic(|weak: &Weak<Client>| Client {
+                weak: weak.clone(),
+                net,
+                store: RefCell::new(Store::default()),
+                parts: [signal(0), signal(0), signal(0)],
+                mode: signal(Mode::Login),
+                link: signal(LinkState::Offline),
+                updating: signal(false),
+                login: signal(LoginState::default()),
+                settings: signal(Settings::load()),
+                notice: signal(None),
+                minute: signal(time::now()),
+                files: Files::new(owner.clone()),
+                position: RefCell::default(),
+                active: Cell::new(None),
+                seconds: Cell::new(0),
+                turn: Cell::new(0),
+                notices: Cell::new(0),
+                code_hash: RefCell::default(),
+                asked: RefCell::default(),
+                typing_sent: Cell::new(0),
+            })
+        });
+        let weak = client.weak.clone();
+        client.net.listen(Rc::new(move |event| {
+            if let Some(client) = weak.upgrade() {
+                client.net_event(event);
+            }
+        }));
+        client
+    }
+
+    pub(crate) fn rc(&self) -> Rc<Client> {
+        self.weak.upgrade().expect("the client is alive while it is used")
+    }
+
+    /// Starts the clock, and the account that was signed in before.
+    pub fn start(&self) {
+        self.tick_later();
+        if self.net.session.borrow().authorized {
+            self.start_live();
+        } else {
+            self.begin_login();
+        }
+    }
+
+    fn tick_later(&self) {
+        let weak = self.weak.clone();
+        after(Duration::from_secs(1), move || {
+            if let Some(client) = weak.upgrade() {
+                client.tick();
+                client.tick_later();
+            }
+        });
+    }
+
+    fn tick(&self) {
+        let second = self.seconds.get().wrapping_add(1);
+        self.seconds.set(second);
+        let now = time::now();
+        ferroui_view::batch(|| {
+            self.net.tick();
+            self.login_tick(now);
+            if self.store.borrow_mut().expire(now) {
+                self.touch(Part::CHATS);
+            }
+            if second % 30 == 0 {
+                self.minute.set(now);
+            }
+        });
+    }
+
+    // ---- The store --------------------------------------------------------------------------
+
+    /// Tells the views that parts of the store changed.
+    pub fn touch(&self, parts: Part) {
+        for (index, signal) in self.parts.iter().enumerate() {
+            if parts.has(Part(1 << index)) {
+                signal.update(|count| *count += 1);
+            }
+        }
+    }
+
+    /// Makes the caller depend on parts of the store.
+    pub fn track(&self, parts: Part) {
+        for (index, signal) in self.parts.iter().enumerate() {
+            if parts.has(Part(1 << index)) {
+                signal.with(|_| ());
+            }
+        }
+    }
+
+    /// Reads the store and makes the caller depend on the parts it names.
+    pub fn read<R>(&self, parts: Part, read: impl FnOnce(&Store) -> R) -> R {
+        self.track(parts);
+        read(&self.store.borrow())
+    }
+
+    /// Changes the store and tells the views.
+    pub fn change<R>(&self, parts: Part, change: impl FnOnce(&mut Store) -> R) -> R {
+        let result = change(&mut self.store.borrow_mut());
+        self.touch(parts);
+        result
+    }
+
+    pub fn me(&self) -> i64 {
+        self.store.borrow().me
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.mode.get_untracked() == Mode::Live
+    }
+
+    pub fn is_demo(&self) -> bool {
+        self.mode.get_untracked() == Mode::Demo
+    }
+
+    /// Changes the settings of the device and keeps them.
+    pub fn set(&self, change: impl FnOnce(&mut Settings)) {
+        let mut settings = self.settings.get_untracked();
+        change(&mut settings);
+        settings.save();
+        self.settings.set_if_changed(settings);
+    }
+
+    /// The chat the user is looking at.
+    pub fn set_active(&self, key: Option<ThreadKey>) {
+        self.active.set(key);
+    }
+
+    // ---- Notices ----------------------------------------------------------------------------
+
+    pub fn say(&self, text: impl Into<String>) {
+        self.show_notice(text.into(), false);
+    }
+
+    pub fn complain(&self, text: impl Into<String>) {
+        self.show_notice(text.into(), true);
+    }
+
+    fn show_notice(&self, text: String, error: bool) {
+        let id = self.notices.get() + 1;
+        self.notices.set(id);
+        self.notice.set(Some(Notice { id, text, error }));
+        let weak = self.weak.clone();
+        after(Duration::from_secs(if error { 6 } else { 4 }), move || {
+            let Some(client) = weak.upgrade() else { return };
+            if client.notice.with_untracked(|notice| notice.as_ref().is_some_and(|notice| notice.id == id)) {
+                client.notice.set(None);
+            }
+        });
+    }
+
+    // ---- Calls ------------------------------------------------------------------------------
+
+    /// Calls a function of the server and hands the answer over. Failures are shown.
+    pub(crate) fn ask(&self, query: Tl, done: impl FnOnce(&Client, TlValue) + 'static) {
+        let weak = self.weak.clone();
+        self.net.call(query, move |answer| {
+            let Some(client) = weak.upgrade() else { return };
+            ferroui_view::batch(|| match answer {
+                Ok(value) => done(&client, value),
+                Err(error) => client.complain(explain(&error)),
+            });
+        });
+    }
+
+    /// Calls a function of the server and hands over the answer or the error.
+    pub(crate) fn try_ask(&self, query: Tl, done: impl FnOnce(&Client, Result<TlValue, RpcError>) + 'static) {
+        let weak = self.weak.clone();
+        self.net.call(query, move |answer| {
+            if let Some(client) = weak.upgrade() {
+                ferroui_view::batch(|| done(&client, answer));
+            }
+        });
+    }
+
+    /// Calls a function whose answer is a set of updates.
+    pub(crate) fn act(&self, query: Tl) {
+        self.ask(query, |client, value| client.apply_updates(&value));
+    }
+
+    /// Asks for something once per session.
+    pub(crate) fn first_time(&self, what: impl Into<String>) -> bool {
+        self.asked.borrow_mut().insert(what.into())
+    }
+
+    pub(crate) fn forget_asked(&self, what: &str) {
+        self.asked.borrow_mut().remove(what);
+    }
+
+    fn net_event(&self, event: NetEvent) {
+        ferroui_view::batch(|| match event {
+            NetEvent::State(state) => self.link.set_if_changed(state),
+            NetEvent::Ready => {
+                if self.net.session.borrow().authorized {
+                    self.catch_up();
+                } else {
+                    self.login_connected();
+                }
+            }
+            NetEvent::SessionCreated => {
+                if self.net.session.borrow().authorized {
+                    self.catch_up();
+                }
+            }
+            NetEvent::Update(update) => self.apply_updates(&update),
+            NetEvent::SessionChanged => self.net.save_session(),
+            NetEvent::SignedOut => {
+                self.forget_account();
+                self.complain("This device was signed out. Sign in again to go on.");
+            }
+        });
+    }
+
+    /// Drops everything about the account and shows the sign-in.
+    pub(crate) fn forget_account(&self) {
+        self.net.shut_down();
+        {
+            let mut session = self.net.session.borrow_mut();
+            let (api_id, api_hash, dc) = (session.api_id, session.api_hash.clone(), session.active_dc);
+            *session = MtProtoSession::new(api_id, api_hash);
+            session.active_dc = dc;
+        }
+        self.net.save_session();
+        self.reset_store();
+        host().cache_clear();
+        host().set_unread(0);
+        self.begin_login();
+    }
+
+    fn reset_store(&self) {
+        self.change(Part::ALL, Store::clear);
+        *self.position.borrow_mut() = Default::default();
+        self.asked.borrow_mut().clear();
+        self.files.clear();
+        self.active.set(None);
+    }
+
+    /// The unread messages of the account, for the title of the window.
+    pub(crate) fn publish_unread(&self) {
+        host().set_unread(self.store.borrow().total_unread(time::now()));
+    }
+
+    /// A message by its place, wherever it is loaded.
+    pub fn message(&self, peer: PeerId, id: MessageId) -> Option<ferrogram_core::MessageRef> {
+        self.store.borrow().message(peer, id)
+    }
+}
+
+/// An error of the server in words.
+pub fn explain(error: &RpcError) -> String {
+    if let Some(seconds) = net::flood_wait(error) {
+        let wait = match seconds {
+            ..=90 => format!("{seconds} seconds"),
+            91..=5400 => format!("{} minutes", seconds.div_ceil(60)),
+            _ => format!("{} hours", seconds.div_ceil(3600)),
+        };
+        return format!("Too many attempts. Telegram asks to wait {wait}.");
+    }
+    match error.message.as_str() {
+        "API_ID_INVALID" => "Telegram does not know this API id and hash. Check them at my.telegram.org.",
+        "API_ID_PUBLISHED_FLOOD" => "This API id is blocked because it was published. Use one of your own.",
+        "PHONE_NUMBER_INVALID" => "This is not a valid phone number. Include the country code.",
+        "PHONE_NUMBER_BANNED" => "This phone number is banned from Telegram.",
+        "PHONE_NUMBER_FLOOD" => "Too many attempts with this phone number. Try again later.",
+        "PHONE_CODE_INVALID" | "CODE_INVALID" => "The code is wrong. Check it and try again.",
+        "PHONE_CODE_EXPIRED" => "The code has expired. Ask for a new one.",
+        "PHONE_CODE_EMPTY" => "Enter the code.",
+        "PASSWORD_HASH_INVALID" => "The password is wrong. Try again.",
+        "PASSWORD_RECOVERY_NA" => "This account has no e-mail address to recover the password with.",
+        "ACCESS_TOKEN_INVALID" | "ACCESS_TOKEN_EXPIRED" => "Telegram does not know this bot token.",
+        "SESSION_REVOKED" => "This session was ended from another device.",
+        "USER_PRIVACY_RESTRICTED" => "The privacy settings of this person do not allow it.",
+        "USER_NOT_MUTUAL_CONTACT" => "This is possible only when both of you are contacts.",
+        "USER_CHANNELS_TOO_MUCH" => "This person is in too many groups and channels.",
+        "CHANNELS_TOO_MUCH" => "You are in too many groups and channels.",
+        "USER_ALREADY_PARTICIPANT" => "You are a member already.",
+        "INVITE_HASH_EXPIRED" | "INVITE_HASH_INVALID" => "This invite link is no longer valid.",
+        "INVITE_REQUEST_SENT" => "The request to join was sent.",
+        "USERNAME_INVALID" => "A username has 5 to 32 letters, digits or underscores and starts with a letter.",
+        "USERNAME_OCCUPIED" | "USERNAME_PURCHASE_AVAILABLE" => "This username is taken.",
+        "USERNAME_NOT_OCCUPIED" => "Nobody has this username.",
+        "USERNAME_NOT_MODIFIED" | "CHAT_NOT_MODIFIED" | "MESSAGE_NOT_MODIFIED" => "Nothing was changed.",
+        "CHAT_ADMIN_REQUIRED" | "RIGHT_FORBIDDEN" => "Only administrators with this right can do it.",
+        "CHAT_WRITE_FORBIDDEN" | "USER_BANNED_IN_CHANNEL" => "You may not write here.",
+        "CHAT_SEND_MEDIA_FORBIDDEN" | "CHAT_SEND_PHOTOS_FORBIDDEN" | "CHAT_SEND_DOCS_FORBIDDEN" => {
+            "Files may not be sent here."
+        }
+        "CHAT_SEND_STICKERS_FORBIDDEN" | "CHAT_SEND_GIFS_FORBIDDEN" => "Stickers and GIFs may not be sent here.",
+        "CHAT_SEND_POLL_FORBIDDEN" => "Polls may not be sent here.",
+        "CHAT_SEND_VOICES_FORBIDDEN" => "Voice messages may not be sent here.",
+        "CHAT_FORWARDS_RESTRICTED" => "Messages of this chat may not be forwarded.",
+        "MESSAGE_EDIT_TIME_EXPIRED" => "This message is too old to be edited.",
+        "MESSAGE_AUTHOR_REQUIRED" => "Only the author can edit this message.",
+        "MESSAGE_DELETE_FORBIDDEN" => "This message cannot be deleted.",
+        "MESSAGE_TOO_LONG" | "MEDIA_CAPTION_TOO_LONG" => "The text is too long.",
+        "PEER_FLOOD" => "Telegram limits messages of this account to strangers for now.",
+        "REACTION_INVALID" | "REACTIONS_TOO_MANY" => "This reaction is not allowed here.",
+        "BOT_RESPONSE_TIMEOUT" => "The bot did not answer in time.",
+        "FILE_PARTS_INVALID" | "FILE_PART_TOO_BIG" => "The file is too large.",
+        "IMAGE_PROCESS_FAILED" | "PHOTO_INVALID_DIMENSIONS" | "PHOTO_EXT_INVALID" => {
+            "Telegram could not read the picture. Send it as a file."
+        }
+        "FILTERS_TOO_MUCH" => "There are too many folders.",
+        "PINNED_DIALOGS_TOO_MUCH" => "Too many chats are pinned.",
+        "TAKEOUT_INIT_DELAY" | "FRESH_RESET_AUTHORISATION_FORBIDDEN" => {
+            "A new session cannot do this in its first 24 hours."
+        }
+        "SCHEDULE_DATE_INVALID" | "SCHEDULE_DATE_TOO_LATE" => "This time cannot be used. Choose one within a year.",
+        other => {
+            let words = other.replace('_', " ").to_lowercase();
+            return match error.code {
+                0 => other.to_string(),
+                _ => format!("Telegram answered: {words}."),
+            };
+        }
+    }
+    .to_string()
+}

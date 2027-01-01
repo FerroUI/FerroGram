@@ -553,6 +553,11 @@ impl Message {
         }
     }
 
+    /// The thread the message is in.
+    pub fn key(&self) -> ThreadKey {
+        ThreadKey { peer: self.peer, topic: self.topic }
+    }
+
     pub fn document(&self) -> Option<&Document> {
         match &self.media {
             Some(Media::Document(document)) => Some(document),
