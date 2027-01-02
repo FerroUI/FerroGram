@@ -31,6 +31,8 @@ ferroui-freedesktop = { workspace = true }
 ferroui-media-linux = { workspace = true, features = ["controls"] }
 ferroui-media-video-linux = { workspace = true }
 ferroui-x11 = { workspace = true }
+# GStreamer plays and records the sound. It is opened at run time.
+libloading = "0.8"
 ferroui-platform-integration = { workspace = true, features = ["x11"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -38,13 +40,22 @@ ferroui-media-video-windows = { workspace = true }
 ferroui-media-windows = { workspace = true, features = ["controls"] }
 ferroui-win32 = { path = "../../FerroUI/src/Windows/FerroUI.Win32", default-features = false, features = ["share", "text-menu"] }
 ferroui-platform-integration = { workspace = true, features = ["win32", "win32-text-menu"] }
+# The player and the recorder of Windows.
+windows = { version = "0.62", features = [
+    "Foundation", "Media_Capture", "Media_Core", "Media_MediaProperties", "Media_Playback", "Storage_Streams",
+    "Win32_Foundation", "Win32_Media_Audio_Endpoints", "Win32_System_Com_StructuredStorage", "Win32_System_Variant",
+] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# The player and the recorder of AVFoundation.
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString"] }
 ferroui-media-apple = { workspace = true, features = ["controls"] }
 ferroui-media-video-apple = { workspace = true, features = ["controls"] }
 # The services of macOS: its menus, its share sheet, its passwords, the feel of the trackpad and its scrolling.
 ferroui-native = { workspace = true, features = ["platform-menu", "text-menu", "share", "autofill", "haptics", "trackpad-scroll", "alerts"] }
-ferroui-platform-integration = { workspace = true, features = ["macos"] }
+ferroui-platform-integration = { workspace = true, features = ["macos", "platform-menu"] }
 
 [dev-dependencies]
 ferrogram-core = { workspace = true }

@@ -606,6 +606,7 @@ dependencies = [
 name = "ferrogram-desktop"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "ferrogram-app",
  "ferrogram-client",
  "ferrogram-controls",
@@ -629,6 +630,10 @@ dependencies = [
  "ferroui-progpu-integration",
  "ferroui-win32",
  "ferroui-x11",
+ "libloading",
+ "objc2",
+ "objc2-foundation",
+ "windows",
 ]
 
 [[package]]

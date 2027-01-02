@@ -1,6 +1,7 @@
 //! The desktop behind the client: TCP connections, files on the disk and the applications of the system.
 
-use ferrogram_client::host::{Host, PickKind, PickedFile, SocketEvents};
+use crate::sound;
+use ferrogram_client::host::{Host, PickKind, PickedFile, PlayState, Recording, SocketEvents};
 use ferrogram_controls::avatar::{self, Face};
 use ferrogram_mtproto::dc_endpoint;
 use ferroui_base::ferro_thread_local;
@@ -14,7 +15,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{channel, Sender};
 use std::time::Duration;
@@ -157,8 +158,24 @@ impl Drop for Desktop {
     }
 }
 
+impl Desktop {
+    /// Takes the shown files away when the application ends: macOS ends it without a drop.
+    pub fn clean_up_at_the_end(&self) {
+        let files = self.shown_files();
+        later(move || {
+            let Some(lifetime) = Application::current().and_then(|app| app.application_lifetime()) else { return };
+            let Some(lifetime) = lifetime.as_classic_desktop_style_application_lifetime() else { return };
+            let end = move |_: &_| {
+                sound::stop();
+                let _ = std::fs::remove_dir_all(&files);
+            };
+            lifetime.exit(Rc::new(end)).detach();
+        });
+    }
+}
+
 /// Writes a file that only the user can read: the session holds the key of the account.
-fn write_private(path: &PathBuf, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
@@ -371,6 +388,47 @@ impl Host for Desktop {
     /// WebKitGTK has no viewer for documents.
     fn has_documents(&self) -> bool {
         cfg!(any(target_os = "macos", windows))
+    }
+
+    fn has_audio(&self) -> bool {
+        true
+    }
+
+    fn audio_play(&self, bytes: Rc<[u8]>, mime: &str, rate: f64, events: Box<dyn Fn(PlayState)>) {
+        sound::play(&self.shown_files(), &bytes, mime, rate, events);
+    }
+
+    fn audio_pause(&self, paused: bool) {
+        sound::pause(paused);
+    }
+
+    fn audio_seek(&self, seconds: f64) {
+        sound::seek(seconds);
+    }
+
+    fn audio_rate(&self, rate: f64) {
+        sound::rate(rate);
+    }
+
+    fn audio_stop(&self) {
+        sound::stop();
+    }
+
+    fn can_record(&self) -> bool {
+        sound::can_record()
+    }
+
+    fn record_start(&self, level: Box<dyn Fn(f64, f64)>, failed: Box<dyn Fn(String)>) {
+        sound::record(&self.shown_files(), level, failed);
+    }
+
+    fn record_stop(&self, keep: bool, done: Box<dyn FnOnce(Option<Recording>)>) {
+        sound::end_record(keep, done);
+    }
+
+    /// The sounds inside of the window. Those of a notification are played by the system.
+    fn play_tone(&self, tone: Option<(Rc<[u8]>, &str)>) {
+        sound::tone(&self.shown_files(), tone.as_ref().map(|(bytes, mime)| (&bytes[..], *mime)));
     }
 
     fn set_unread(&self, count: i32) {

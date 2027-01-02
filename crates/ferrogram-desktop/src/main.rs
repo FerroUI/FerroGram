@@ -5,6 +5,7 @@
 
 mod host;
 mod media;
+mod sound;
 
 use ferrogram_app::{configure_ferrogram_fonts, tour, FerroGramApp};
 use ferrogram_client::host::after;
@@ -44,7 +45,8 @@ fn with_platform(builder: AppBuilder, software: bool) -> AppBuilder {
     use ferroui_x11::{X11PlatformOptions, X11RenderingMode};
     let mut rendering_mode = vec![X11RenderingMode::Software];
     if !software {
-        rendering_mode.insert(0, X11RenderingMode::Glx);
+        // The frames of videos and pages are taken over by EGL only.
+        rendering_mode.splice(0..0, [X11RenderingMode::Egl, X11RenderingMode::Glx]);
     }
     builder
         .with(Rc::new(X11PlatformOptions {
@@ -160,7 +162,9 @@ fn main() -> ExitCode {
         };
     }
 
-    ferrogram_client::host::set_host(Rc::new(host::Desktop::new()));
+    let desktop = Rc::new(host::Desktop::new());
+    desktop.clean_up_at_the_end();
+    ferrogram_client::host::set_host(desktop);
     media::install();
     if arguments.iter().any(|argument| argument == "--demo") {
         ferrogram_client::client().open_demo();

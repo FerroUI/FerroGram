@@ -56,7 +56,8 @@ show, the banners and the count on the icon are settings of the device.
 | Answer in the notification | Not offered by browsers | Yes | In a bundle | In KDE Plasma |
 | Count on the icon | Installed as an app | Yes | Yes | In docks that show one |
 
-macOS shows notifications only for an application in a bundle, which `cargo run` does not make.
+macOS shows notifications only for an application in a bundle, which `cargo run` does not make. See
+[Build](#build).
 
 In the browser notifications come while FerroGram is open in a tab, also one in the background. The ones that are
 already shown keep working after the tab is closed: a press opens FerroGram at the message. New ones need a tab.
@@ -65,6 +66,20 @@ accept that only with the public key of the server that sends them, and the docu
 
 The demo workspace has a card in *Settings, Notifications and sounds* that lets messages, mentions, reactions and
 stories arrive, so that all of this can be tried without an account.
+
+### Sound and menus on the desktop
+
+| | macOS | Windows | Linux |
+| :--- | :--- | :--- | :--- |
+| Voice messages, music and the tones of notifications | Yes | Yes | With GStreamer |
+| Recording a voice message | Opus | AAC | Opus, with GStreamer |
+| Menus | Of the system | Drawn | Drawn |
+
+On Linux sound and video need GStreamer 1.24 or later with its base and good plugins. Without them everything
+else works. Recording on Windows and Linux has not been tried with a real microphone yet.
+
+The menu of a message is drawn on every system, because it begins with the row of reactions, and
+*Settings, Appearance* can turn the menus of macOS off.
 
 ### What it does not do
 
@@ -82,6 +97,13 @@ cd FerroGram
 
 # The desktop
 cargo run --release -p ferrogram-desktop
+
+# On Linux the video is built with the packages of GStreamer, and left out without them
+sudo apt install libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgles-dev \
+    gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+
+# FerroGram.app for macOS, in target/macos, signed for this computer only
+scripts/bundle-macos.sh
 
 # The site, in target/browser/ferrogram-browser
 FERROUI_BROWSER_WORKSPACE=$PWD FerroUI/scripts/build-browser.sh ferrogram-browser --brotli
