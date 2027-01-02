@@ -887,6 +887,8 @@ pub fn presence_text(user: &User, now: i64) -> String {
 /// What a conversation shows below each other.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Row {
+    /// What is known about somebody who wrote for the first time.
+    Stranger,
     Day { key: i64, title: String },
     Unread,
     Service(MessageRef),
@@ -1092,6 +1094,7 @@ mod tests {
                 Row::Day { .. } => "day".into(),
                 Row::Unread => "unread".into(),
                 Row::Service(_) => "service".into(),
+                Row::Stranger => "stranger".into(),
                 Row::Sponsored(_) => "sponsored".into(),
                 Row::Bubble { messages, first, last } => format!("{}{first}{last}", messages.len()),
             })

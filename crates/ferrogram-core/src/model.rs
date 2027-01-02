@@ -1163,6 +1163,8 @@ pub struct Chat {
     pub commands: Vec<BotCommand>,
     pub common_chats: i32,
     pub auto_delete: i32,
+    /// What Telegram suggests about it.
+    pub bar: crate::bar::PeerBar,
 
     // The place in the list.
     pub listed: bool,
@@ -1270,6 +1272,7 @@ impl Chat {
             commands: Vec::new(),
             common_chats: 0,
             auto_delete: 0,
+            bar: Default::default(),
             listed: false,
             pinned: false,
             pin_order: 0,

@@ -1100,6 +1100,75 @@ try {
         await shoot("12-letters");
     });
 
+    await check("somebody unknown writes", async () => {
+        const { chats } = await go("chat:Nina Kovacs", 600);
+        await untilSeen("Joined Telegram");
+        await untilSeen("Add contact");
+        await shoot("13-stranger");
+        await pressOn("Block");
+        await until("the question", ({ dialog }) => dialog);
+        await untilSeen("Report spam");
+        await shoot("13-block");
+        await page.press("Escape");
+        await until("nothing happened", (now) => !now.dialog && now.chats === chats);
+        await pressOn("Add contact");
+        await until("the contact", ({ dialog }) => dialog);
+        await pressOn("Save");
+        await until("it is saved", ({ dialog }) => !dialog);
+        // Somebody who is a contact needs neither the bar nor the card.
+        await page.waitFor("ferrogram.ferrogramPlace('Add contact') === 'null' && ferrogram.ferrogramPlace('Joined Telegram') === 'null'", 15000);
+        await shoot("13-contact");
+    });
+
+    await check("a photo is changed before it is sent", async () => {
+        const stroke = async (points) => {
+            await page.mouseMove(...points[0]);
+            await page.mouseDown(...points[0]);
+            for (const point of points.slice(1)) {
+                await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: point[0], y: point[1], button: "left", buttons: 1, pointerType: "mouse" });
+                await sleep(30);
+            }
+            await page.mouseUp(...points[points.length - 1]);
+            await sleep(150);
+        };
+        await go("chat:0", 400);
+        const { messages } = await go("dialog:picture", 600);
+        await pressOn("Edit photo");
+        await until("the editor", ({ editing }) => editing);
+        await sleep(600);
+        // The corner of the frame, then a turn, and a drawing on it.
+        await stroke([[1180, 760], [1100, 700], [1000, 640], [960, 600]]);
+        await shoot("14-crop");
+        await pressOn("Rotate");
+        await sleep(200);
+        await pressOn("Draw");
+        await sleep(300);
+        await stroke([[640, 200], [680, 260], [700, 330], [690, 420], [650, 480]]);
+        await pressOn("Arrow");
+        await pressOn("Yellow");
+        await stroke([[800, 560], [780, 500], [750, 430], [720, 380]]);
+        await pressOn("Marker");
+        await pressOn("Green");
+        await stroke([[620, 620], [700, 625], [800, 615]]);
+        await shoot("14-draw");
+        await pressOn("Undo");
+        await pressOn("Redo");
+        await pressOn("Done");
+        await until("it is back in the dialog", ({ editing, dialog, notice }) => !editing && dialog && notice === "");
+        await sleep(400);
+        await shoot("14-changed");
+        await pressOn("Send");
+        const sent = await until("it is sent", (now) => !now.dialog && now.messages >= messages + 1 && now.photo[0] > 0);
+        assert.ok(sent.photo[1] > sent.photo[0], `it was turned: ${sent.photo}`);
+        await sleep(600);
+        await shoot("14-sent");
+        // The picture of somebody is a square.
+        await go("photo:face", 800);
+        await shoot("14-face");
+        await page.press("Escape");
+        await until("it is closed", ({ editing }) => !editing);
+    });
+
     await check("a passcode hides the chats", async () => {
         await resize(1440, 900);
         await go("chats");

@@ -120,9 +120,11 @@ row and a round button look equally firm.
 | Reply, edit and link bars over the input | Rise out of the input and sink into it | Show and hide | Origin |
 | Recording | The red point breathes; the level of the voice is the ring | Loop | Response |
 | Button to the newest message | Comes with `FIRM`, its counter beats | Show and hide | Attention |
+| The bar above the chat of a stranger | Comes down from the header, and goes up into it when it was followed or hidden | Show and hide | Attention |
 | Files are held over a chat | The places to drop them grow from 0.96 with a fade; the one under the pointer changes its colour at once | Show and hide | Attention |
 | **Photos, videos, stories** | | | |
 | Open and close a photo | It grows out of its message and returns to it when that is in view | Connected | Origin |
+| A photo is worked on | Its page fades in over everything, the tools of the other task fade in | Show and hide | Response |
 | Open and close a video | Its picture grows out of its message, the film comes in over it; back as a photo | Connected, show | Origin |
 | Next and previous | The pictures pass by in the direction of the step | Show and hide | Origin |
 | Pull the viewer away | The picture follows the finger, the ground fades with the distance. Let go too early it springs back, otherwise it leaves from where it is | Spring, expression | Response |

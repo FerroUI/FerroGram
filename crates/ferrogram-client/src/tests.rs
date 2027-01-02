@@ -543,7 +543,7 @@ fn every_action_builds_a_call_the_server_knows() {
     client.clear_history(ada, true);
 
     client.add_contact_by_phone("+48600100200", "A", "B", |_| {});
-    client.add_contact(ADA, "Ada", "L");
+    client.add_contact(ADA, "Ada", "L", false);
     client.delete_contact(ADA);
     client.block(ada, true);
     client.load_blocked();

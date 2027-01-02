@@ -26,6 +26,7 @@ mod passcode;
 mod passing;
 mod password;
 mod peer_actions;
+mod peer_bar;
 mod reading;
 mod settings;
 mod sponsored;

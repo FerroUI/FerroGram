@@ -138,6 +138,7 @@ pub enum Dialog {
     Tone(ToneOf),
     AutoDelete(PeerId),
     Report(PeerId),
+    Block(PeerId),
     Schedule { key: ThreadKey, text: String },
     Invite(Invite),
     Stickers { id: i64, access_hash: i64 },
@@ -250,6 +251,8 @@ pub struct Ui {
     pub menu: Signal<bool>,
     /// The chat of the main document.
     pub chat: Signal<Option<ThreadKey>>,
+    /// A photo that is worked on.
+    pub editing: Signal<Option<crate::photo_editor::Editing>>,
     pub dialog: Signal<Option<Dialog>>,
     /// More files for the dialog that sends them.
     pub adding: Signal<Vec<PickedFile>>,
@@ -350,7 +353,8 @@ impl Ui {
                 right_open: signal(false),
                 menu: signal(false),
                 chat: signal(None),
-                dialog: signal(None),
+                editing: signal(None),
+            dialog: signal(None),
                 adding: signal(Vec::new()),
                 held: signal(None),
                 viewing: signal(None),
@@ -731,7 +735,9 @@ impl Ui {
             return false;
         }
         let phone = self.size.with_untracked(|size| size.0 < PHONE);
-        if self.story.with_untracked(Option::is_some) {
+        if self.editing.with_untracked(Option::is_some) {
+            self.editing.set(None);
+        } else if self.story.with_untracked(Option::is_some) {
             self.close_story();
         } else if self.viewing.with_untracked(Option::is_some) {
             self.close_viewer();

@@ -194,7 +194,8 @@ impl Client {
         });
     }
 
-    pub fn add_contact(&self, id: i64, first_name: &str, last_name: &str) {
+    /// Adds somebody, who may see the number of the user then when `shares_number` is set.
+    pub fn add_contact(&self, id: i64, first_name: &str, last_name: &str, shares_number: bool) {
         if first_name.trim().is_empty() {
             return self.complain("A contact needs a first name.");
         }
@@ -210,9 +211,13 @@ impl Client {
             if !store.contacts.contains(&id) {
                 store.contacts.push(id);
             }
+            if let Some(chat) = store.chats.get_mut(&PeerId::user(id)) {
+                chat.bar.hide();
+            }
         });
         if self.is_live() {
             let query = call("contacts.addContact")
+                .flag("add_phone_privacy_exception", shares_number)
                 .arg("id", self.input_user(id))
                 .arg("first_name", first_name.trim())
                 .arg("last_name", last_name.trim())

@@ -27,6 +27,7 @@ enum RowId {
     Unread,
     Message(MessageId),
     Sponsored(u32),
+    Stranger,
 }
 
 /// The last message of a row that the server knows. One that is just being sent has no number yet,
@@ -46,6 +47,7 @@ fn row_id(row: &Row) -> RowId {
         Row::Service(message) => RowId::Message(message.id),
         Row::Bubble { messages, .. } => RowId::Message(messages[0].id),
         Row::Sponsored(ad) => RowId::Sponsored(number_of(&ad.id)),
+        Row::Stranger => RowId::Stranger,
     }
 }
 
@@ -60,6 +62,7 @@ fn row_key(row: &Row) -> Key {
             random => Key::from(format!("r{random}")),
         },
         Row::Sponsored(ad) => Key::from(format!("ad{}", number_of(&ad.id))),
+        Row::Stranger => Key::from("stranger"),
     }
 }
 
@@ -564,7 +567,12 @@ pub fn MessageList(look: ChatLook) -> Element {
             let now = client.minute.get();
             client.read(Part::MESSAGES, |store| {
                 let Some(known) = store.thread(thread) else { return Rc::default() };
-                let rows = thread_rows(known, unread_after, now);
+                let mut rows = thread_rows(known, unread_after, now);
+                let unknown = store.chats.get(&thread.peer).is_some_and(|chat| chat.bar.about.is_some())
+                    && store.users.get(&thread.peer.bare()).is_some_and(|user| !user.is_contact);
+                if unknown && !known.has_older && !rows.is_empty() {
+                    rows.insert(0, Row::Stranger);
+                }
                 let of_channel = thread.topic.is_none() && store.chats.get(&thread.peer).is_some_and(|chat| chat.is_broadcast());
                 Rc::new(match store.sponsored.get(&thread.peer).filter(|_| of_channel && !known.has_newer) {
                     Some(list) => with_sponsored(rows, list),
@@ -689,6 +697,7 @@ pub fn MessageList(look: ChatLook) -> Element {
                 Row::Service(message) => rsx! { ServiceRow { key, message, look } },
                 Row::Bubble { messages, first, last } => rsx! { MessageRow { key, messages, first, last, look } },
                 Row::Sponsored(ad) => rsx! { SponsoredRow { key, ad, look } },
+                Row::Stranger => rsx! { crate::suggestions::StrangerCard { key, peer: thread.peer } },
             }
         })
         .collect();

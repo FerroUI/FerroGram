@@ -213,6 +213,22 @@ pub fn go(place: &str) -> bool {
             client.translate(key.peer, id, rest != "off");
             ui.open_message(key, id);
         }
+        // The photo of the dialog that sends files, as a press on its button opens it.
+        "photo" => {
+            let art = ferrogram_core::art::landscape(if rest == "face" { 3 } else { 4 }, 1200, 800);
+            let file = ferrogram_client::host::PickedFile {
+                name: "evening.png".into(),
+                mime: "image/png".into(),
+                bytes: art.png.into(),
+                width: art.width,
+                height: art.height,
+                duration: 0.0,
+            };
+            match rest {
+                "face" => crate::photo_editor::edit_face(file, |_| {}),
+                _ => crate::photo_editor::edit(file, |_| {}),
+            }
+        }
         "message" => {
             let Some(key) = current else { return false };
             let found = client.store.borrow().thread(key).and_then(|thread| {
@@ -282,6 +298,7 @@ pub fn go(place: &str) -> bool {
                 ("mute", _) => Dialog::Mute(crate::notifications::place_of(key)),
                 ("auto-delete", _) => Dialog::AutoDelete(key.peer),
                 ("report", _) => Dialog::Report(key.peer),
+                ("block", _) => Dialog::Block(key.peer),
                 ("schedule", _) => Dialog::Schedule { key, text: "Good morning".into() },
                 ("topic", _) => Dialog::Topic(key.peer),
                 ("link", _) => Dialog::Link { peer: key.peer, link: None },
@@ -386,6 +403,10 @@ pub fn place_of(text: &str) -> Option<(f64, f64)> {
             let at = match (visual.cast::<ferrogram_controls::TextView>(), visual.cast::<ferroui_controls::TextBlock>()) {
                 (Some(view), _) => view.place_of(text)?.center(),
                 (_, Some(block)) if block.text().is_some_and(|shown| &*shown == text) => ferroui_base::Point::new(size.width / 2.0, size.height / 2.0),
+                // A button without words has a name.
+                _ if visual.cast::<ferroui_controls::Button>().is_some_and(|button| ferroui_controls::automation::AutomationProperties::get_name(&button).is_some_and(|name| *name == *text)) => {
+                    ferroui_base::Point::new(size.width / 2.0, size.height / 2.0)
+                }
                 _ => return None,
             };
             let seen = visual.cast::<Control>().is_some_and(|control| control.is_effectively_visible());
@@ -432,6 +453,8 @@ pub fn state() -> String {
             ("leftOpen", ui.left_open.get().to_string()),
             ("rightOpen", ui.right_open.get().to_string()),
             ("dialog", ui.dialog.with(Option::is_some).to_string()),
+            ("editing", ui.editing.with(Option::is_some).to_string()),
+            ("photo", newest.and_then(|message| message.photo()).map_or("[0,0]".into(), |photo| format!("[{},{}]", photo.full.width, photo.full.height))),
             ("writing", quoted(&key.map(|key| ui.writing(key).with(|writing| writing.text.clone())).unwrap_or_default())),
             ("replying", key.is_some_and(|key| ui.writing(key).with(|writing| writing.reply.is_some())).to_string()),
             ("menuOpen", crate::widgets::menu_is_open().to_string()),

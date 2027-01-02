@@ -24,7 +24,7 @@ pub fn now() -> i64 {
     local + SKEW.with(Cell::get)
 }
 
-const MONTHS: [&str; 12] = [
+pub(crate) const MONTHS: [&str; 12] = [
     "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
     "December",
 ];

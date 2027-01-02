@@ -8,6 +8,7 @@ use crate::invites::RequestsBar;
 use crate::message_list::MessageList;
 use crate::notifications::{mute_entry, open_beside, place_of};
 use crate::sponsored::SponsoredBar;
+use crate::suggestions::SuggestionBar;
 use crate::swipe::SwipeArea;
 use ferrogram_client::SearchResult;
 use ferrogram_controls::reading::room;
@@ -65,6 +66,9 @@ pub fn ChatView(thread: ThreadKey) -> Element {
             if !topics {
                 StackPanel {
                     Grid.row: 2,
+                    if thread.topic.is_none() {
+                        SuggestionBar { peer }
+                    }
                     PinnedBar { peer, thread }
                     RequestsBar { peer }
                     SponsoredBar { peer }

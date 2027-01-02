@@ -44,6 +44,7 @@ pub fn Dialogs() -> Element {
         Dialog::Tone(of) => rsx! { ToneDialog { of } },
         Dialog::AutoDelete(peer) => rsx! { AutoDeleteDialog { peer } },
         Dialog::Report(peer) => rsx! { ReportDialog { peer } },
+        Dialog::Block(peer) => rsx! { crate::suggestions::BlockDialog { peer } },
         Dialog::Schedule { key, text } => rsx! { ScheduleDialog { thread: key, text } },
         Dialog::Invite(invite) => rsx! { InviteDialog { invite } },
         Dialog::Stickers { id, access_hash } => rsx! { StickersDialog { id, access_hash } },
@@ -367,6 +368,18 @@ fn FilesDialog(thread: ThreadKey, files: Vec<PickedFile>, as_files: bool) -> Ele
         .iter()
         .enumerate()
         .map(|(at, file)| {
+            let edit = crate::photo_editor::can_edit(file).then(|| {
+                let file = file.clone();
+                act(move || {
+                    let before = file.bytes.clone();
+                    crate::photo_editor::edit(file.clone(), move |made| {
+                        if list.is_alive() {
+                            // Others may have been removed or added.
+                            list.update(|list| list.iter_mut().filter(|file| Rc::ptr_eq(&file.bytes, &before)).for_each(|file| *file = made.clone()));
+                        }
+                    });
+                })
+            });
             let picture = (!plain && file.mime.starts_with("image/")).then(|| PictureKey::new(&ferrogram_core::Blob(file.bytes.clone()), 160));
             rsx! {
                 Grid {
@@ -391,8 +404,12 @@ fn FilesDialog(thread: ThreadKey, files: Vec<PickedFile>, as_files: bool) -> Ele
                         { line(file.name.clone(), Font::BODY, p.text_primary) }
                         { line(time::file_size(file.bytes.len() as i64), Font::CAPTION, p.text_secondary) }
                     }
-                    Decorator {
+                    StackPanel {
                         Grid.column: 2,
+                        orientation: Orientation::Horizontal,
+                        if let Some(edit) = edit {
+                            IconButton { icon: icons::BRUSH, tip: "Edit photo", size: 32.0, glyph_size: 17.0, press: edit }
+                        }
                         IconButton {
                             icon: icons::CLOSE,
                             tip: "Remove",
@@ -922,10 +939,13 @@ fn NewContactDialog() -> Element {
 #[component(rerender)]
 fn EditContactDialog(user: i64) -> Element {
     let known = client().store.borrow().users.get(&user).cloned().unwrap_or_default();
+    let p = theme().palette();
     let contact = known.is_contact;
+    let asks = !contact && client().store.borrow().chats.get(&PeerId::user(user)).is_some_and(|chat| chat.bar.add_shares_number);
+    let shares = use_signal(move || asks);
     let (first, last) = (use_signal(|| known.first_name.clone()), use_signal(|| known.last_name.clone()));
     let save = act(move || {
-        client().add_contact(user, first.get_untracked().trim(), last.get_untracked().trim());
+        client().add_contact(user, first.get_untracked().trim(), last.get_untracked().trim(), shares.get_untracked());
         close();
     });
     rsx! {
@@ -937,6 +957,13 @@ fn EditContactDialog(user: i64) -> Element {
                 spacing: 12.0,
                 Field { value: first, label: "First name", focus: true, most: 64 }
                 Field { value: last, label: "Last name", most: 64, enter: Some(save) }
+                if asks {
+                    CheckBox {
+                        is_checked: shares.get(),
+                        on_is_checked_changed: move |_| shares.update(|on| *on = !*on),
+                        { line(format!("Let {} see my phone number", known.first_name), Font::BODY, p.text_primary) }
+                    }
+                }
             }
         }
     }

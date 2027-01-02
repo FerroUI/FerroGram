@@ -7,6 +7,7 @@ pub mod icons;
 pub mod lottie;
 pub mod motion;
 pub mod moving;
+pub mod photo;
 pub mod picture;
 pub mod qr_code;
 pub mod reading;

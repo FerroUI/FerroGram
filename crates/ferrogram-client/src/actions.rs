@@ -153,6 +153,7 @@ impl Client {
             (thread.is_some_and(|thread| thread.loaded), thread.is_some_and(|thread| thread.loading), unread, read)
         };
         self.load_sponsored(key.peer);
+        self.load_bar(key.peer);
         if !self.is_live() {
             if !loaded {
                 self.change(Part::MESSAGES, |store| store.load(key, Vec::new(), LoadedPart::Latest { complete: true }));

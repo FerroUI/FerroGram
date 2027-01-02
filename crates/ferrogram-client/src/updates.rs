@@ -651,6 +651,7 @@ impl Client {
                     self.change(Part::ALL, |store| set_blocked(store, peer, blocked));
                 }
             }
+            "updatePeerSettings" => self.take_bar(update),
             "updateBotCommands" => {
                 let commands = convert::bot_commands(update);
                 self.change(chats, |store| {

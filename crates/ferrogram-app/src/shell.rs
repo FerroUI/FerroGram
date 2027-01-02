@@ -94,6 +94,7 @@ pub fn Shell() -> Element {
                 }) }
                 NewsBanner {}
                 Dialogs {}
+                crate::photo_editor::PhotoEditors {}
                 Notices {}
             }
             { show(move || locked.get(), || rsx! { LockPage {} }) }

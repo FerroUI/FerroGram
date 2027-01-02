@@ -1,6 +1,7 @@
 //! A workspace with invented people that shows what the client can do without an account.
 
 use crate::art::{self, Art, Mood};
+use crate::bar::{PeerBar, Stranger};
 use crate::model::*;
 use crate::notify::{NotifyPlace, NotifySettings};
 use crate::sample_pdfs;
@@ -970,6 +971,24 @@ fn add_small_talks(store: &mut Store, now: i64) {
     talk.say(INES, 3 * DAY, "The icons are finished, 48 in two weights.");
     talk.say(DEMO_ME, 3 * DAY - 500, "They look great!").reactions = vec![reaction("🥰", 1, false)];
     talk.finish(store, 0);
+
+    // Somebody unknown, who wrote for the first time.
+    store.ensure_private_chat(ASKS_FIRST);
+    let mut talk = Talk::new(PeerId::user(ASKS_FIRST), now);
+    talk.say(ASKS_FIRST, 4 * DAY, "Hello Alex! I saw your talk about text rendering, and wrote a few tests for it.");
+    talk.say(ASKS_FIRST, 4 * DAY - 40, "May I show them to you?");
+    talk.finish(store, 0);
+    if let Some(chat) = store.chats.get_mut(&PeerId::user(ASKS_FIRST)) {
+        chat.common_chats = 1;
+        chat.bar = PeerBar {
+            report: true,
+            add: true,
+            block: true,
+            add_shares_number: true,
+            about: Some(Stranger { joined: Some((3, 2019)), country: "HU".into(), name_changed: now - 400 * DAY, photo_changed: now - 20 * DAY }),
+            ..PeerBar::default()
+        };
+    }
 
     let mut talk = Talk::new(PeerId::user(LEO), now);
     talk.say(LEO, 5 * DAY, "Did the parcel arrive?");

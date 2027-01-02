@@ -865,6 +865,7 @@ impl Client {
         let commands = full.obj("bot_info").map(convert::bot_commands).unwrap_or_default();
         let about = convert::text(full, "about");
         let description = full.obj("bot_info").map(|info| convert::text(info, "description")).unwrap_or_default();
+        let bar = full.obj("settings").map(crate::peer_bar::bar_of);
         let menu = full.obj("bot_info").and_then(|info| info.obj("menu_button")).and_then(convert::bot_menu);
         self.change(Part::ALL, |store| {
             crate::updates::set_blocked(store, peer, full.flag("blocked"));
@@ -882,6 +883,9 @@ impl Client {
                 chat.common_chats = full.int("common_chats_count").unwrap_or(0);
                 chat.notify = notify_settings(full.obj("notify_settings"));
                 chat.auto_delete = full.int("ttl_period").unwrap_or(0);
+                if let Some(bar) = bar {
+                    chat.bar = bar;
+                }
                 chat.full_loaded = true;
             }
             store.settle_mutes();

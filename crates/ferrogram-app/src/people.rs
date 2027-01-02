@@ -259,8 +259,12 @@ pub fn PhotoButton(
             ToolTip.tip: "Choose a photo",
             on_click: move |_| {
                 host().pick_files(PickKind::Image, false, Box::new(move |files| {
-                    if let (Some(picked), true) = (files.into_iter().next(), file.is_alive()) {
-                        file.set(Some(picked));
+                    if let Some(picked) = files.into_iter().next() {
+                        crate::photo_editor::edit_face(picked, move |made| {
+                            if file.is_alive() {
+                                file.set(Some(made));
+                            }
+                        });
                     }
                 }));
             },

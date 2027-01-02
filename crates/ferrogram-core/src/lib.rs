@@ -3,6 +3,7 @@
 
 pub mod art;
 pub mod article;
+pub mod bar;
 pub mod demo;
 pub mod emoji;
 pub mod model;
