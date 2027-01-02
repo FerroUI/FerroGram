@@ -763,7 +763,8 @@ fn menu_entry(entry: Entry, p: Palette) -> Element {
         }
         Entry::Check { text, on, run } => menu_item()
             .header(text)
-            .icon(glyph(if on { icons::CHECK } else { "" }, 17.0, p.accent))
+            .toggle_type(ferroui_controls::MenuItemToggleType::CheckBox)
+            .is_checked(on)
             .on_click(move |e| {
                 e.set_handled(true);
                 run();

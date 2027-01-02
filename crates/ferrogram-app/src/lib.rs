@@ -119,7 +119,10 @@ impl FerroGramApp {
     }
 
     pub fn new() -> Ref<Self> {
-        instantiate(Self::construct())
+        let app = instantiate(Self::construct());
+        // The menus of macOS have it: About, Hide and Quit.
+        app.set_name(Some("FerroGram".to_string()));
+        app
     }
 }
 
