@@ -249,7 +249,12 @@ try {
         await until("the paste", ({ writing }) => writing === "moved");
         await command("a", "selectAll");
         await page.press("Backspace");
-        await page.setPermission("clipboard-write", "granted");
+        // Each kind of it: a browser without a window grants none by itself.
+        for (const more of [{}, { allowWithoutSanitization: true }, { allowWithoutGesture: true }]) {
+            const permission = { name: "clipboard-write", ...more };
+            const { error } = await page.browserSend("Browser.setPermission", { permission, setting: "granted", origin: new URL(page.url).origin });
+            assert.equal(error?.message, undefined, JSON.stringify(permission));
+        }
         // A page may write a picture only for some seconds after a press, which a slow machine misses.
         const { exceptionDetails } = await page.send("Runtime.evaluate", { awaitPromise: true, userGesture: true, expression: `(async () => {
             const canvas = new OffscreenCanvas(64, 48);
