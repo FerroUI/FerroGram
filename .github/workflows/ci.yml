@@ -51,7 +51,12 @@ jobs:
       browser-script: bash scripts/check-renderer.sh wasm32-unknown-emscripten && python3 scripts/check-hooks.py
       smoke: true
       browser-tests-setup: ':'
-      browser-tests: node tests/browser-smoke.mjs "$SITE"
+      # Four machines take a share of the parts each.
+      browser-tests: |
+        node tests/browser-smoke.mjs "$SITE" --part=1/4
+        node tests/browser-smoke.mjs "$SITE" --part=2/4
+        node tests/browser-smoke.mjs "$SITE" --part=3/4
+        node tests/browser-smoke.mjs "$SITE" --part=4/4
       pages: true
       size-report: ${{ inputs.size-report || false }}
 

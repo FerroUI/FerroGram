@@ -5,6 +5,7 @@
 //
 // FERROGRAM_ONLY="a sticker,the shortcuts" runs only the parts with these words in their names, and
 // FERROGRAM_SLOW=4 slows the processor down.
+// --part=2/4 runs the second quarter of the parts, for machines that take a share each.
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -12,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { headlessClipboardKey, open, sleep } from "../FerroUI/scripts/browser/harness.mjs";
 
-const [site, pictures] = process.argv.slice(2);
+const [site, pictures] = process.argv.slice(2).filter((argument) => !argument.startsWith("--"));
 if (!site) {
     console.error("usage: node tests/browser-smoke.mjs <site directory> [directory for screenshots]");
     process.exit(2);
@@ -33,6 +34,10 @@ const page = await open(site, {
 if (process.env.FERROGRAM_SLOW) {
     await page.send("Emulation.setCPUThrottlingRate", { rate: Number(process.env.FERROGRAM_SLOW) });
 }
+// The machines of the CI draw without a graphics card: what has to come gets more time there.
+const patience = Number(process.env.FERROGRAM_PATIENCE ?? (process.env.CI ? 4 : 1));
+const waitFor = page.waitFor;
+page.waitFor = (expression, limit = 120000) => waitFor(expression, limit * patience);
 const failed = [];
 page.on("Network.responseReceived", ({ response }) => {
     if (response.status >= 400) { failed.push(`${response.status} ${response.url}`); }
@@ -52,7 +57,7 @@ const drawn = () => page.evaluate(`new Promise((done) => {
 })`);
 /** Waits until the state has what is expected, and reports the last one when it does not come. */
 const until = async (what, holds, limit = 15000) => {
-    const end = Date.now() + limit;
+    const end = Date.now() + limit * patience;
     let last;
     do {
         last = await state();
@@ -69,11 +74,11 @@ const frames = async () => JSON.parse(await page.evaluate("ferrogram.ferrogramRe
 const untilDrawn = async (text) => {
     await untilSeen(text);
     const before = await frames();
-    for (const end = Date.now() + 8000; Date.now() < end && await frames() < before + 3;) { await sleep(100); }
+    for (const end = Date.now() + 8000 * patience; Date.now() < end && await frames() < before + 3;) { await sleep(100); }
 };
 /** Presses on a text, wherever it stands. */
 const pressOn = async (text) => {
-    const end = Date.now() + 15000;
+    const end = Date.now() + 15000 * patience;
     let place;
     // It may still be on its way to where it stays.
     for (let last; Date.now() < end; last = place) {
@@ -127,7 +132,7 @@ const closeNotices = () => page.evaluate(`navigator.serviceWorker.getRegistratio
     .then((worker) => worker?.getNotifications())
     .then((all) => all?.forEach((notification) => notification.close()))`);
 const untilNotices = async (what, holds) => {
-    const end = Date.now() + 15000;
+    const end = Date.now() + 15000 * patience;
     let last;
     do {
         last = (await notices()).sort((one, other) => one.tag.localeCompare(other.tag));
@@ -166,8 +171,15 @@ const presser = async () => {
 // Only the parts with one of these words in their names, and what every part needs.
 const only = process.env.FERROGRAM_ONLY?.split(",");
 const always = ["starts on the sign-in, drawn by ProGPU", "the demo workspace"];
+// Or one share of them, in their order.
+const [share, shares] = (process.argv.find((argument) => argument.startsWith("--part="))?.slice(7) ?? "1/1").split("/").map(Number);
+assert(share >= 1 && share <= shares, "--part=<which>/<of how many>");
+const count = fs.readFileSync(new URL(import.meta.url), "utf8").match(/^ {4}await check\(/gm).length;
+let seen = 0;
 const check = async (name, run) => {
-    if (only && !always.includes(name) && !only.some((part) => name.includes(part))) { return; }
+    const mine = Math.floor(seen++ * shares / count) === share - 1;
+    if (!always.includes(name) && !(only?.some((part) => name.includes(part)) ?? mine)) { return; }
+    const started = Date.now();
     try {
         await run();
     } catch (error) {
@@ -177,7 +189,7 @@ const check = async (name, run) => {
     }
     // A page that stopped still answers, so what it reported is looked at after each part.
     assert.deepEqual(page.errors, [], `the page reported errors: ${name}`);
-    console.log(`ok    ${name}`);
+    console.log(`ok    ${name} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
 };
 
 try {
@@ -1655,6 +1667,9 @@ try {
 
     await check("a click on a notification after the page was closed", async () => {
         await go("demo", 600);
+        await page.setPermission("notifications", "granted");
+        await inFront(true);
+        await until("notifications are allowed", ({ permission }) => permission === "Allowed");
         await go("chat:0");
         await inFront(false);
         await go("notify:message");
