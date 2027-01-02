@@ -12,6 +12,7 @@ use ferroboard_controls::OnScreenKeyboard;
 use ferroboard_core::editor::EnterAction;
 use ferroboard_core::engine::KeyboardEngine;
 use ferroboard_core::settings::KeyboardSettings;
+use ferroui_base::ferro_thread_local;
 use ferroui_base::input::text_input::{TextInputOptions, TextInputReturnKeyType};
 use ferroui_base::data::model::INotifyPropertyChanged;
 use ferroui_base::input::{InputElement, Key, KeyEventArgs};
@@ -31,7 +32,7 @@ struct Keyboard {
     settings: Rc<KeyboardSettings>,
 }
 
-thread_local! {
+ferro_thread_local! {
     static KEYBOARD: RefCell<Option<Rc<Keyboard>>> = const { RefCell::new(None) };
     /// The text box it writes into.
     static TARGET: RefCell<Option<ferroui_base::WeakRef<Visual>>> = const { RefCell::new(None) };

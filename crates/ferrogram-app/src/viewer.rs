@@ -11,6 +11,7 @@ use ferrogram_code::CodeView;
 use ferrogram_controls::reading::room;
 use ferrogram_core::{code_language, FileSource, PreviewKind, Story};
 use ferrogram_markdown::MarkdownView;
+use ferroui_base::ferro_thread_local;
 use ferroui_base::input::gesture_recognizers::PinchGestureRecognizer;
 use ferroui_base::Point;
 use ferroui_controls_webview::WebViewFrameAccess;
@@ -53,7 +54,7 @@ fn way_in() -> Way {
     }
 }
 
-thread_local! {
+ferro_thread_local! {
     /// The direction of the last step. Nothing when a picture or a story was just opened.
     static STEP: Cell<isize> = const { Cell::new(0) };
 }

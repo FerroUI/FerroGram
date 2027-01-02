@@ -1,6 +1,7 @@
 //! What the system around the window offers: its way back, its share sheet and what the hand feels.
 
 use crate::common::*;
+use ferroui_base::ferro_thread_local;
 use ferroui_base::input::text_input::{TextInputContentType, TextInputOptions, TextInputReturnKeyType};
 use ferroui_base::media::imaging::Bitmap;
 use ferroui_base::platform::ShareUIOptions;
@@ -11,7 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use url::Url;
 
-thread_local! {
+ferro_thread_local! {
     static WINDOW: RefCell<Option<WeakRef<TopLevel>>> = const { RefCell::new(None) };
     static SHARED: RefCell<Option<Shared>> = const { RefCell::new(None) };
     static ANSWERS: Cell<bool> = const { Cell::new(false) };
