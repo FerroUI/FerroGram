@@ -229,3 +229,62 @@ pub fn after(delay: Duration, action: impl FnOnce() + 'static) {
     )
     .detach();
 }
+
+// ---- What comes from others ---------------------------------------------------------------------
+
+/// Whether an address that somebody sent may be given to the system or to a new window. Others could
+/// run a script in the page, open a file of the disk or start a program.
+pub fn may_open(url: &str) -> bool {
+    let (scheme, rest) = url.split_once(':').unwrap_or_default();
+    match scheme.to_ascii_lowercase().as_str() {
+        "https" | "http" => rest.starts_with("//"),
+        "mailto" | "tel" => true,
+        _ => false,
+    }
+}
+
+/// Whether the program of the system for a file only shows or plays it. All others are saved, because
+/// opening some of them would run them.
+pub fn is_only_shown(name: &str) -> bool {
+    const KINDS: &str = " pdf txt md csv rtf epub png jpg jpeg gif webp bmp heic tif tiff avif \
+        mp4 m4v mov webm mkv avi mp3 m4a aac ogg oga opus flac wav docx xlsx pptx odt ods odp ";
+    let kind = name.rsplit_once('.').map(|(_, kind)| kind.to_ascii_lowercase()).unwrap_or_default();
+    !kind.is_empty() && kind.chars().all(|c| c.is_ascii_alphanumeric()) && KINDS.contains(&format!(" {kind} "))
+}
+
+/// A name without the characters that turn the direction of the text, which hide the kind of a file.
+pub fn plain_name(name: &str) -> String {
+    let turns = |c: char| matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    name.chars().filter(|&c| !turns(c) && !c.is_control()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_addresses_of_the_web_are_opened() {
+        for url in ["https://ferroui.com", "HTTP://example.com/a", "mailto:a@example.com", "tel:+15550100"] {
+            assert!(may_open(url), "{url}");
+        }
+        for url in ["javascript:alert(1)", "JavaScript://%0aalert(1)", "file:///etc/passwd", "smb://host/share", "data:text/html,x", "vbscript:x", "https:x", "ferroui.com", ""] {
+            assert!(!may_open(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn what_could_run_is_saved() {
+        for name in ["plan.PDF", "film.mp4", "a.b.docx", "voice.ogg"] {
+            assert!(is_only_shown(name), "{name}");
+        }
+        for name in ["setup.exe", "run.command", "x.terminal", "a.pdf.scr", "page.html", "picture.svg", "macro.docm", "link.lnk", "app.jar", "none", "odd. ", "two.mp4 mp3", ""] {
+            assert!(!is_only_shown(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_name_hides_nothing() {
+        assert_eq!(plain_name("photo\u{202E}gpj.exe"), "photogpj.exe");
+        assert_eq!(plain_name("plan \u{2066}2027\u{2069}\n.pdf"), "plan 2027.pdf");
+    }
+}

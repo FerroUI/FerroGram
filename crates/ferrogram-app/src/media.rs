@@ -223,6 +223,11 @@ pub fn VisualPart(message: MessageRef, width: f64, height: f64, corners: Corners
 /// The largest file that is loaded to play in the chat by itself.
 const MOST_MOVING: i64 = 12 * 1024 * 1024;
 
+/// The kind of a video. Its sender wrote it down, and may have written anything.
+pub fn video_kind(document: &Document) -> &str {
+    if document.mime.starts_with("video/") { &document.mime } else { "video/mp4" }
+}
+
 /// A GIF or a video message that plays where it stands, without a sound, once its file is here.
 #[component]
 fn MovingPart(document: Document, at: (PeerId, MessageId)) -> Element {
@@ -232,8 +237,7 @@ fn MovingPart(document: Document, at: (PeerId, MessageId)) -> Element {
     let address = signal(None::<FileAddress>);
     effect(move || {
         if file.with(|state| state.blob().is_some()) && address.with_untracked(Option::is_none) {
-            let mime = if document.mime.starts_with("video/") { document.mime.as_str() } else { "video/mp4" };
-            address.set(FileAddress::of_document(&document, mime));
+            address.set(FileAddress::of_document(&document, video_kind(&document)));
         }
     });
     let (paused, loud) = (signal(false), signal(false));

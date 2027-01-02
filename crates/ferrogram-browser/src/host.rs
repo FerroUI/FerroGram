@@ -4,7 +4,7 @@
 use ferrogram_app::ui;
 use ferrogram_client::client;
 use ferrogram_client::host::{
-    set_host, Decoded, Host, PickKind, PickedFile, PlayState, Recording, SocketEvents,
+    may_open, set_host, Decoded, Host, PickKind, PickedFile, PlayState, Recording, SocketEvents,
 };
 use ferrogram_controls::avatar::gradient;
 use ferrogram_controls::device_fonts::{Drawer, Wanted};
@@ -261,7 +261,9 @@ impl Host for Page {
         copy_text(text);
     }
     fn open_url(&self, url: &str) {
-        open_url(url);
+        if may_open(url) {
+            open_url(url);
+        }
     }
     fn pick_files(&self, kind: PickKind, multiple: bool, done: Box<dyn FnOnce(Vec<PickedFile>)>) {
         let (files, done) = (RefCell::default(), Cell::new(Some(done)));

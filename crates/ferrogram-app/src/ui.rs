@@ -691,7 +691,6 @@ impl Ui {
         }
     }
 
-    /// Closes what was opened last. It tells whether there was something.
     /// Whether a phone shows something above its first page.
     pub fn can_go_back(&self) -> bool {
         self.is_phone()
@@ -701,6 +700,7 @@ impl Ui {
                 || self.left.with(|pages| pages.len() > 1))
     }
 
+    /// Closes what was opened last. It tells whether there was something.
     pub fn back(&self) -> bool {
         let phone = self.size.with_untracked(|size| size.0 < PHONE);
         if self.story.with_untracked(Option::is_some) {

@@ -852,6 +852,20 @@ try {
         await until("the messages are as before", ({ scroll }) => Math.abs(scroll[1] - usual.scroll[1]) < 2);
     });
 
+    await check("a file of somebody else is no page of this site", async () => {
+        const kindOf = (mime) => page.evaluate(`(async () => {
+            const address = ferrogramHost.fileAddress(${JSON.stringify(mime)}, new TextEncoder().encode("<script>alert(1)</script>"));
+            const { type } = await (await fetch(address)).blob();
+            ferrogramHost.releaseAddress(address);
+            return type;
+        })()`);
+        for (const mime of ["text/html", "image/svg+xml", "application/xhtml+xml", "text/xml", "video/mp4,text/html", ""]) {
+            assert.equal(await kindOf(mime), "application/octet-stream", mime);
+        }
+        assert.equal(await kindOf("video/mp4"), "video/mp4");
+        assert.equal(await page.evaluate(`ferrogramHost.openFile("text/html", new Uint8Array(4))`), false);
+    });
+
     await check("a photo follows the hand", async () => {
         await go("chat:0");
         const last = (await go("view:photo", 900)).picture;

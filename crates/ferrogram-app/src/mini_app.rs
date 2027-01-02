@@ -15,7 +15,7 @@ use ferroui_controls::{HapticFeedback, HapticFeedbackType, TopLevel};
 use ferroui_controls_webview::{NewWindowRequestedEventArgs, WebMessageReceivedEventArgs, WebView2, WebViewFrameAccess};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Gives a page the two things that Telegram's script for these pages looks for: where to send its
 /// events, and the events of the application.
@@ -64,6 +64,10 @@ enum FootPlace {
     Bottom,
 }
 
+/// The first moment of a question about what a page may have. A page chooses when it asks, and a
+/// second click that was meant for the page would answer.
+const UNREAD: Duration = Duration::from_millis(600);
+
 /// A question over the page, of the page or about it.
 struct Asked {
     title: String,
@@ -71,6 +75,8 @@ struct Asked {
     buttons: Vec<Answer>,
     /// It was closed without an answer.
     closed: Rc<dyn Fn()>,
+    /// Buttons answer from here on.
+    from: Instant,
 }
 
 struct Answer {
@@ -407,16 +413,23 @@ impl MiniApp {
     }
 
     fn ask(&self, title: &str, text: &str, buttons: Vec<Answer>, closed: Act) {
+        self.ask_from(Instant::now(), title, text, buttons, closed);
+    }
+
+    fn ask_from(&self, from: Instant, title: &str, text: &str, buttons: Vec<Answer>, closed: Act) {
         if self.asked.with_untracked(Option::is_some) {
             self.answer(None);
         }
-        let asked = Asked { title: title.into(), text: text.into(), buttons, closed };
+        let asked = Asked { title: title.into(), text: text.into(), buttons, closed, from };
         self.asked.set(Some(Rc::new(asked)));
     }
 
     /// Takes the question away and runs what was chosen.
     fn answer(&self, chosen: Option<usize>) {
         let Some(asked) = self.asked.get_untracked() else { return };
+        if chosen.is_some() && Instant::now() < asked.from {
+            return;
+        }
         self.asked.set(None);
         match chosen.and_then(|at| asked.buttons.get(at)) {
             Some(answer) => (answer.run)(),
@@ -435,7 +448,7 @@ impl MiniApp {
             Answer { text: yes.into(), look: "main", run: run(true) },
             Answer { text: "Cancel".into(), look: "soft", run: run(false) },
         ];
-        self.ask(title, text, answers, run(false));
+        self.ask_from(Instant::now() + UNREAD, title, text, answers, run(false));
     }
 
     fn open_address(self: &Rc<Self>, url: &str) {

@@ -201,7 +201,12 @@ function listenForFiles() {
 /** Kinds a browser shows in a page that cannot run scripts of the file. */
 const SHOWN = /^(application\/pdf|text\/plain|image\/(png|jpeg|gif|webp|avif|bmp)|(audio|video)\/[\w.+-]+)$/;
 
-const addressOf = (bytes, type) => URL.createObjectURL(new Blob([own(bytes)], { type }));
+/**
+ * An address of this page belongs to the site, and the kind of a file is what its sender wrote: as a
+ * page of text or a drawing it could run scripts here.
+ */
+const addressOf = (bytes, type) =>
+    URL.createObjectURL(new Blob([own(bytes)], { type: SHOWN.test(type) ? type : "application/octet-stream" }));
 
 // ---- Pictures of notifications --------------------------------------------------------------
 

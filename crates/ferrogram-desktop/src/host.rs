@@ -1,18 +1,20 @@
 //! The desktop behind the client: TCP connections, files on the disk and the applications of the system.
 
 use crate::sound;
-use ferrogram_client::host::{Host, PickKind, PickedFile, PlayState, Recording, SocketEvents};
+use ferrogram_client::host::{is_only_shown, may_open, Host, PickKind, PickedFile, PlayState, Recording, SocketEvents};
 use ferrogram_controls::avatar::{self, Face};
 use ferrogram_mtproto::dc_endpoint;
 use ferroui_base::ferro_thread_local;
 use ferroui_base::input::platform::ClipboardExtensions;
 use ferroui_base::platform::storage::file_io::StorageProviderHelpers;
-use ferroui_base::platform::storage::{FilePickerFileTypes, FilePickerOpenOptions, FilePickerSaveOptions, IStorageProvider};
+use ferroui_base::platform::storage::{FilePickerFileTypes, FilePickerOpenOptions, FilePickerSaveOptions, IStorageItem, IStorageProvider};
 use ferroui_base::threading::{Dispatcher, DispatcherPriority};
 use ferroui_base::Ref;
 use ferroui_controls::{Application, Window};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+#[cfg(target_os = "macos")]
+use std::ffi::{c_char, c_int, c_void, CString};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -124,6 +126,45 @@ fn safe_name(name: &str) -> String {
         "" => "file".into(),
         name => name.chars().take(120).collect(),
     }
+}
+
+/// The name under which a file of a kind is shown. The programs of the system go by the name alone.
+fn name_for(name: &str, mime: &str) -> String {
+    let name = safe_name(name);
+    let kind = name.rsplit_once('.').map(|(_, kind)| kind.to_ascii_lowercase()).unwrap_or_default();
+    match mime {
+        "application/pdf" if kind != "pdf" => format!("{name}.pdf"),
+        "video/webm" if kind != "webm" => format!("{name}.webm"),
+        "video/quicktime" if kind != "mov" => format!("{name}.mov"),
+        _ if mime.starts_with("video/") && !["mp4", "m4v", "mov", "webm", "mkv", "avi"].contains(&kind.as_str()) => format!("{name}.mp4"),
+        _ => name,
+    }
+}
+
+/// Tells the system that a file came from somebody else, so it looks at a program before it runs it.
+fn mark_as_received(path: &Path) {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        unsafe extern "C" {
+            fn setxattr(path: *const c_char, name: *const c_char, value: *const c_void, size: usize, position: u32, options: c_int) -> c_int;
+        }
+        let Ok(place) = CString::new(path.as_os_str().as_bytes()) else { return };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_secs());
+        let mark = format!("0081;{now:x};FerroGram;");
+        // SAFETY: both names end with a zero, and the value is as long as it says.
+        unsafe { setxattr(place.as_ptr(), c"com.apple.quarantine".as_ptr(), mark.as_ptr().cast(), mark.len(), 0, 0) };
+    }
+    #[cfg(windows)]
+    {
+        let mut mark = path.as_os_str().to_owned();
+        mark.push(":Zone.Identifier");
+        // A disk that keeps no marks takes none.
+        let _ = std::fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+    // Elsewhere a file that is written is no program before the user makes it one.
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = path;
 }
 
 impl Desktop {
@@ -311,7 +352,7 @@ impl Host for Desktop {
     }
 
     fn open_url(&self, url: &str) {
-        if ["https://", "http://", "mailto:", "tel:"].iter().any(|scheme| url.starts_with(scheme)) {
+        if may_open(url) {
             start(url.as_ref());
         }
     }
@@ -348,6 +389,10 @@ impl Host for Desktop {
                 Ok(mut stream) => stream.write_all(&bytes).and_then(|()| stream.flush()),
                 Err(error) => Err(error),
             };
+            let item: &dyn IStorageItem = &*file;
+            if let Some(path) = item.try_get_local_path() {
+                mark_as_received(Path::new(&path));
+            }
             match written {
                 Ok(()) => ferrogram_client::client().say(&format!("{} was saved.", file.name())),
                 Err(error) => ferrogram_client::client().complain(format!("The file was not saved: {error}")),
@@ -355,9 +400,14 @@ impl Host for Desktop {
         }));
     }
 
-    fn open_file(&self, name: &str, _mime: &str, bytes: Rc<[u8]>) -> bool {
-        let path = self.cache.join("opened").join(safe_name(name));
-        write_private(&path, &bytes).is_ok() && start(path.as_os_str())
+    fn open_file(&self, name: &str, mime: &str, bytes: Rc<[u8]>) -> bool {
+        let name = name_for(name, mime);
+        let path = self.cache.join("opened").join(&name);
+        if !is_only_shown(&name) || write_private(&path, &bytes).is_err() {
+            return false;
+        }
+        mark_as_received(&path);
+        start(path.as_os_str())
     }
 
     fn fetch(&self, url: &str, done: Box<dyn FnOnce(Result<Vec<u8>, String>)>) {
@@ -372,10 +422,14 @@ impl Host for Desktop {
         Some(file_address(path.to_str()?))
     }
 
-    fn address_of(&self, name: &str, _mime: &str, bytes: Rc<[u8]>) -> Option<String> {
+    fn address_of(&self, name: &str, mime: &str, bytes: Rc<[u8]>) -> Option<String> {
+        let name = name_for(name, mime);
+        if !is_only_shown(&name) {
+            return None;
+        }
         let number = self.shown.get();
         self.shown.set(number + 1);
-        let path = self.shown_files().join(number.to_string()).join(safe_name(name));
+        let path = self.shown_files().join(number.to_string()).join(name);
         write_private(&path, &bytes).ok()?;
         Some(file_address(path.to_str()?))
     }
@@ -551,6 +605,36 @@ mod tests {
             }
         }
         assert!(films > 0);
+    }
+
+    #[test]
+    fn a_file_is_shown_as_what_it_is() {
+        for (name, mime, shown) in [
+            ("plan", "application/pdf", "plan.pdf"),
+            ("plan.xhtml", "application/pdf", "plan.xhtml.pdf"),
+            ("plan.PDF", "application/pdf", "plan.PDF"),
+            ("clip.html", "video/mp4", "clip.html.mp4"),
+            ("clip.mov", "video/mp4", "clip.mov"),
+            ("clip.mp4", "video/webm", "clip.mp4.webm"),
+        ] {
+            assert_eq!(name_for(name, mime), shown);
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn a_received_file_is_marked() {
+        let path = std::env::temp_dir().join(format!("ferrogram-received-{}.pdf", std::process::id()));
+        std::fs::write(&path, b"%PDF").unwrap();
+        mark_as_received(&path);
+        #[cfg(target_os = "macos")]
+        let mark = std::process::Command::new("xattr").args(["-p", "com.apple.quarantine"]).arg(&path).output().unwrap().stdout;
+        #[cfg(windows)]
+        let mark = std::fs::read(format!("{}:Zone.Identifier", path.display())).unwrap();
+        let mark = String::from_utf8(mark).unwrap();
+        assert!(mark.contains(if cfg!(windows) { "ZoneId=3" } else { ";FerroGram;" }), "{mark}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"%PDF");
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

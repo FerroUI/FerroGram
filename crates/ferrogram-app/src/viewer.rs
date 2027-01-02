@@ -2,10 +2,11 @@
 
 use crate::activity::new_story;
 use crate::common::*;
-use crate::media::{save_document, TransferMark};
+use crate::media::{save_document, video_kind, TransferMark};
 use crate::player::{can_play, VideoLook, VideoView};
 use crate::ui::LoosePhoto;
 use crate::web::{FileAddress, PageSource, WebPlace};
+use ferrogram_client::host::is_only_shown;
 use ferrogram_client::FileState;
 use ferrogram_code::CodeView;
 use ferrogram_controls::reading::room;
@@ -462,7 +463,7 @@ fn VideoPage(document: Document, origin: Option<(PeerId, MessageId)>, #[prop(def
         };
     }
     if address.with_untracked(Option::is_none) {
-        if let Some(found) = FileAddress::of_document(&document, &document.mime) {
+        if let Some(found) = FileAddress::of_document(&document, video_kind(&document)) {
             address.set(Some(found));
         }
     }
@@ -840,7 +841,9 @@ pub fn FilePreview(id: String) -> Element {
     }
     let read = text.get();
     let as_document = kind == PreviewKind::Markdown && !source.get();
-    let open = blob.as_ref().map(|blob| {
+    // What would run is not opened from here, only saved.
+    let shown = kind == PreviewKind::Pdf || is_only_shown(&document.name);
+    let open = blob.as_ref().filter(|_| shown).map(|blob| {
         let (document, bytes) = (document.clone(), blob.0.clone());
         act(move || {
             // Not every sender tells what a document is.

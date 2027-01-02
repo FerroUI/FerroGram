@@ -507,7 +507,7 @@ pub fn document(object: &TlObject, spoiler: bool) -> Option<Document> {
     let mut animated = false;
     for attribute in objects(object, "attributes") {
         match attribute.name {
-            "documentAttributeFilename" => out.name = text(attribute, "file_name"),
+            "documentAttributeFilename" => out.name = crate::host::plain_name(&text(attribute, "file_name")),
             "documentAttributeImageSize" => {
                 out.width = attribute.int("w").unwrap_or(0);
                 out.height = attribute.int("h").unwrap_or(0);
