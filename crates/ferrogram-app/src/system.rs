@@ -37,6 +37,13 @@ pub fn follow_window(window: &Ref<TopLevel>) {
     });
 }
 
+/// Whether the key for commands is the one of Apple, also in a browser there.
+pub fn uses_command() -> bool {
+    ferroui_controls::Application::current()
+        .and_then(|application| application.platform_settings())
+        .is_some_and(|settings| settings.hotkey_configuration().command_modifiers.contains(ferroui_base::input::KeyModifiers::META))
+}
+
 // ---- What the hand feels --------------------------------------------------------------------
 
 /// A short answer to the finger, where the device has one.

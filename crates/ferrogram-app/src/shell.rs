@@ -59,7 +59,10 @@ pub fn Shell() -> Element {
                         crate::system::follow_window(&window);
                         // The window has the keys while nothing in it has the focus.
                         if !listens.replace(true) {
-                            let _ = window.add_handler_with(ferroui_base::input::InputElement::key_down_event(), |_, e| keys(e), RoutingStrategies::BUBBLE, false);
+                            let pressed = ferroui_base::input::InputElement::key_down_event();
+                            let _ = window.add_handler_with(pressed, |_, e| keys(e), RoutingStrategies::BUBBLE, false);
+                            // Before the one that goes from one element to the next.
+                            let _ = window.add_handler_with(pressed, |_, e| tab(e), RoutingStrategies::TUNNEL, false);
                         }
                     }
                 })
@@ -115,12 +118,56 @@ fn keys(e: &ferroui_base::input::KeyEventArgs) {
                 input.paste();
             }
         }
+        KeyName::End if !covered() && crate::keyboard::written_in(e).is_none() => {
+            if let Some(key) = untrack(|| ui.current()) {
+                e.set_handled(true);
+                crate::message_list::show_end(key);
+            }
+        }
+        KeyName::PageUp | KeyName::PageDown if !command && !covered() => {
+            if let Some(key) = untrack(|| ui.current()) {
+                if crate::message_list::turn_page(key, e.key == KeyName::PageUp) {
+                    e.set_handled(true);
+                }
+            }
+        }
+        KeyName::D0 if command && !covered() => {
+            e.set_handled(true);
+            ui.open_chat(ThreadKey::chat(PeerId::user(client().me())));
+        }
+        key if command && !covered() => {
+            const PLACES: [KeyName; 9] =
+                [KeyName::D1, KeyName::D2, KeyName::D3, KeyName::D4, KeyName::D5, KeyName::D6, KeyName::D7, KeyName::D8, KeyName::D9];
+            let Some(at) = PLACES.iter().position(|place| *place == key) else { return };
+            let folders = untrack(folders);
+            // The last one is the archive, as the last of the rail.
+            let found = if at == 8 { folders.last() } else { folders.get(at) };
+            if let Some((id, ..)) = found {
+                e.set_handled(true);
+                open_folder(*id);
+            }
+        }
         // The text of the key comes after the key, and then the input has the focus.
         _ if !command && !e.key_modifiers.contains(KeyModifiers::ALT) && e.key_symbol.as_deref().is_some_and(writes) => {
             written_to(e);
         }
         _ => {}
     }
+}
+
+/// The next chat or the one before it, with Control and Tab.
+fn tab(e: &ferroui_base::input::KeyEventArgs) {
+    if e.key == KeyName::Tab && e.key_modifiers.contains(KeyModifiers::CONTROL) && client().mode.get_untracked() != Mode::Login && !covered() {
+        e.set_handled(true);
+        next_chat(if e.key_modifiers.contains(KeyModifiers::SHIFT) { -1 } else { 1 });
+    }
+}
+
+/// Whether something lies over the chats.
+fn covered() -> bool {
+    let ui = ui();
+    untrack(|| ui.dialog.with(Option::is_some) || ui.viewing.with(Option::is_some) || ui.story.with(Option::is_some) || ui.app.get().is_some())
+        || crate::widgets::menu_is_open()
 }
 
 /// Whether a key writes something. A space presses what has the focus.
@@ -130,12 +177,10 @@ fn writes(symbol: &str) -> bool {
 
 /// The input of the chat in front, for what is typed where nothing takes text. It gets the focus.
 fn written_to(e: &ferroui_base::input::KeyEventArgs) -> Option<Ref<TextBox>> {
-    let ui = ui();
-    let covered = untrack(|| ui.dialog.with(Option::is_some) || ui.viewing.with(Option::is_some) || ui.story.with(Option::is_some) || ui.app.get().is_some());
-    if covered || crate::widgets::menu_is_open() || crate::keyboard::written_in(e).is_some() {
+    if covered() || crate::keyboard::written_in(e).is_some() {
         return None;
     }
-    let input = crate::composer::input_of(untrack(|| ui.current())?)?;
+    let input = crate::composer::input_of(untrack(|| ui().current())?)?;
     input.focus();
     Some(input)
 }

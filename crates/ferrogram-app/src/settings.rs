@@ -32,7 +32,92 @@ pub fn SettingsPage(section: Section) -> Element {
         Section::Sites => rsx! { SitesPage {} },
         Section::Stickers => rsx! { StickersPage {} },
         Section::Keyboard => rsx! { KeyboardPage {} },
+        Section::Shortcuts => rsx! { ShortcutsPage {} },
         Section::About => rsx! { AboutPage {} },
+    }
+}
+
+/// What the keys do. The names of the keys are those of the system.
+#[component(rerender)]
+fn ShortcutsPage() -> Element {
+    let apple = crate::system::uses_command();
+    let groups = [
+        (
+            "Chats",
+            vec![
+                ("Search", "@K"),
+                ("Search in this chat", "@F"),
+                ("Next chat", "Alt Down"),
+                ("Previous chat", "Alt Up"),
+                ("Saved Messages", "@0"),
+                ("Folders, from the first", "@1 \u{2013} 8"),
+                ("The last folder", "@9"),
+                ("Settings", "@,"),
+                ("Back, or close", "Esc"),
+            ],
+        ),
+        (
+            "Messages",
+            vec![
+                ("Scroll", "Page Up / Down"),
+                ("The newest message", "End"),
+                ("Edit your last message", "Up"),
+                ("Reply to the one above", "Ctrl Up"),
+                ("Reply to the one below", "Ctrl Down"),
+            ],
+        ),
+        (
+            "Writing",
+            vec![
+                ("New line", "Shift Enter"),
+                ("Bold", "@B"),
+                ("Italic", "@I"),
+                ("Code", "@^M"),
+                ("Strikethrough", "@^X"),
+                ("Spoiler", "@^P"),
+                ("Link", "@^K"),
+            ],
+        ),
+    ];
+    let p = theme().palette();
+    let cards: Vec<Element> = groups
+        .into_iter()
+        .map(|(title, keys)| {
+            let rows: Vec<Element> = keys
+                .into_iter()
+                .map(|(what, keys)| {
+                    rsx! {
+                        Grid {
+                            key: what,
+                            column_definitions: "*,Auto",
+                            margin: (14.0, 7.0),
+                            min_height: 26.0,
+                            { line(what, Font::BODY, p.text_primary) }
+                            Border {
+                                Grid.column: 1,
+                                corner_radius: Radius::CONTROL,
+                                padding: (8.0, 3.0),
+                                background: color(p.part_in),
+                                { line(key_names(keys, apple), Font::CAPTION + 0.5, p.text_secondary) }
+                            }
+                        }
+                    }
+                })
+                .collect();
+            rsx! { Card { key: title, title, StackPanel { margin: (0.0, 4.0), { in_order(rows) } } } }
+        })
+        .collect();
+    rsx! { Page { title: "Shortcuts", back: back(), StackPanel { { in_order(cards) } } } }
+}
+
+/// The keys as the system writes them: `@` is the key for commands, `^` is Shift.
+fn key_names(keys: &str, apple: bool) -> String {
+    let (command, shift) = if apple { ("\u{2318}", "\u{21E7}") } else { ("Ctrl+", "Shift+") };
+    let named = keys.replace('@', command).replace('^', shift);
+    if apple {
+        named.replace("Alt ", "\u{2325}").replace("Shift ", shift).replace("Ctrl ", "\u{2303}").replace("Down", "\u{2193}").replace("Up", "\u{2191}")
+    } else {
+        named.replace("Alt ", "Alt+").replace("Shift ", "Shift+").replace("Ctrl ", "Ctrl+")
     }
 }
 
@@ -110,7 +195,10 @@ fn MainPage() -> Element {
                         LinkRow { icon: icons::LOCK, title: "Privacy", leads: true, press: open(Section::Privacy) }
                         LinkRow { icon: icons::DOWNLOAD, title: "Data and storage", leads: true, press: open(Section::Data) }
                         LinkRow { icon: icons::PALETTE, title: "Appearance", leads: true, press: open(Section::Appearance) }
-                        LinkRow { icon: icons::KEYBOARD, title: "Keyboard", value: if keyboard { "On" } else { "Off" }, leads: true, press: open(Section::Keyboard) }
+                        LinkRow { icon: icons::KEYBOARD, title: "On-screen keyboard", value: if keyboard { "On" } else { "Off" }, leads: true, press: open(Section::Keyboard) }
+                        if !ui().is_phone() {
+                            LinkRow { icon: icons::QUICK, title: "Shortcuts", leads: true, press: open(Section::Shortcuts) }
+                        }
                         LinkRow { icon: icons::LANGUAGE, title: "Translate to", value: language, leads: true, press: open(Section::Language) }
                     }
                 }
@@ -1289,5 +1377,18 @@ fn AboutPage() -> Element {
                 { words("FerroGram is not affiliated with Telegram. It uses the official Telegram API for third-party apps.", Font::CAPTION, p.text_tertiary).margin((12.0, 0.0)) }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::key_names;
+
+    #[test]
+    fn keys_are_named_as_the_system_does() {
+        assert_eq!(key_names("@^K", false), "Ctrl+Shift+K");
+        assert_eq!(key_names("Alt Down", false), "Alt+Down");
+        assert_eq!(key_names("@^K", true), "\u{2318}\u{21E7}K");
+        assert_eq!(key_names("Ctrl Up", true), "\u{2303}\u{2191}");
     }
 }

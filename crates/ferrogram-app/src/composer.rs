@@ -244,6 +244,36 @@ impl Pen {
         self.caret.set(caret);
     }
 
+    /// Answers the message above or below the one that is answered now. Below the newest one it is none.
+    fn reply_beside(&self, up: bool) {
+        let now = self.writing.with_untracked(|writing| writing.reply.as_ref().map(|message| message.id));
+        let next = {
+            let client = client();
+            let store = client.store.borrow();
+            let Some(thread) = store.thread(self.thread) else { return };
+            let mut messages = thread.messages.values().filter(|message| message.id.server_id().is_some() && message.service.is_none());
+            match (now, up) {
+                (None, true) => messages.next_back().cloned(),
+                (None, false) => return,
+                (Some(now), true) => match messages.rfind(|message| message.id < now) {
+                    Some(message) => Some(message.clone()),
+                    None => return,
+                },
+                (Some(now), false) => messages.find(|message| message.id > now).cloned(),
+            }
+        };
+        match next {
+            Some(message) => {
+                ui().reply_to(self.thread, &message, String::new());
+                ui().open_message(self.thread, message.id);
+            }
+            None => self.writing.update(|writing| {
+                writing.reply = None;
+                writing.quote.clear();
+            }),
+        }
+    }
+
     fn insert(&self, part: &str) {
         let text = self.text();
         let (from, to) = self.selection(&text).unwrap_or((text.len(), text.len()));
@@ -839,6 +869,16 @@ fn key_down(pen: Pen, e: &ferroui_base::input::KeyEventArgs) {
             } else {
                 false
             }
+        }
+        KeyName::End if !shift && (control || pen.text().is_empty()) => {
+            crate::message_list::show_end(pen.thread);
+            true
+        }
+        KeyName::PageUp | KeyName::PageDown => crate::message_list::turn_page(pen.thread, e.key == KeyName::PageUp),
+        // With Command these go through the text, where there is one.
+        KeyName::Up | KeyName::Down if modifiers.contains(KeyModifiers::CONTROL) || (control && pen.text().is_empty()) => {
+            pen.reply_beside(e.key == KeyName::Up);
+            true
         }
         KeyName::B if control => {
             pen.wrap("**", "**");

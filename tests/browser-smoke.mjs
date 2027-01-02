@@ -263,6 +263,34 @@ try {
         await until("the dialog closes", ({ dialog }) => !dialog);
     });
 
+    await check("the shortcuts", async () => {
+        await go("chat:0", 400);
+        const { scroll: [low] } = await state();
+        await page.press("PageUp");
+        await until("the messages above", ({ scroll: [offset] }) => offset < low - 200);
+        await page.press("End");
+        await until("the newest message", ({ aim, scroll: [offset, extent, viewport] }) => aim === "End" && offset + viewport >= extent - 30);
+        await page.press("ArrowUp", ["ctrl"]);
+        await until("an answer to the newest message", ({ replying }) => replying);
+        await page.press("ArrowDown", ["ctrl"]);
+        await until("no answer", ({ replying }) => !replying);
+        const { chat } = await state();
+        await page.press("Tab", ["ctrl"]);
+        await until("the next chat", (now) => now.chat !== chat);
+        await page.press("Tab", ["ctrl", "shift"]);
+        await until("the chat before it", (now) => now.chat === chat);
+        await page.press("2", ["ctrl"]);
+        await until("the first folder", ({ folder }) => folder !== 0);
+        await page.press("1", ["ctrl"]);
+        await until("all chats", ({ folder }) => folder === 0);
+        await page.press("0", ["ctrl"]);
+        await until("the saved messages", (now) => now.chat === "Saved Messages");
+        await go("settings:Shortcuts", 400);
+        await shoot("01-shortcuts");
+        await go("chats");
+        await go("chat:0", 400);
+    });
+
     await check("a dialog has the keys while it is open", async () => {
         await page.type("draft");
         await go("dialog:mute", 400);

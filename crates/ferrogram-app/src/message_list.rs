@@ -490,6 +490,18 @@ pub fn show_end(thread: ThreadKey) {
     }
 }
 
+/// Moves the messages of a chat by the height of what is seen.
+pub fn turn_page(thread: ThreadKey, up: bool) -> bool {
+    let list = LISTS.with(|lists| lists.borrow().iter().find(|list| list.thread == thread).cloned());
+    let Some(scroller) = list.and_then(|list| list.scroller.get()) else { return false };
+    if up {
+        scroller.page_up();
+    } else {
+        scroller.page_down();
+    }
+    true
+}
+
 /// Where the list of a chat is, for the checks: what it aims at, and the offset, the height of its
 /// content and of its window.
 pub fn place_of(thread: ThreadKey) -> Option<(String, (f64, f64, f64))> {

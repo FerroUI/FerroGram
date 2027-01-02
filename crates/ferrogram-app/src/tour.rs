@@ -94,6 +94,7 @@ pub fn go(place: &str) -> bool {
                 Section::Sites,
                 Section::Stickers,
                 Section::Keyboard,
+                Section::Shortcuts,
                 Section::About,
             ];
             let wanted = if rest.is_empty() { "Main" } else { rest };

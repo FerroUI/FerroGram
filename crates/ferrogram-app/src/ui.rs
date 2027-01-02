@@ -46,6 +46,7 @@ pub enum Section {
     Sites,
     Stickers,
     Keyboard,
+    Shortcuts,
     About,
     /// The notifications of all chats of a kind, of stories and of reactions.
     NoticeScope(NotifyScope),

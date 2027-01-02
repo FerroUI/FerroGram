@@ -35,7 +35,8 @@ The demo workspace needs no account: its people and messages are invented, and n
 
 Two panels stand beside the chats: the list on the left, the details on the right. Each one is pinned, waits at
 the edge of the window or is hidden. Chats and documents open as tabs that can be moved, split and floated. On a
-phone the same views are shown one at a time.
+phone the same views are shown one at a time. What is typed goes into the chat in front, wherever the focus is,
+and the keys are listed in Settings, under Shortcuts.
 
 ### Notifications
 
