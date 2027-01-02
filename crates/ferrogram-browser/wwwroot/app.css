@@ -152,33 +152,3 @@ body {
     display: none;
 }
 
-.drop {
-    position: absolute;
-    inset: 10px;
-    z-index: 3;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    border: 2px dashed var(--accent);
-    border-radius: 14px;
-    opacity: 0;
-    visibility: hidden;
-    pointer-events: none;
-    transition: opacity 120ms, visibility 120ms;
-    background: color-mix(in srgb, var(--accent) 12%, transparent);
-    font-family: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
-}
-
-.drop span {
-    padding: 12px 20px;
-    border-radius: 22px;
-    font-size: 15px;
-    font-weight: 600;
-    color: #fff;
-    background: var(--accent);
-}
-
-.dropping .drop {
-    opacity: 1;
-    visibility: visible;
-}

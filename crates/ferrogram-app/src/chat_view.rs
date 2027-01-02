@@ -59,6 +59,7 @@ pub fn ChatView(thread: ThreadKey) -> Element {
             row_definitions: "Auto,Auto,Auto,*,Auto",
             background: color(p.surface_bg),
             on_size_changed: move |e| width.set_if_changed(e.new_size().width),
+            with(move |view| crate::taking::takes_drops(view, thread)),
             ChatHead { thread, look }
             Decorator { Grid.row: 1, SearchBar { thread } }
             if !topics {
@@ -89,6 +90,7 @@ pub fn ChatView(thread: ThreadKey) -> Element {
             }
             if !topics {
                 Decorator { Grid.row: 4, Composer { thread } }
+                Decorator { Grid.row: 1, Grid.row_span: 4, crate::taking::DropPlaces { thread } }
             }
         }
     }

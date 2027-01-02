@@ -1,7 +1,7 @@
 //! The desktop behind the client: TCP connections, files on the disk and the applications of the system.
 
 use crate::sound;
-use ferrogram_client::host::{is_only_shown, may_open, Host, PickKind, PickedFile, PlayState, Recording, SocketEvents};
+use ferrogram_client::host::{is_only_shown, may_open, mime_of, Host, PickKind, PickedFile, PlayState, Recording, SocketEvents};
 use ferrogram_controls::avatar::{self, Face};
 use ferrogram_mtproto::dc_endpoint;
 use ferroui_base::ferro_thread_local;
@@ -261,30 +261,6 @@ fn picture_size(bytes: &[u8]) -> (i32, i32) {
     (0, 0)
 }
 
-fn kind_of(name: &str) -> &'static str {
-    match name.rsplit('.').next().unwrap_or_default().to_lowercase().as_str() {
-        "jpg" | "jpeg" => "image/jpeg",
-        "png" => "image/png",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "bmp" => "image/bmp",
-        "mp4" | "m4v" => "video/mp4",
-        "mov" => "video/quicktime",
-        "webm" => "video/webm",
-        "mp3" => "audio/mpeg",
-        "m4a" => "audio/mp4",
-        "ogg" | "oga" => "audio/ogg",
-        "wav" => "audio/wav",
-        "flac" => "audio/flac",
-        "pdf" => "application/pdf",
-        "zip" => "application/zip",
-        "json" => "application/json",
-        "html" | "htm" => "text/html",
-        "txt" | "md" | "rs" | "toml" | "csv" => "text/plain",
-        _ => "application/octet-stream",
-    }
-}
-
 /// Starts the application of the system for a file or an address.
 fn start(target: &std::ffi::OsStr) -> bool {
     #[cfg(target_os = "macos")]
@@ -372,11 +348,18 @@ impl Host for Desktop {
                 if stream.read_to_end(&mut bytes).is_ok() {
                     let (width, height) = picture_size(&bytes);
                     let name = file.name();
-                    picked.push(PickedFile { mime: kind_of(&name).into(), name, bytes: bytes.into(), width, height, duration: 0.0 });
+                    picked.push(PickedFile { mime: mime_of(&name).into(), name, bytes: bytes.into(), width, height, duration: 0.0 });
                 }
             }
             done(picked);
         }));
+    }
+
+    fn measure(&self, mut files: Vec<PickedFile>, done: Box<dyn FnOnce(Vec<PickedFile>)>) {
+        for file in &mut files {
+            (file.width, file.height) = picture_size(&file.bytes);
+        }
+        done(files);
     }
 
     fn save_file(&self, name: &str, _mime: &str, bytes: Rc<[u8]>) {

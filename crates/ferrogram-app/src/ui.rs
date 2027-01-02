@@ -119,7 +119,7 @@ pub enum Dialog {
     Forward { from: PeerId, messages: Vec<MessageId> },
     /// A text or a link to send to a chat that is chosen.
     Share(String),
-    Files { key: ThreadKey, files: Vec<PickedFile> },
+    Files { key: ThreadKey, files: Vec<PickedFile>, as_files: bool },
     Poll(ThreadKey),
     Checklist(ThreadKey),
     /// More tasks for a checklist.
@@ -249,6 +249,10 @@ pub struct Ui {
     /// The chat of the main document.
     pub chat: Signal<Option<ThreadKey>>,
     pub dialog: Signal<Option<Dialog>>,
+    /// More files for the dialog that sends them.
+    pub adding: Signal<Vec<PickedFile>>,
+    /// Files of another application are held over a chat.
+    pub held: Signal<Option<crate::taking::Held>>,
     pub viewing: Signal<Option<Viewing>>,
     /// How much its picture is enlarged.
     pub zoomed: Cell<f64>,
@@ -343,6 +347,8 @@ impl Ui {
                 menu: signal(false),
                 chat: signal(None),
                 dialog: signal(None),
+                adding: signal(Vec::new()),
+                held: signal(None),
                 viewing: signal(None),
                 zoomed: Cell::new(1.0),
                 story: signal(None),

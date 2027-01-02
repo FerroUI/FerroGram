@@ -30,7 +30,7 @@ pub fn Dialogs() -> Element {
         Dialog::Ask(question) => rsx! { AskDialog { question } },
         Dialog::Forward { from, messages } => rsx! { ForwardDialog { from: Some(from), messages, text: String::new() } },
         Dialog::Share(text) => rsx! { ForwardDialog { from: None, messages: Vec::new(), text } },
-        Dialog::Files { key, files } => rsx! { FilesDialog { key: files.len() as i64, thread: key, files } },
+        Dialog::Files { key, files, as_files } => rsx! { FilesDialog { thread: key, files, as_files } },
         Dialog::Poll(thread) => rsx! { PollDialog { thread } },
         Dialog::Checklist(thread) => rsx! { ChecklistDialog { thread: Some(thread), list: None } },
         Dialog::Tasks { peer, id } => rsx! { ChecklistDialog { thread: None, list: Some((peer, id)) } },
@@ -324,11 +324,20 @@ fn ForwardDialog(from: Option<PeerId>, messages: Vec<MessageId>, text: String) -
 // ---- Files ----------------------------------------------------------------------------------
 
 #[component(rerender)]
-fn FilesDialog(thread: ThreadKey, files: Vec<PickedFile>) -> Element {
+fn FilesDialog(thread: ThreadKey, files: Vec<PickedFile>, as_files: bool) -> Element {
     let p = theme().palette();
     let list = use_signal(|| files.clone());
     let caption = use_signal(|| ui().writing(thread).with_untracked(|writing| if writing.edit.is_none() { writing.text.clone() } else { String::new() }));
-    let as_files = use_signal(|| false);
+    let as_files = use_signal(|| as_files);
+    // What is pasted or dropped while the dialog is open.
+    let adding = ui().adding;
+    use_effect_with(adding.with(Vec::len), move |count: &usize| {
+        if *count > 0 {
+            let more = adding.get_untracked();
+            adding.set(Vec::new());
+            list.update(|list| list.extend(more));
+        }
+    });
     let lasts = use_signal(|| None::<Lasts>);
     let now = list.get();
     let visual = now.iter().any(|file| file.mime.starts_with("image/") || file.mime.starts_with("video/"));
@@ -412,6 +421,8 @@ fn FilesDialog(thread: ThreadKey, files: Vec<PickedFile>) -> Element {
         );
     });
     let title = match now.len() {
+        1 if visual && now[0].mime.starts_with("image/") => "Send photo".to_string(),
+        1 if visual => "Send video".to_string(),
         1 => "Send file".to_string(),
         count => format!("Send {count} files"),
     };
@@ -419,7 +430,7 @@ fn FilesDialog(thread: ThreadKey, files: Vec<PickedFile>) -> Element {
     rsx! {
         Sheet {
             title,
-            yes: Some(("Send".to_string(), send)),
+            yes: Some(("Send".to_string(), send.clone())),
             enabled: count > 0,
             extra: Some(rsx! { WordButton { text: "Add", look: "plain", icon: icons::PLUS, press: more } }),
             StackPanel {
@@ -432,7 +443,7 @@ fn FilesDialog(thread: ThreadKey, files: Vec<PickedFile>) -> Element {
                 if count > 1 {
                     { line(format!("{} total", time::file_size(total as i64)), Font::CAPTION, p.text_secondary) }
                 }
-                Field { value: caption, hint: "Add a caption", tall: true, focus: !ui().is_phone() }
+                Field { value: caption, hint: "Add a caption", tall: true, focus: !ui().is_phone(), enter: Some(send) }
                 if visual {
                     CheckBox {
                         is_checked: as_files.get(),

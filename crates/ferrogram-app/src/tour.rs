@@ -231,7 +231,7 @@ pub fn go(place: &str) -> bool {
                         height: 0,
                         duration: 0.0,
                     };
-                    Dialog::Files { key, files: vec![file("notes.txt", "text/plain", 1800), file("report.pdf", "application/pdf", 240_000)] }
+                    Dialog::Files { key, files: vec![file("notes.txt", "text/plain", 1800), file("report.pdf", "application/pdf", 240_000)], as_files: false }
                 }
                 ("picture", _) => {
                     let art = ferrogram_core::art::landscape(9, 640, 420);
@@ -243,7 +243,7 @@ pub fn go(place: &str) -> bool {
                         height: art.height,
                         duration: 0.0,
                     };
-                    Dialog::Files { key, files: vec![picture] }
+                    Dialog::Files { key, files: vec![picture], as_files: false }
                 }
                 ("poll", _) => Dialog::Poll(key),
                 ("checklist", _) => Dialog::Checklist(key),
@@ -406,6 +406,10 @@ pub fn state() -> String {
             ("viewing", ui.viewing.with(Option::is_some).to_string()),
             ("picture", ui.viewing.with_untracked(|viewing| viewing.as_ref().map_or(0, |viewing| viewing.at + 1)).to_string()),
             ("video", crate::player::watched_seconds().to_string()),
+            ("held", quoted(ui.held.get().map_or("", |held| match (held.visual, held.as_files) {
+                (true, false) => "pictures",
+                _ => "files",
+            }))),
             ("gone", thread.map_or(0, |thread| thread.messages.values().filter(|message| matches!(message.media, Some(Media::Gone(_)))).count()).to_string()),
             ("covered", thread.map_or(0, |thread| thread.messages.values().filter(|message| matches!(message.media, Some(Media::Passing { .. }))).count()).to_string()),
             ("adverts", crate::sponsored::seen().to_string()),

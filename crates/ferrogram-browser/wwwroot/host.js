@@ -184,54 +184,6 @@ async function hand(id, files) {
     answer(id, "done");
 }
 
-function listenForFiles() {
-    const files = (event) => {
-        const transfer = event.clipboardData ?? event.dataTransfer;
-        return transfer ? [...transfer.files] : [];
-    };
-    const carriesFiles = (event) => event.dataTransfer?.types.includes("Files");
-    const stop = (event) => {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-    };
-    window.addEventListener(
-        "paste",
-        (event) => {
-            const pasted = files(event);
-            if (pasted.length > 0) {
-                stop(event);
-                hand(0, pasted);
-            }
-        },
-        true,
-    );
-    let hide = 0;
-    window.addEventListener(
-        "dragover",
-        (event) => {
-            if (carriesFiles(event)) {
-                stop(event);
-                event.dataTransfer.dropEffect = "copy";
-                document.body.classList.add("dropping");
-                clearTimeout(hide);
-                hide = setTimeout(() => document.body.classList.remove("dropping"), 200);
-            }
-        },
-        true,
-    );
-    window.addEventListener(
-        "drop",
-        (event) => {
-            if (carriesFiles(event)) {
-                stop(event);
-                document.body.classList.remove("dropping");
-                hand(0, files(event));
-            }
-        },
-        true,
-    );
-}
-
 /** Kinds a browser shows in a page that cannot run scripts of the file. */
 const SHOWN = /^(application\/pdf|text\/plain|image\/(png|jpeg|gif|webp|avif|bmp)|(audio|video)\/[\w.+-]+)$/;
 
@@ -586,6 +538,10 @@ globalThis.ferrogramHost = {
         input.oncancel = () => answer(id, "done");
         input.click();
     },
+    async measureFile(id, mime, bytes) {
+        answer(id, "measured", { numbers: await measure(new Blob([own(bytes)], { type: mime })) });
+    },
+    largestFile: () => LARGEST_FILE,
     saveFile(name, mime, bytes) {
         const link = document.createElement("a");
         link.href = addressOf(bytes, mime);
@@ -755,7 +711,6 @@ function keepSystemKeyboard(closed) {
 /** Connects the page with the application, before it starts. */
 export function attachHost(runtime) {
     send = (...rest) => runtime.hostEvent(...rest);
-    listenForFiles();
     const seen = () => globalThis.ferrogramHost.isVisible() && answer(0, "seen");
     window.addEventListener("focus", seen);
     document.addEventListener("visibilitychange", seen);

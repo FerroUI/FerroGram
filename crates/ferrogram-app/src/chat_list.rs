@@ -124,6 +124,7 @@ pub fn ChatRow(peer: PeerId, folder: i32) -> Element {
     rsx! {
         Button {
             node_ref(row),
+            with(move |row| crate::taking::opens_for_files(row, peer)),
             class: if active { "main" } else { "row" },
             padding: 0.0,
             min_height: 0.0,

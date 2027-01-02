@@ -605,6 +605,9 @@ pub fn Field(
 ) -> Element {
     let p = theme().palette();
     let goes_on = enter.is_some();
+    // The input is made once, what the key does may change.
+    let latest = use_hook(|| Rc::new(std::cell::RefCell::new(None::<Act>)));
+    *latest.borrow_mut() = enter;
     let input = text_box()
         .text(value.two_way())
         .placeholder_text(hint.to_string())
@@ -616,16 +619,23 @@ pub fn Field(
         .font_size(Font::BODY)
         .vertical_content_alignment(if tall { VerticalAlignment::Top } else { VerticalAlignment::Center })
         .password_char(if secret { '\u{2022}' } else { '\0' })
-        .on_key_down(move |e| {
-            if e.key == KeyName::Enter && !tall {
-                if let Some(enter) = &enter {
-                    e.set_handled(true);
-                    enter();
-                }
-            }
-        })
         .with(move |input| {
-            crate::system::asks_for(input, kind, goes_on);
+            crate::system::asks_for(input, kind, goes_on && !tall);
+            if goes_on {
+                let latest = latest.clone();
+                // Before the input takes the key for a new line.
+                let pressed = move |_: &ferroui_base::interactivity::Interactive, e: &ferroui_base::input::KeyEventArgs| {
+                    if e.key == KeyName::Enter && (!tall || sends(e.key_modifiers)) {
+                        e.set_handled(true);
+                        let enter = latest.borrow().clone();
+                        if let Some(enter) = enter {
+                            enter();
+                        }
+                    }
+                };
+                let key_down = ferroui_base::input::InputElement::key_down_event();
+                let _ = input.add_handler_with(key_down, pressed, ferroui_base::interactivity::RoutingStrategies::TUNNEL, false);
+            }
             if focus {
                 focus_soon(input);
             }
@@ -639,6 +649,13 @@ pub fn Field(
             { input }
         }
     }
+}
+
+/// Whether the return key sends what is written, and does not start a new line.
+pub fn sends(held: ferroui_base::input::KeyModifiers) -> bool {
+    use ferroui_base::input::KeyModifiers;
+    let plain = client().settings.with_untracked(|settings| settings.enter_sends) && !ui().size.with_untracked(|size| size.0 < crate::ui::PHONE);
+    (plain && !held.contains(KeyModifiers::SHIFT)) || held.contains(KeyModifiers::CONTROL) || held.contains(KeyModifiers::META)
 }
 
 /// Gives an input the focus once it is on the screen.

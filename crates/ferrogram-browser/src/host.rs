@@ -44,6 +44,10 @@ extern "C" {
     fn open_url(url: &str);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = pickFiles)]
     fn pick_files(id: u32, kinds: &str, multiple: bool);
+    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = measureFile)]
+    fn measure_file(id: u32, mime: &str, bytes: &[u8]);
+    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = largestFile)]
+    fn largest_file() -> f64;
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = saveFile)]
     fn save_file(name: &str, mime: &str, bytes: &[u8]);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = openFile)]
@@ -175,10 +179,24 @@ fn collect_files(files: &RefCell<Vec<PickedFile>>, event: Event) -> Option<Vec<P
     None
 }
 
+/// Measures one file after the other, from the one at `at`.
+fn measure_from(mut files: Vec<PickedFile>, at: usize, done: Box<dyn FnOnce(Vec<PickedFile>)>) {
+    let Some(file) = files.get(at) else { return done(files) };
+    let (mime, bytes) = (file.mime.clone(), file.bytes.clone());
+    if !["image/", "video/", "audio/"].iter().any(|kind| mime.starts_with(kind)) {
+        return measure_from(files, at + 1, done);
+    }
+    let id = listen_once(move |event| {
+        let file = &mut files[at];
+        (file.width, file.height, file.duration) = (event.number(0) as i32, event.number(1) as i32, event.number(2));
+        measure_from(files, at + 1, done);
+    });
+    measure_file(id, &mime, &bytes);
+}
+
 #[derive(Default)]
 struct Page {
     sockets: RefCell<HashMap<u64, u32>>,
-    files: RefCell<Option<Rc<dyn Fn(Vec<PickedFile>)>>>,
     seen: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
@@ -196,12 +214,7 @@ impl Page {
                 ui().back();
             }
             "sound-failed" => client().complain("This browser cannot play the sound. Save it to listen to it."),
-            _ => {
-                let taken = self.files.borrow().clone();
-                if let (Some(files), Some(taken)) = (collect_files(dropped, event), taken) {
-                    taken(files);
-                }
-            }
+            _ => {}
         }
     }
 }
@@ -291,8 +304,11 @@ impl Host for Page {
     fn open_file(&self, _name: &str, mime: &str, bytes: Rc<[u8]>) -> bool {
         open_file(mime, &bytes)
     }
-    fn on_files(&self, taken: Rc<dyn Fn(Vec<PickedFile>)>) {
-        *self.files.borrow_mut() = Some(taken);
+    fn largest_file(&self) -> Option<u64> {
+        Some(largest_file() as u64)
+    }
+    fn measure(&self, files: Vec<PickedFile>, done: Box<dyn FnOnce(Vec<PickedFile>)>) {
+        measure_from(files, 0, done);
     }
 
     fn decode_image(&self, bytes: Rc<[u8]>, side: u32, done: Box<dyn FnOnce(Option<Decoded>)>) {

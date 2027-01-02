@@ -5,6 +5,7 @@
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { headlessClipboardKey, open, sleep } from "../FerroUI/scripts/browser/harness.mjs";
 
@@ -249,24 +250,77 @@ try {
         await until("the paste", ({ writing }) => writing === "moved");
         await command("a", "selectAll");
         await page.press("Backspace");
+        const allow = async (setting, ...permissions) => {
+            for (const permission of permissions) {
+                const { error } = await page.browserSend("Browser.setPermission", { permission, setting, origin: new URL(page.url).origin });
+                assert.equal(error?.message, undefined, JSON.stringify(permission));
+            }
+        };
         // Each kind of it: a browser without a window grants none by itself.
-        for (const more of [{}, { allowWithoutSanitization: true }, { allowWithoutGesture: true }]) {
-            const permission = { name: "clipboard-write", ...more };
-            const { error } = await page.browserSend("Browser.setPermission", { permission, setting: "granted", origin: new URL(page.url).origin });
-            assert.equal(error?.message, undefined, JSON.stringify(permission));
-        }
+        const write = { name: "clipboard-write" };
+        await allow("granted", write, { ...write, allowWithoutSanitization: true }, { ...write, allowWithoutGesture: true });
         // A page may write a picture only for some seconds after a press, which a slow machine misses.
         const { exceptionDetails } = await page.send("Runtime.evaluate", { awaitPromise: true, userGesture: true, expression: `(async () => {
             const canvas = new OffscreenCanvas(64, 48);
             canvas.getContext("2d").fillRect(8, 8, 32, 32);
             await navigator.clipboard.write([new ClipboardItem({ "image/png": await canvas.convertToBlob() })]);
+            const read = navigator.clipboard.read;
+            globalThis.reads = 0;
+            navigator.clipboard.read = function () { globalThis.reads += 1; return read.call(this); };
         })()` });
         assert.equal(exceptionDetails?.exception?.description, undefined);
+        // Whether the page may read the clipboard is not asked when the user pastes.
+        const { allowed } = await page.evaluate(`navigator.permissions.query({ name: "clipboard-read" }).then(({ state }) => ({ allowed: state }))`);
         await command("v", "paste");
         await until("what to do with the picture", ({ dialog }) => dialog);
         await shoot("01-pasted-picture");
+        assert.equal(await page.evaluate("globalThis.reads"), allowed === "granted" ? 1 : 0, allowed);
         await page.press("Escape");
         await until("the dialog closes", ({ dialog }) => !dialog);
+        await allow("granted", { name: "clipboard-read" });
+        await sleep(300);
+        await command("v", "paste");
+        await until("the picture where the clipboard may be read", ({ dialog }) => dialog);
+        await page.press("Escape");
+        await until("the dialog closes again", ({ dialog }) => !dialog);
+    });
+
+    await check("files are dropped on a chat", async () => {
+        const folder = fs.mkdtempSync(path.join(os.tmpdir(), "ferrogram-drop-"));
+        try {
+            const files = ["one.png", "two.txt"].map((name) => path.join(folder, name));
+            const { data } = await page.send("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width: 320, height: 240, scale: 1 } });
+            fs.writeFileSync(files[0], Buffer.from(data, "base64"));
+            fs.writeFileSync(files[1], "Two");
+            const drag = (type, x, y) =>
+                page.send("Input.dispatchDragEvent", { type, x, y, data: { items: [], files, dragOperationsMask: 1 } });
+            const { messages } = await state();
+            await drag("dragEnter", 900, 300);
+            await drag("dragOver", 900, 300);
+            await until("the place for files", ({ held }) => held === "files");
+            await drag("dragOver", 900, 700);
+            await until("the place for pictures", ({ held }) => held === "pictures");
+            await sleep(400);
+            await shoot("01-held-files");
+            // A chat of the list opens when they rest on it.
+            await drag("dragOver", 200, 380);
+            await until("no place", ({ held }) => held === "");
+            await until("the other chat", ({ chat }) => chat !== "FerroUI Team");
+            await go("chat:0", 400);
+            await drag("dragOver", 900, 300);
+            await drag("drop", 900, 300);
+            await until("the files in the dialog", ({ dialog, held }) => dialog && held === "");
+            // The dialog takes more of them.
+            await drag("dragEnter", 720, 450);
+            await drag("dragOver", 720, 450);
+            await drag("drop", 720, 450);
+            await sleep(500);
+            await shoot("01-dropped-files");
+            await page.press("Enter");
+            await until("the files are sent", (now) => !now.dialog && now.messages >= messages + 4);
+        } finally {
+            fs.rmSync(folder, { recursive: true });
+        }
     });
 
     await check("the shortcuts", async () => {

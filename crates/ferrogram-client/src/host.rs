@@ -37,6 +37,34 @@ pub struct PickedFile {
     pub duration: f64,
 }
 
+/// What a file is, from its name.
+pub fn mime_of(name: &str) -> &'static str {
+    match name.rsplit('.').next().unwrap_or_default().to_lowercase().as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "heic" => "image/heic",
+        "avif" => "image/avif",
+        "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "ogg" | "oga" => "audio/ogg",
+        "wav" => "audio/wav",
+        "flac" => "audio/flac",
+        "pdf" => "application/pdf",
+        "zip" => "application/zip",
+        "json" => "application/json",
+        "html" | "htm" => "text/html",
+        "txt" | "md" | "rs" | "toml" | "csv" => "text/plain",
+        _ => "application/octet-stream",
+    }
+}
+
 /// The pixels of a picture.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Decoded {
@@ -104,8 +132,14 @@ pub trait Host {
     fn open_file(&self, _name: &str, _mime: &str, _bytes: Rc<[u8]>) -> bool {
         false
     }
-    /// Hands over files that are pasted or dropped on the window.
-    fn on_files(&self, _taken: Rc<dyn Fn(Vec<PickedFile>)>) {}
+    /// The largest file that can be read at once, where there is a limit.
+    fn largest_file(&self) -> Option<u64> {
+        None
+    }
+    /// Finds out the size of pictures and videos and the length of sounds.
+    fn measure(&self, files: Vec<PickedFile>, done: Box<dyn FnOnce(Vec<PickedFile>)>) {
+        done(files);
+    }
 
     /// Decodes a picture the renderer does not know, such as WebP, to RGBA that is not
     /// premultiplied, with its longest side no larger than `side` unless that is zero.

@@ -205,6 +205,11 @@ pub fn input_of(thread: ThreadKey) -> Option<Ref<TextBox>> {
     pen.input.get().filter(|input| input.is_effectively_visible())
 }
 
+/// The chat an input belongs to.
+pub fn thread_of(input: &Ref<TextBox>) -> Option<ThreadKey> {
+    PENS.with(|pens| pens.borrow().iter().find(|pen| pen.input.get().is_some_and(|known| known.ptr_eq(input))).map(|pen| pen.thread))
+}
+
 /// Opens the emoji, stickers or GIFs of a chat, with what is looked for after a colon.
 pub fn open_picker(thread: ThreadKey, what: &str) -> bool {
     let Some(pen) = PENS.with(|pens| pens.borrow().iter().find(|pen| pen.thread == thread).copied()) else { return false };
@@ -374,31 +379,16 @@ impl Pen {
     }
 }
 
-/// Files that were pasted or dropped on the window go to the chat in front, or to the open dialog.
-pub fn files_dropped(files: Vec<ferrogram_client::host::PickedFile>) {
-    let Some(thread) = untrack(|| ui().current()) else { return };
-    let may = client().store.borrow().chats.get(&thread.peer).is_some_and(ferrogram_core::Chat::can_send);
-    if !may {
-        return;
-    }
-    let before = match ui().dialog.get_untracked() {
-        Some(Dialog::Files { key, files }) if key == thread => files,
-        Some(_) => return,
-        None => Vec::new(),
-    };
-    take_files(thread, before.into_iter().chain(files).collect());
-}
-
 /// Opens the dialog that sends files.
-pub fn take_files(thread: ThreadKey, files: Vec<ferrogram_client::host::PickedFile>) {
+pub fn take_files(thread: ThreadKey, files: Vec<ferrogram_client::host::PickedFile>, as_files: bool) {
     if !files.is_empty() {
-        ui().show(Dialog::Files { key: thread, files });
+        ui().show(Dialog::Files { key: thread, files, as_files });
     }
 }
 
 fn attach_menu(thread: ThreadKey) -> Vec<Entry> {
     let pick = move |kind: PickKind| {
-        host().pick_files(kind, true, Box::new(move |files| take_files(thread, files)));
+        host().pick_files(kind, true, Box::new(move |files| take_files(thread, files, kind == PickKind::Any)));
     };
     let polls = client().store.borrow().chats.get(&thread.peer).is_some_and(|chat| chat.is_group() || chat.is_broadcast() || chat.kind == ChatKind::Bot);
     let broadcast = client().store.borrow().chats.get(&thread.peer).is_some_and(|chat| chat.is_broadcast());
@@ -838,8 +828,7 @@ fn key_down(pen: Pen, e: &ferroui_base::input::KeyEventArgs) {
             true
         }
         KeyName::Enter => {
-            let plain = client().settings.with_untracked(|settings| settings.enter_sends) && !ui().size.with_untracked(|size| size.0 < crate::ui::PHONE);
-            if (plain && !shift) || control {
+            if sends(e.key_modifiers) {
                 pen.send(false, None);
                 true
             } else {

@@ -30,6 +30,7 @@ mod sight;
 mod sponsored;
 mod swipe;
 mod system;
+mod taking;
 pub mod tour;
 mod ui;
 mod viewer;
@@ -189,7 +190,6 @@ impl ApplicationImpl for FerroGramApp {
             host().decode_image(bytes, side, Box::new(move |picture| done(picture.map(pixels))));
         })));
         ferrogram_controls::set_picture_source(media::small_sticker);
-        host().on_files(Rc::new(composer::files_dropped));
         host().on_seen(Rc::new(|| ui().seen.update(|times| *times += 1)));
 
         let owner = Owner::new_root();
