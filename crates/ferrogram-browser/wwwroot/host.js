@@ -329,15 +329,14 @@ function chime() {
 }
 
 const RECORDED = ["audio/ogg;codecs=opus", "audio/webm;codecs=opus", "audio/mp4"];
+const HEARD = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
 let recorder = null;
 
 async function record(id) {
     const mine = { id, parts: [], levels: [], stopped: false };
     recorder = mine;
     try {
-        mine.stream = await navigator.mediaDevices.getUserMedia({
-            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        });
+        mine.stream = await navigator.mediaDevices.getUserMedia({ audio: HEARD });
     } catch (error) {
         if (recorder === mine) {
             recorder = null;
@@ -402,6 +401,165 @@ async function endRecording(id, keep) {
     const type = mine.media.mimeType.split(";")[0];
     const bytes = new Uint8Array(await new Blob(mine.parts).arrayBuffer());
     answer(id, "recording", { bytes, text: type, numbers: [length, ...waveform(mine.levels)] });
+}
+
+// ---- Video messages -------------------------------------------------------------------------
+
+/** What every application of Telegram plays. A browser that writes neither makes no video messages. */
+const FILMED = ["video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/mp4"];
+const filmedType = () => globalThis.MediaRecorder && FILMED.find((type) => MediaRecorder.isTypeSupported(type));
+
+/** The camera and the microphone for one video message: a square of `side` pixels, `most` seconds at most. */
+class Film {
+    #closed = false;
+    #draw = null;
+
+    constructor(side, most) {
+        Object.assign(this, { side, most, shots: 0, shot: null });
+        this.opened = this.#open();
+        this.opened.catch(() => this.close());
+    }
+
+    async #open() {
+        const stream = await navigator.mediaDevices.getUserMedia({
+            audio: HEARD,
+            video: {
+                facingMode: "user",
+                width: { ideal: this.side },
+                height: { ideal: this.side },
+                aspectRatio: { ideal: 1 },
+                frameRate: { ideal: 30, max: 30 },
+            },
+        });
+        this.stream = stream;
+        if (this.#closed) {
+            this.#release();
+            throw new DOMException("The camera is not wanted any more", "AbortError");
+        }
+        this.track = stream.getVideoTracks()[0];
+        this.video = Object.assign(document.createElement("video"), { muted: true, playsInline: true, srcObject: stream });
+        const next = (_, { mediaTime }) => {
+            this.shots += 1;
+            // The size that comes with a picture is the one before the browser cut it.
+            const { videoWidth: width, videoHeight: height } = this.video;
+            this.shot = { image: this.video, sequence: this.shots, timestamp: mediaTime, width, height };
+            this.#draw?.();
+            this.waits = this.video.requestVideoFrameCallback(next);
+        };
+        this.waits = this.video.requestVideoFrameCallback(next);
+        await this.video.play();
+    }
+
+    /** The newest picture, which the graphics card takes from the video. */
+    sample() {
+        if (this.#closed || this.track?.readyState !== "live") {
+            throw new DOMException("The camera was taken away", "NotReadableError");
+        }
+        return this.shot;
+    }
+
+    get front() {
+        return this.track?.getSettings().facingMode !== "environment";
+    }
+
+    /** A canvas with the middle of the picture, and what draws it there. */
+    #square() {
+        const canvas = Object.assign(document.createElement("canvas"), { width: this.side, height: this.side });
+        const context = canvas.getContext("2d", { alpha: false });
+        const draw = () => {
+            const { videoWidth: width, videoHeight: height } = this.video;
+            const part = Math.min(width, height);
+            context.drawImage(this.video, (width - part) / 2, (height - part) / 2, part, part, 0, 0, this.side, this.side);
+        };
+        draw();
+        return [canvas, draw];
+    }
+
+    /** One picture of it as a JPEG: what is seen before the video is loaded. */
+    async still() {
+        const [canvas] = this.#square();
+        const blob = await new Promise((done) => canvas.toBlob(done, "image/jpeg", 0.85));
+        return new Uint8Array(await blob.arrayBuffer());
+    }
+
+    start() {
+        let track = this.track;
+        const { width, height } = track.getSettings();
+        if (width !== height || width > this.side) {
+            // This camera gives no square of that size by itself.
+            const [canvas, draw] = this.#square();
+            this.#draw = draw;
+            [track] = canvas.captureStream(30).getVideoTracks();
+        }
+        this.parts = [];
+        this.media = new MediaRecorder(new MediaStream([track, ...this.stream.getAudioTracks()]), {
+            mimeType: filmedType(),
+            videoBitsPerSecond: 1_000_000,
+            audioBitsPerSecond: 64_000,
+        });
+        this.media.ondataavailable = ({ data }) => this.parts.push(data);
+        this.ended = new Promise((done) => {
+            this.media.onstop = () => {
+                this.seconds = (performance.now() - this.started) / 1000;
+                done();
+            };
+        });
+        this.started = performance.now();
+        this.media.start(1000);
+        // Also in a tab that is not seen, where the application draws nothing and counts no seconds.
+        this.limit = setTimeout(() => this.#stop(), this.most * 1000);
+    }
+
+    #stop() {
+        clearTimeout(this.limit);
+        if (this.media && this.media.state !== "inactive") {
+            this.media.stop();
+        }
+    }
+
+    /** A browser may write the picture larger than it says, so the file is asked. */
+    async #sizeOf(file) {
+        const video = Object.assign(document.createElement("video"), { preload: "metadata", muted: true });
+        const address = URL.createObjectURL(file);
+        try {
+            await new Promise((done, failed) => Object.assign(video, { onloadedmetadata: done, onerror: failed, src: address }));
+            return [video.videoWidth || this.side, video.videoHeight || this.side];
+        } catch {
+            return [this.side, this.side];
+        } finally {
+            video.removeAttribute("src");
+            URL.revokeObjectURL(address);
+        }
+    }
+
+    async finish() {
+        this.#stop();
+        await this.ended;
+        const mime = this.media.mimeType.split(";")[0];
+        const file = new Blob(this.parts, { type: mime });
+        const [width, height] = await this.#sizeOf(file);
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        return { bytes, mime, width, height, seconds: Math.min(this.seconds, this.most) };
+    }
+
+    #release() {
+        this.stream?.getTracks().forEach((track) => track.stop());
+    }
+
+    close() {
+        if (this.#closed) {
+            return;
+        }
+        this.#closed = true;
+        this.#stop();
+        this.#draw = null;
+        if (this.video) {
+            this.video.cancelVideoFrameCallback(this.waits);
+            this.video.pause();
+            this.video.srcObject = null;
+        }
+        this.#release();
+    }
 }
 
 // ---- Glyphs --------------------------------------------------------------------------------
@@ -638,6 +796,8 @@ globalThis.ferrogramHost = {
     canRecord: () => Boolean(navigator.mediaDevices?.getUserMedia && globalThis.MediaRecorder),
     recordStart: (id) => void record(id),
     recordStop: (id, keep) => void endRecording(id, keep),
+    canFilm: () => Boolean(navigator.mediaDevices?.getUserMedia && HTMLVideoElement.prototype.requestVideoFrameCallback && filmedType()),
+    film: (side, most) => new Film(side, most),
 
     setUnread(count) {
         document.title = count > 0 ? `(${count > 999 ? "999+" : count}) ${TITLE}` : TITLE;

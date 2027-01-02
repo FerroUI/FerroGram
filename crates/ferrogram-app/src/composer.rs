@@ -8,6 +8,7 @@ use crate::message_list::show_end;
 use crate::mini_app::MenuPageButton;
 use crate::offers::{BotOffers, LinkOffer};
 use crate::passing::{can_pass, OnceSwitch};
+use crate::round::{self, can_film, Filming, Step};
 use crate::ui::Writing;
 use ferrogram_client::host::{after, Recording};
 use ferrogram_controls::reading::room;
@@ -189,13 +190,15 @@ ferroui_base::ferro_thread_local! {
     static RECORDING: Cell<Option<ThreadKey>> = const { Cell::new(None) };
 }
 
-/// Starts a voice message in a chat that is open, or ends and sends it, for the checks.
-pub fn record_in(thread: ThreadKey, start: bool) -> bool {
-    let pen = PENS.with(|pens| pens.borrow().iter().find(|pen| pen.thread == thread).copied());
-    match pen {
-        Some(pen) if start => record(pen),
-        Some(pen) => finish_recording(pen, true),
-        None => return false,
+/// Starts a voice or a video message in a chat that is open, sends it or throws it away, for the checks.
+pub fn record_in(thread: ThreadKey, what: &str) -> bool {
+    let Some(pen) = PENS.with(|pens| pens.borrow().iter().find(|pen| pen.thread == thread).copied()) else { return false };
+    match what {
+        "start" => record(pen),
+        "video" if can_film() => round::begin(thread),
+        "send" => finish_recording(pen, true),
+        "cancel" => finish_recording(pen, false),
+        _ => return false,
     }
     true
 }
@@ -237,6 +240,16 @@ pub fn types_at_once() -> bool {
 }
 
 impl Pen {
+    /// The answer is on its way.
+    fn forget_reply(&self) {
+        if self.writing.is_alive() {
+            self.writing.update(|writing| {
+                writing.reply = None;
+                writing.quote.clear();
+            });
+        }
+    }
+
     fn text(&self) -> String {
         self.writing.with_untracked(|writing| writing.text.clone())
     }
@@ -410,6 +423,12 @@ fn attach_menu(thread: ThreadKey) -> Vec<Entry> {
     if !broadcast {
         entries.push(entry(icons::CHECKLIST, "Checklist", move || ui().show(Dialog::Checklist(thread))));
     }
+    if can_film() {
+        entries.push(entry(icons::FILM, "Video message", move || {
+            ui().films.set_if_changed(true);
+            round::begin(thread);
+        }));
+    }
     entries.push(entry(icons::PERSON, "Contact", move || ui().show(Dialog::Contact(thread))));
     entries.push(entry(icons::PLACE, "Location", move || ui().show(Dialog::Location(thread))));
     entries
@@ -453,7 +472,8 @@ fn Writer(thread: ThreadKey, hint: String) -> Element {
         pen
     });
     let p = theme().palette();
-    let recording = pen.recording.with(Option::is_some);
+    let filming = use_memo(move || films_in(thread).is_some());
+    let recording = pen.recording.with(Option::is_some) || filming.get();
     rsx! {
         Border {
             background: color(p.composer_bg),
@@ -682,7 +702,8 @@ fn InputRow(pen: Pen, hint: String) -> Element {
             Some(chat.writes_as.unwrap_or_else(|| store.self_peer()))
         })
     });
-    let records = empty && !editing && host().can_record();
+    let films = can_film() && (ui().films.get() || !host().can_record());
+    let records = empty && !editing && (films || host().can_record());
     let picker = pen.picker.get();
     rsx! {
         Grid {
@@ -738,6 +759,18 @@ fn InputRow(pen: Pen, hint: String) -> Element {
                 margin: (2.0, 1.0, 0.0, 1.0),
                 on_context_requested: move |e| {
                     e.set_handled(true);
+                    if let Some(button) = send_button.get().filter(|_| records && can_film() && host().can_record()) {
+                        // It goes on with what was chosen last.
+                        let choose = move |films: bool| {
+                            ui().films.set_if_changed(films);
+                            record(pen);
+                        };
+                        show_menu(&button.upcast(), false, vec![
+                            entry(icons::MICROPHONE, "Record voice message", move || choose(false)),
+                            entry(icons::FILM, "Record video message", move || choose(true)),
+                        ]);
+                        return;
+                    }
                     if empty || editing {
                         return;
                     }
@@ -759,8 +792,14 @@ fn InputRow(pen: Pen, hint: String) -> Element {
                 },
                 // One button, whose icon changes with what it does.
                 IconButton {
-                    icon: if records { icons::MICROPHONE } else if editing { icons::CHECK } else { icons::SEND },
-                    tip: if records { "Record voice message" } else if editing { "Save" } else { "Send (right-click for options)" },
+                    icon: if records { if films { icons::FILM } else { icons::MICROPHONE } } else if editing { icons::CHECK } else { icons::SEND },
+                    tip: match (records, films) {
+                        (true, true) => "Record video message (right-click for voice)",
+                        (true, false) if can_film() => "Record voice message (right-click for video)",
+                        (true, false) => "Record voice message",
+                        _ if editing => "Save",
+                        _ => "Send (right-click for options)",
+                    },
                     size: 38.0,
                     glyph_size: if records { 20.0 } else { 22.0 },
                     active: !empty || editing,
@@ -924,12 +963,20 @@ fn key_down(pen: Pen, e: &ferroui_base::input::KeyEventArgs) {
     }
 }
 
-// ---- Voice ----------------------------------------------------------------------------------
+// ---- Voice and video messages ---------------------------------------------------------------
+
+/// The video message that is made in a chat.
+fn films_in(thread: ThreadKey) -> Option<Filming> {
+    ui().filming.get().filter(|filming| filming.thread == thread)
+}
 
 fn record(pen: Pen) {
+    pen.once.set_if_changed(false);
+    if can_film() && (ui().films.get_untracked() || !host().can_record()) {
+        return round::begin(pen.thread);
+    }
     ui().stop_playing();
     RECORDING.set(Some(pen.thread));
-    pen.once.set_if_changed(false);
     pen.recording.set(Some((0.0, 0.0)));
     host().record_start(
         Box::new(move |seconds, level| {
@@ -949,6 +996,16 @@ fn record(pen: Pen) {
 
 fn finish_recording(pen: Pen, keep: bool) {
     let options = SendOptions { lasts: pen.once.get_untracked().then_some(Lasts::Once), ..pen.options() };
+    if untrack(|| films_in(pen.thread)).is_some() {
+        if !keep {
+            return round::cancel();
+        }
+        return round::finish(move |film| {
+            client().send_round(pen.thread, film.file, film.still, options);
+            pen.forget_reply();
+            show_end(pen.thread);
+        });
+    }
     let sent = Rc::new(Cell::new(false));
     RECORDING.set(None);
     host().record_stop(keep, Box::new(move |recording: Option<Recording>| {
@@ -957,12 +1014,7 @@ fn finish_recording(pen: Pen, keep: bool) {
         }
         if let Some(recording) = recording.filter(|recording| keep && recording.duration > 0.4) {
             client().send_voice(pen.thread, recording, options);
-            if pen.writing.is_alive() {
-                pen.writing.update(|writing| {
-                    writing.reply = None;
-                    writing.quote.clear();
-                });
-            }
+            pen.forget_reply();
             show_end(pen.thread);
         }
     }));
@@ -972,8 +1024,17 @@ fn finish_recording(pen: Pen, keep: bool) {
 #[component(rerender)]
 fn RecordingBar(pen: Pen) -> Element {
     let p = theme().palette();
+    let film = films_in(pen.thread);
     let (seconds, level) = pen.recording.get().unwrap_or_default();
+    let seconds = film.map_or(seconds, |film| f64::from(film.seconds));
     let dot = 10.0 + level.clamp(0.0, 1.0) * 10.0;
+    let text = match film.map(|film| film.step) {
+        Some(Step::Opening) => "Turning the camera on",
+        None | Some(Step::Running) if ui().is_phone() => "Recording",
+        None => "Recording voice message",
+        Some(Step::Running) => "Recording video message",
+        Some(Step::Full) => "This is as long as it can be",
+    };
     rsx! {
         Grid {
             with(|bar| motion::arrives(bar, Way::Fade)),
@@ -982,10 +1043,12 @@ fn RecordingBar(pen: Pen) -> Element {
             height: room(40.0, &[Font::BODY]),
             Border {
                 width: 38.0,
-                Border { with(|point| motion::breathes(point)), width: dot, height: dot, corner_radius: dot / 2.0, background: color(p.danger), horizontal_alignment: HorizontalAlignment::Center, vertical_alignment: VerticalAlignment::Center }
+                if film.is_none_or(|film| film.step != Step::Full) {
+                    Border { with(|point| motion::breathes(point)), width: dot, height: dot, corner_radius: dot / 2.0, background: color(p.danger), horizontal_alignment: HorizontalAlignment::Center, vertical_alignment: VerticalAlignment::Center }
+                }
             }
             { strong(time::duration(seconds), Font::BODY, p.text_primary).grid_column(1).margin((6.0, 0.0)) }
-            { line("Recording voice message", Font::CAPTION + 0.5, p.text_secondary).grid_column(2).margin((8.0, 0.0)) }
+            { line(text, Font::CAPTION + 0.5, p.text_secondary).grid_column(2).margin((8.0, 0.0)) }
             if can_pass(pen.thread.peer) {
                 Decorator { Grid.column: 3, vertical_alignment: VerticalAlignment::Center, OnceSwitch { on: pen.once } }
             }

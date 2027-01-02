@@ -23,7 +23,7 @@ The demo workspace needs no account: its people and messages are invented, and n
 | **Chats** | Folders, also ones shared by a link, archive, pinned and muted chats, unread marks, drafts kept on all devices, search in all chats and in one, a background and a theme for a single chat, what is known about a stranger who writes |
 | **Saved Messages** | By the chats they came from, and by tags with names |
 | **Messages** | Text with formatting and custom emoji, replies with quotes, edits, forwards, reactions, pins, links between messages, scheduled and silent messages, effects that play over a message, translation, who has read a message, checks of links that hide their address |
-| **Media** | Photos and albums, video, voice messages with waveform and recording, music, files, GIFs, stickers that move, favorites, a search for stickers and sets. Photos can be cropped, turned and drawn on, voice messages shown as text, and photos, videos and voice messages sent to be seen once or for a few seconds. Files are pasted and dropped |
+| **Media** | Photos and albums, video, voice messages with waveform and recording, music, files, GIFs, stickers that move, favorites, a search for stickers and sets. Photos can be cropped, turned and drawn on, voice messages shown as text, video messages made with the camera, and photos, videos and both kinds of messages sent to be seen once or for a few seconds. Files are pasted and dropped |
 | **Stories** | Watching, reactions, posting and deleting, who has seen them, the ones that stay on a profile, and the archive |
 | **More content** | Polls and quizzes with who voted, checklists to finish together, contacts, places, dice, previews of links, also while writing, articles to read in place (Instant View) |
 | **Bots** | Commands, keyboards and buttons, results in the input with `@name`, mini apps and games in a card over the chats |
@@ -74,7 +74,11 @@ stories arrive, so that all of this can be tried without an account.
 | :--- | :--- | :--- | :--- |
 | Voice messages, music and the tones of notifications | Yes | Yes | With GStreamer |
 | Recording a voice message | Opus | AAC | Opus, with GStreamer |
+| Making a video message with the camera | No | No | No |
 | Menus, and questions such as before deleting | Of the system | Drawn | Drawn |
+
+Video messages are made in Chrome, Edge and Safari, which write the kind of file that every application of Telegram
+plays. Firefox does not. They are played everywhere.
 
 On Linux sound and video need GStreamer 1.24 or later with its base and good plugins. Without them everything
 else works. Recording on Windows and Linux has not been tried with a real microphone yet.

@@ -162,7 +162,7 @@ pub fn go(place: &str) -> bool {
             };
             if side == "left" { ui.place_chats(place) } else { ui.place_info(place) }
         }
-        "record" => return current.is_some_and(|key| crate::composer::record_in(key, rest == "start")),
+        "record" => return current.is_some_and(|key| crate::composer::record_in(key, rest)),
         "menu" => ui.menu.set(true),
         "keyboard" => match rest {
             "floating" | "docked" => crate::keyboard::turn(crate::keyboard::Switch::Floats, rest == "floating"),
@@ -519,6 +519,7 @@ pub fn state() -> String {
             ("story", ui.story.with(Option::is_some).to_string()),
             ("file", quoted(&ui.file.get().unwrap_or_default())),
             ("playing", ui.playing.with(Option::is_some).to_string()),
+            ("filming", quoted(&ui.filming.get().map(|filming| format!("{:?}:{}", filming.step, filming.seconds)).unwrap_or_default())),
             ("document", quoted(&ui.documents.borrow().as_ref().map_or(String::new(), |documents| documents.active.get()))),
             ("documents", ui.documents.borrow().as_ref().map_or(0, |documents| documents.open.with(Vec::len)).to_string()),
             ("banner", quoted(&client.banner().get().map(|banner| format!("{}: {}", banner.title, banner.text)).unwrap_or_default())),

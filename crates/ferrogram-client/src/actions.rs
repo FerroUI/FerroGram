@@ -811,6 +811,33 @@ impl Client {
         }
     }
 
+    /// Sends a video message, with a picture of it that is seen before it is loaded.
+    pub fn send_round(&self, key: ThreadKey, film: PickedFile, still: Option<Rc<[u8]>>, options: SendOptions) {
+        let mut message = self.outgoing(key, &options);
+        let random = message.random_id;
+        let thumb = still.clone().map(|still| Picture {
+            file: FileRef::memory(format!("sent/{random}/still"), still),
+            width: film.width,
+            height: film.height,
+            tiny: None,
+        });
+        let round = Document { kind: DocumentKind::Video { round: true }, thumb, ..plain_document(&film, random) };
+        message.media = Some(for_a_while(Media::Document(round), options.lasts));
+        self.show_outgoing(message.clone(), &options);
+        if !self.is_live() {
+            return self.demo_sent(key, message, &options);
+        }
+        let Some(still) = still else { return self.post_file(message, film, options) };
+        self.upload(format!("{}/still", upload_key(random)).into(), still, "still.jpg".into(), move |client, still| {
+            client.upload(upload_key(random), film.bytes.clone(), film.name.clone(), move |client, uploaded| {
+                let Some(uploaded) = client.uploaded(random, uploaded) else { return };
+                // Without the picture it is still the message.
+                let media = uploaded_media(&message, &film, uploaded).arg("thumb", still.ok());
+                client.post_media(message, media, options);
+            });
+        });
+    }
+
     /// Sends a sticker or a GIF that is on the server.
     pub fn send_document(&self, key: ThreadKey, document: &Document, options: SendOptions) {
         let mut message = self.outgoing(key, &options);
@@ -1667,8 +1694,9 @@ pub(crate) fn uploaded_media(message: &Message, file: &PickedFile, uploaded: Tl)
     };
     let mut attributes = vec![tl("documentAttributeFilename").arg("file_name", &file.name)];
     match &document.kind {
-        DocumentKind::Video { .. } => attributes.push(
+        DocumentKind::Video { round } => attributes.push(
             tl("documentAttributeVideo")
+                .flag("round_message", *round)
                 .flag("supports_streaming", true)
                 .arg("duration", file.duration)
                 .arg("w", file.width)

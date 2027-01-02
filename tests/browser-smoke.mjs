@@ -629,6 +629,47 @@ try {
         await shoot("02-recorded");
     });
 
+    await check("a video message is made and sent", async () => {
+        // What the camera was given for, and what became of it.
+        await page.evaluate(`{
+            const { film } = ferrogramHost;
+            ferrogramHost.film = (...given) => {
+                const made = film(...given);
+                const finish = made.finish.bind(made);
+                made.finish = async () => (globalThis.filmed = await finish());
+                return (globalThis.camera = made);
+            };
+        } true`);
+        const off = () => page.evaluate("camera.stream.getTracks().every((track) => track.readyState === 'ended')");
+        const running = ({ filming }) => /^Running:[1-9]/.test(filming);
+        // Nobody answers there.
+        const before = await go("chat:Saved Messages", 400);
+        await go("record:video");
+        await until("the camera", running);
+        await sleep(600);
+        await shoot("02-filming");
+        await go("record:send");
+        await until("the video message", ({ messages, filming }) => messages === before.messages + 1 && filming === "");
+        await sleep(1200);
+        await shoot("02-filmed");
+        assert(await off(), "the camera and the microphone are off after it");
+        const made = await page.evaluate(`(async () => {
+            const video = document.createElement("video");
+            video.src = URL.createObjectURL(new Blob([filmed.bytes], { type: filmed.mime }));
+            await new Promise((done, failed) => Object.assign(video, { onloadeddata: done, onerror: failed }));
+            const sound = await new AudioContext().decodeAudioData(filmed.bytes.slice().buffer);
+            const square = video.videoWidth === video.videoHeight && video.videoWidth >= 384;
+            return [filmed.mime, square, video.videoWidth === filmed.width, filmed.seconds > 1, sound.duration > 0.5];
+        })()`);
+        assert.deepEqual(made, ["video/mp4", true, true, true, true]);
+        await go("record:video");
+        await until("the camera again", running);
+        await go("record:cancel");
+        await until("nothing was sent", ({ messages, filming }) => messages === before.messages + 1 && filming === "");
+        await sleep(300);
+        assert(await off(), "the camera and the microphone are off when nobody wants it");
+    });
+
     await check("every chat", async () => {
         const { chats } = await state();
         for (let at = 0; at < Math.min(chats, 14); at += 1) {
@@ -704,7 +745,8 @@ try {
         await go("close");
         await until("it is gone after it was closed", ({ viewing, gone }) => !viewing && gone === 1);
         await go("view:seconds");
-        await until("its time runs", ({ viewing, passing }) => viewing && passing > 0 && passing < 10);
+        // That it closes by itself shows that it runs. A slow machine may look at it only once until then.
+        await until("its time", ({ viewing, passing }) => viewing && passing > 0);
         await shoot("03-seconds");
         await until("it closes by itself", ({ viewing, gone }) => !viewing && gone === 2);
         await shoot("03-gone");

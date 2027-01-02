@@ -1,6 +1,6 @@
 //! The start of the application and what the page and the checks may ask it.
 
-use crate::host;
+use crate::{camera, host};
 use ferrodock::settings::DockSettings;
 use ferrogram_app::{configure_ferrogram_fonts, configure_sight, tour, FerroGramApp};
 use ferrogram_client::{client, ThemeChoice};
@@ -66,6 +66,12 @@ pub fn run_main(address: &str) {
         let frames = WebGlFrameProducer::from_interop(interop, budget)?;
         Ok((Rc::new(BrowserVideoProvider { frames }), Rc::new(BrowserTextureImporter)))
     });
+    if camera::can_film() {
+        ferrogram_app::round::set_cameras(|interop, budget| {
+            let frames = WebGlFrameProducer::from_interop(interop, budget)?;
+            Ok((Rc::new(camera::PageCamera { frames }), Rc::new(BrowserTextureImporter)))
+        });
+    }
     register_progpu_renderer(|builder| {
         builder.use_progpu().use_text_shaping_subsystem(
             || {

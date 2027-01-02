@@ -321,6 +321,10 @@ pub struct Ui {
     pub playing: Signal<Option<Playing>>,
     /// The video message that plays in its chat with sound.
     pub sounding: Signal<Option<(PeerId, MessageId)>>,
+    /// The video message that is being made.
+    pub filming: Signal<Option<crate::round::Filming>>,
+    /// The button that records makes a video message.
+    pub films: Signal<bool>,
     /// The forums that are shown as one chat.
     pub flat: Signal<BTreeSet<PeerId>>,
     /// The newest pinned message of the chats whose bar the user closed.
@@ -413,6 +417,8 @@ impl Ui {
                 lit: signal(None),
                 playing: signal(None),
                 sounding: signal(None),
+                filming: signal(None),
+                films: signal(false),
                 flat: signal(BTreeSet::new()),
                 unpinned: signal(HashMap::new()),
                 unasked: signal(HashMap::new()),
@@ -438,6 +444,7 @@ impl Ui {
     pub fn reset(&self) {
         batch(|| {
             self.stop_playing();
+            self.filming.set_if_changed(None);
             if let Some(documents) = self.documents.borrow().clone() {
                 for id in documents.open.get_untracked() {
                     documents.close(&id);

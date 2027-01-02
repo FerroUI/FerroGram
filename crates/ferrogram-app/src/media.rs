@@ -153,10 +153,17 @@ pub fn VisualPart(message: MessageRef, width: f64, height: f64, corners: Corners
         }
     }
     let home = crate::ui::home_of(&message);
+    // It may come from the circle it was made in.
+    let fresh = round && message.outgoing;
     rsx! {
         Border {
             node_ref(node),
-            with(move |picture| motion::lives(picture, home.clone())),
+            with(move |picture| {
+                motion::lives(picture, home.clone());
+                if fresh {
+                    motion::lands(picture, crate::round::FLIGHT.into(), None);
+                }
+            }),
             width: width,
             height: height,
             corner_radius: corners,

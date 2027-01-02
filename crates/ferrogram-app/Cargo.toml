@@ -24,6 +24,7 @@ ferroui-base = { workspace = true }
 ferroui-controls = { workspace = true }
 ferroui-controls-webview = { workspace = true }
 ferroui-media = { workspace = true }
+ferroui-media-camera = { workspace = true }
 ferroui-media-controls = { workspace = true }
 ferroui-media-video = { workspace = true }
 ferroui-media-video-controls = { workspace = true }

@@ -27,7 +27,9 @@ ferroui-controls = { workspace = true }
 # The browser backend with ProGPU as its only renderer.
 ferroui-browser = { workspace = true, default-features = false, features = ["progpu", "share", "haptics"] }
 ferroui-platform-integration = { workspace = true, features = ["browser-progpu", "browser-autofill"] }
-# Videos, whose frames go from the browser to the renderer.
+# Videos and the camera, whose frames go from the browser to the renderer.
+ferroui-media = { workspace = true }
+ferroui-media-camera = { workspace = true }
 ferroui-media-browser = { workspace = true, features = ["progpu", "controls"] }
 ferroui-media-video-browser = { workspace = true, features = ["progpu", "controls"] }
 ferroui-progpu = { workspace = true }

@@ -1480,3 +1480,35 @@ fn an_effect_plays_once_for_a_new_message() {
     client.apply_updates(&TlValue::Object(tl("updateShort").arg("update", update).arg("date", 1).into_object()));
     assert!(client.take_effect(ada, MessageId::server(900)) && !client.take_effect(ada, MessageId::server(900)));
 }
+
+#[test]
+fn a_video_message_is_sent_with_a_picture_of_it() {
+    let bench = Bench::live();
+    let film = || crate::host::PickedFile {
+        name: "video.mp4".into(),
+        mime: "video/mp4".into(),
+        bytes: vec![1_u8; 900].into(),
+        width: 384,
+        height: 384,
+        duration: 4.5,
+    };
+    let key = bench.open(PeerId::user(ADA), Vec::new());
+    let once = SendOptions { lasts: Some(Lasts::Once), ..SendOptions::default() };
+    bench.client.send_round(key, film(), Some(vec![2_u8; 90].into()), once);
+    // First the picture, and then the video.
+    bench.answer("upload.saveFilePart", Ok(TlValue::Bool(true)));
+    assert!(!bench.open_calls().contains(&"messages.sendMedia"));
+    bench.answer("upload.saveFilePart", Ok(TlValue::Bool(true)));
+    let asked = bench.asked("messages.sendMedia");
+    let media = asked.obj("media").expect("the media");
+    assert_eq!(("inputMediaUploadedDocument", Some("video/mp4")), (media.name, media.str("mime_type")));
+    assert!(media.obj("thumb").is_some() && media.int("ttl_seconds").is_some());
+    let video = crate::convert::objects(media, "attributes").find(|known| known.name == "documentAttributeVideo").expect("a video").clone();
+    assert_eq!((true, Some(384), Some(384)), (video.flag("round_message"), video.int("w"), video.int("h")));
+
+    // Without a picture it is a message as well.
+    bench.client.send_round(key, film(), None, SendOptions::default());
+    bench.answer("upload.saveFilePart", Ok(TlValue::Bool(true)));
+    let asked = bench.asked("messages.sendMedia");
+    assert!(asked.obj("media").is_some_and(|media| media.obj("thumb").is_none() && media.int("ttl_seconds").is_none()));
+}

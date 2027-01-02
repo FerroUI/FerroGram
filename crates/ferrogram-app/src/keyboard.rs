@@ -77,7 +77,7 @@ fn make() -> Option<Keyboard> {
     }));
     keys.voice_input_requested().add(Rc::new(|_| {
         if let Some(thread) = untrack(|| ui().current()) {
-            crate::composer::record_in(thread, true);
+            crate::composer::record_in(thread, "start");
         }
     }));
     keys.enter_action_requested().add(Rc::new(|e| {

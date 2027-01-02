@@ -31,6 +31,7 @@ mod passing;
 mod people;
 mod photo_editor;
 pub mod player;
+pub mod round;
 mod saved;
 mod settings;
 mod shared_folders;

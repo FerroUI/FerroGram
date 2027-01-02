@@ -120,6 +120,8 @@ row and a round button look equally firm.
 | Swipe to answer | The bubble follows the finger, the arrow grows; it snaps at the point where it counts | Spring | Response |
 | Reply, edit and link bars over the input | Rise out of the input and sink into it | Show and hide | Origin |
 | Recording | The red point breathes; the level of the voice is the ring | Loop | Response |
+| A video message is made | The circle with the picture of the camera grows from 0.8 over the chat, which darkens. The ring around it is the time that is over | Show and hide | Response |
+| A video message is sent | The circle flies to where the message lands | Connected | Continuity |
 | Button to the newest message | Comes with `FIRM`, its counter beats | Show and hide | Attention |
 | The bar above the chat of a stranger | Comes down from the header, and goes up into it when it was followed or hidden | Show and hide | Attention |
 | A chat gets another background | The new one fades in over the old one, a picture fades in when it is loaded | Show | Continuity |
