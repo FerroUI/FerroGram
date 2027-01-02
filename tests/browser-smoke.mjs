@@ -250,12 +250,13 @@ try {
         await command("a", "selectAll");
         await page.press("Backspace");
         await page.setPermission("clipboard-write", "granted");
-        await page.evaluate(`(async () => {
+        // A page may write a picture only for some seconds after a press, which a slow machine misses.
+        const { exceptionDetails } = await page.send("Runtime.evaluate", { awaitPromise: true, userGesture: true, expression: `(async () => {
             const canvas = new OffscreenCanvas(64, 48);
             canvas.getContext("2d").fillRect(8, 8, 32, 32);
             await navigator.clipboard.write([new ClipboardItem({ "image/png": await canvas.convertToBlob() })]);
-            return true;
-        })()`);
+        })()` });
+        assert.equal(exceptionDetails?.exception?.description, undefined);
         await command("v", "paste");
         await until("what to do with the picture", ({ dialog }) => dialog);
         await shoot("01-pasted-picture");
