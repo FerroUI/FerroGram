@@ -82,6 +82,7 @@ pub fn go(place: &str) -> bool {
             ui.searching.set(Some(key));
         }
         "contacts" => ui.push_left(LeftPage::Contacts),
+        "lock" => client.lock(),
         "archive" => ui.push_left(LeftPage::Archive),
         "new-group" => ui.push_left(LeftPage::NewGroup),
         "new-channel" => ui.push_left(LeftPage::NewChannel { broadcast: true }),
@@ -94,6 +95,7 @@ pub fn go(place: &str) -> bool {
                 Section::Privacy,
                 Section::Blocked,
                 Section::Password,
+                Section::Passcode,
                 Section::Language,
                 Section::Data,
                 Section::Appearance,
@@ -187,6 +189,7 @@ pub fn go(place: &str) -> bool {
                 _ => return false,
             }
         }
+        "article" => ui.open_article(rest, ""),
         "story" => {
             let at: usize = rest.parse().unwrap_or(0);
             let whose = client.store.borrow().stories.get(at).map(|entry| entry.peer);
@@ -208,6 +211,14 @@ pub fn go(place: &str) -> bool {
             });
             let Some(id) = found else { return false };
             client.translate(key.peer, id, rest != "off");
+            ui.open_message(key, id);
+        }
+        "message" => {
+            let Some(key) = current else { return false };
+            let found = client.store.borrow().thread(key).and_then(|thread| {
+                thread.messages.values().rev().find(|message| message.body.text.contains(rest)).map(|message| message.id)
+            });
+            let Some(id) = found else { return false };
             ui.open_message(key, id);
         }
         "mention" => {
@@ -364,6 +375,26 @@ fn quoted(text: &str) -> String {
     out
 }
 
+/// The middle of a text on the screen, for a press. The last one that is seen counts: it is in front,
+/// or the newest.
+pub fn place_of(text: &str) -> Option<(f64, f64)> {
+    let root = crate::system::window()?;
+    let (width, height) = ui().size.get_untracked();
+    root.get_visual_descendants()
+        .filter_map(|visual| {
+            let size = visual.bounds().size();
+            let at = match (visual.cast::<ferrogram_controls::TextView>(), visual.cast::<ferroui_controls::TextBlock>()) {
+                (Some(view), _) => view.place_of(text)?.center(),
+                (_, Some(block)) if block.text().is_some_and(|shown| &*shown == text) => ferroui_base::Point::new(size.width / 2.0, size.height / 2.0),
+                _ => return None,
+            };
+            let seen = visual.cast::<Control>().is_some_and(|control| control.is_effectively_visible());
+            let at = visual.translate_point(at, &root).filter(|_| seen)?;
+            (at.x > 0.0 && at.x < width && at.y > 0.0 && at.y < height).then_some((at.x, at.y))
+        })
+        .last()
+}
+
 /// What the interface shows, as JSON.
 pub fn state() -> String {
     untrack(|| {
@@ -376,6 +407,8 @@ pub fn state() -> String {
         let (aim, (offset, extent, viewport)) = key.and_then(crate::message_list::place_of).unwrap_or_default();
         let fields = [
             ("mode", quoted(&format!("{:?}", client.mode.get()))),
+            ("locked", client.is_locked_now().to_string()),
+            ("finding", quoted(&ui.searching.with(Option::is_some).then(|| ui.found.get()).unwrap_or_default())),
             ("link", quoted(&format!("{:?}", client.link.get()))),
             ("loginError", quoted(&client.login.get().error)),
             ("login", quoted(format!("{:?}", client.login.get().step).split([' ', '{']).next().unwrap_or_default())),
@@ -419,6 +452,7 @@ pub fn state() -> String {
             ("story", ui.story.with(Option::is_some).to_string()),
             ("file", quoted(&ui.file.get().unwrap_or_default())),
             ("playing", ui.playing.with(Option::is_some).to_string()),
+            ("document", quoted(&ui.documents.borrow().as_ref().map_or(String::new(), |documents| documents.active.get()))),
             ("documents", ui.documents.borrow().as_ref().map_or(0, |documents| documents.open.with(Vec::len)).to_string()),
             ("banner", quoted(&client.banner().get().map(|banner| format!("{}: {}", banner.title, banner.text)).unwrap_or_default())),
             ("permission", quoted(&format!("{:?}", client.permission().get()))),

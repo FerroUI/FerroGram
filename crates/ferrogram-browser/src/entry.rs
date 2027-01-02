@@ -101,6 +101,12 @@ pub fn go(place: &str) -> bool {
     tour::go(place)
 }
 
+/// The place of a text on the screen as JSON, or `null`, for the checks.
+#[wasm_bindgen(js_name = ferrogramPlace)]
+pub fn place(text: &str) -> String {
+    tour::place_of(text).map_or("null".into(), |(x, y)| format!("[{x:.1},{y:.1}]"))
+}
+
 /// What the interface shows, as JSON, for the checks.
 #[wasm_bindgen(js_name = ferrogramState)]
 pub fn state() -> String {

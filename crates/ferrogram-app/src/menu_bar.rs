@@ -113,7 +113,7 @@ pub fn install(app: &Ref<Application>, window: &Ref<Window>) {
     // What needs an account waits for one.
     let (parts, looks) = (vec![file.clone(), view.clone(), chat.clone(), preferences.clone(), about.clone()], dark);
     effect(move || {
-        let signed_in = client().mode.get() != Mode::Login;
+        let signed_in = client().mode.get() != Mode::Login && !client().is_locked();
         parts.iter().for_each(|part| part.set_is_enabled(signed_in));
         looks.set_is_checked(ui().theme.get().dark);
     });

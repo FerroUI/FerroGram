@@ -25,13 +25,15 @@ pub struct Accounts {
 }
 
 impl Accounts {
+    pub(crate) const NAME: &str = ACCOUNTS_KEY;
+
     pub fn load() -> Self {
-        host().load(ACCOUNTS_KEY).and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default()
+        crate::passcode::kept(ACCOUNTS_KEY).and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default()
     }
 
     fn save(&self) {
         if let Ok(json) = serde_json::to_string(self) {
-            host().save(ACCOUNTS_KEY, &json);
+            crate::passcode::keep(ACCOUNTS_KEY, &json);
         }
     }
 
@@ -126,6 +128,8 @@ impl Client {
             }
             None => {
                 host().cache_clear();
+                // There is nothing left to hide.
+                self.remove_passcode();
                 self.begin_login();
             }
         }

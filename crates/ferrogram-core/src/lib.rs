@@ -2,6 +2,7 @@
 //! the demo workspace.
 
 pub mod art;
+pub mod article;
 pub mod demo;
 pub mod emoji;
 pub mod model;

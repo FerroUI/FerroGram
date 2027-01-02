@@ -24,6 +24,7 @@ pub fn SettingsPage(section: Section) -> Element {
         Section::Privacy => rsx! { PrivacyPage {} },
         Section::Blocked => rsx! { BlockedPage {} },
         Section::Password => rsx! { PasswordPage {} },
+        Section::Passcode => rsx! { crate::lock::PasscodePage {} },
         Section::Language => rsx! { LanguagePage {} },
         Section::Data => rsx! { DataPage {} },
         Section::Appearance => rsx! { AppearancePage {} },
@@ -327,6 +328,7 @@ fn PrivacyPage() -> Element {
     });
     let (rules, blocked, sites) = client().read(Part::ACCOUNT, |store| (store.privacy.clone(), store.blocked.len(), store.sites.len()));
     let (days, period) = client().read(Part::ACCOUNT, |store| (store.account_days, store.new_chats_delete));
+    let passcode = client().has_passcode();
     let timers: NodeRef<ferroui_controls::StackPanel> = use_hook(NodeRef::new);
     let choose = move |entries: Vec<Entry>| {
         if let Some(timers) = timers.get() {
@@ -369,7 +371,8 @@ fn PrivacyPage() -> Element {
                 Card {
                     StackPanel {
                         LinkRow { icon: icons::BLOCK, title: "Blocked users", value: blocked.to_string(), leads: true, press: open(Section::Blocked) }
-                        LinkRow { icon: icons::LOCK, title: "Two-step verification", leads: true, press: open(Section::Password) }
+                        LinkRow { icon: icons::LOCK, title: "Passcode", value: if passcode { "On" } else { "Off" }, leads: true, press: open(Section::Passcode) }
+                        LinkRow { icon: icons::KEY, title: "Two-step verification", leads: true, press: open(Section::Password) }
                         LinkRow { icon: icons::DEVICES, title: "Devices", leads: true, press: open(Section::Sessions) }
                         if sites > 0 {
                             LinkRow { icon: icons::GLOBE, title: "Connected websites", value: sites.to_string(), leads: true, press: open(Section::Sites) }

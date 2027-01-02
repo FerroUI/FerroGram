@@ -8,6 +8,9 @@ use crate::sponsored::{SponsorInfo, Sponsored, SponsoredList};
 use crate::store::{LoadedPart, Store};
 use crate::text::parse_markup;
 
+mod articles;
+pub use articles::article;
+
 const MINUTE: i64 = 60;
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
@@ -580,6 +583,7 @@ fn add_team_talk(store: &mut Store, now: i64) {
         photo: None,
         document: None,
         small: false,
+        article: true,
     }));
     let named = talk.say(NOAH, 26 * MINUTE, "@alex_morgan can you look at the scroll test? It fails once in ~~ten~~ fifty runs. #flaky");
     named.mentioned = true;
@@ -1154,6 +1158,7 @@ pub fn web_page(link: &str) -> Option<WebPage> {
         photo: None,
         document: None,
         small: true,
+        article: article(link).is_some(),
     })
 }
 

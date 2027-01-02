@@ -58,6 +58,23 @@ const until = async (what, holds, limit = 15000) => {
     } while (Date.now() < end);
     assert.fail(`${what}: ${JSON.stringify(last)}`);
 };
+/** Waits until a text is on the screen. */
+const untilSeen = (text) => page.waitFor(`ferrogram.ferrogramPlace(${JSON.stringify(text)}) !== "null"`, 15000);
+/** Presses on a text, wherever it stands. */
+const pressOn = async (text) => {
+    const end = Date.now() + 15000;
+    let place;
+    // It may still be on its way to where it stays.
+    for (let last; Date.now() < end; last = place) {
+        place = JSON.parse(await page.evaluate(`ferrogram.ferrogramPlace(${JSON.stringify(text)})`));
+        if (place && last && place.every((at, axis) => Math.abs(at - last[axis]) < 0.5)) {
+            await drawn();
+            return page.click(...place);
+        }
+        await sleep(120);
+    }
+    assert.fail(`no text to press: ${text}, ${JSON.stringify(place)}`);
+};
 const shoot = async (name) => {
     if (pictures) { await page.screenshot(path.join(pictures, `${name}.png`)); }
 };
@@ -314,7 +331,7 @@ try {
             await drag("dragEnter", 720, 450);
             await drag("dragOver", 720, 450);
             await drag("drop", 720, 450);
-            await sleep(500);
+            await untilSeen("Send 4 files");
             await shoot("01-dropped-files");
             await page.press("Enter");
             await until("the files are sent", (now) => !now.dialog && now.messages >= messages + 4);
@@ -526,6 +543,49 @@ try {
         await go("send:Good to know!", 500);
         await until("the comment", ({ messages }) => messages >= 7);
         await shoot("03-comments");
+    });
+
+    await check("what is pressed in a text", async () => {
+        await go("chat:0", 600);
+        await go("message:#flaky", 600);
+        await pressOn("#flaky");
+        await until("the search for the topic", ({ finding }) => finding === "#flaky");
+        await go("back");
+        await pressOn("@alex_morgan");
+        // That is the user.
+        await until("the chat of the name", ({ chat }) => chat === "Saved Messages");
+        await go("chat:0", 600);
+    });
+
+    await check("an article is read", async () => {
+        const before = await go("message:The site is live", 600);
+        await pressOn("Instant View");
+        const opened = await until("the article", ({ document, documents }) => document === "article:https://ferroui.com" && documents === before.documents + 1);
+        assert.equal(opened.chat, "", "it is a document of its own");
+        await shoot("03-article");
+        // A link to a part of the same article goes there, and one to another article opens that.
+        await pressOn("the short version");
+        await pressOn("FerroGram from the inside");
+        await until("the next article", ({ document, documents }) => document.startsWith("article:https://github.com/") && documents === before.documents + 2);
+        await shoot("03-article-next");
+        // On a phone it is a page, and the way back leads through the articles.
+        await resize(390, 844, true);
+        await go("chat:0", 600);
+        await go("article:https://ferroui.com", 600);
+        await pressOn("a chat client");
+        await until("the next one on a phone", ({ file }) => file.startsWith("article:https://github.com/"));
+        await shoot("03-article-phone");
+        await go("back");
+        await until("the first one again", ({ file }) => file === "article:https://ferroui.com");
+        await go("back");
+        await until("the chat", ({ file, chat }) => file === "" && chat === "FerroUI Team");
+        // The second time it is there from the start.
+        await go("article:https://ferroui.com", 600);
+        await go("theme:dark", 400);
+        await pressOn("One interface for every screen");
+        await go("theme:light", 400);
+        await go("back");
+        await resize(1440, 900);
     });
 
     await check("what is there for a short time", async () => {
@@ -1038,6 +1098,38 @@ try {
         await go("chat:0");
         await go("send:\u4f60\u597d \u3053\u3093\u306b\u3061\u306f \uc548\ub155 \u0645\u0631\u062d\u0628\u0627 \u05e9\u05dc\u05d5\u05dd \u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35 \ud83d\udc4b\ud83c\udffd \ud83c\uddf5\ud83c\uddf1 \u2764\ufe0f", 1500);
         await shoot("12-letters");
+    });
+
+    await check("a passcode hides the chats", async () => {
+        await resize(1440, 900);
+        await go("chats");
+        await go("settings:Passcode", 600);
+        await page.type("2468");
+        await pressOn("New passcode again");
+        await page.press("Tab");
+        await page.type("2468");
+        await pressOn("Set the passcode");
+        await pressOn("Lock now");
+        await until("the lock", ({ locked }) => locked);
+        await sleep(500);
+        await shoot("12-locked");
+        const hidden = async (text) => assert.equal(await page.evaluate(`ferrogram.ferrogramPlace(${JSON.stringify(text)})`), "null", text);
+        await hidden("FerroUI Team");
+        // No key reaches what is behind it.
+        const { chat } = await state();
+        await page.press("ArrowDown", ["alt"]);
+        await page.type("0000");
+        await page.press("Enter");
+        await pressOn("That is not the passcode.");
+        assert.deepEqual([(await state()).locked, (await state()).chat], [true, chat]);
+        await shoot("12-wrong");
+        await page.type("2468");
+        await page.press("Enter");
+        await until("the chats again", ({ locked }) => !locked);
+        await pressOn("Turn the passcode off");
+        await pressOn("Turn off");
+        await pressOn("New passcode");
+        await go("chats");
     });
 
     await check("signing out leads back to the sign-in", async () => {

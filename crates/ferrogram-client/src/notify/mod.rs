@@ -233,9 +233,22 @@ impl Client {
 
     // ---- What happens -----------------------------------------------------------------------
 
+    /// Whether the user sees the chats: the window is in front and not locked.
+    pub fn is_seen(&self) -> bool {
+        host().is_visible() && !self.locked.get_untracked()
+    }
+
+    /// Whether a notification may tell who wrote, and what. A locked application tells neither.
+    pub(crate) fn may_name(&self) -> (bool, bool) {
+        if self.locked.get_untracked() {
+            return (false, false);
+        }
+        self.settings.with_untracked(|settings| (settings.notification_names, settings.notification_text))
+    }
+
     /// The chat or topic in front of the user.
     fn watched(&self) -> Option<ThreadKey> {
-        self.active.get().filter(|_| host().is_visible())
+        self.active.get().filter(|_| self.is_seen())
     }
 
     /// Tells about a message that has just arrived.
@@ -325,11 +338,11 @@ impl Client {
     }
 
     fn shows_text(&self) -> bool {
-        host().is_visible() || self.settings.with_untracked(|settings| settings.notification_text)
+        self.is_seen() || self.may_name().1
     }
 
     fn tell(&self, event: Event) {
-        if host().is_visible() {
+        if self.is_seen() {
             return self.tell_inside(event);
         }
         self.refresh_permission();

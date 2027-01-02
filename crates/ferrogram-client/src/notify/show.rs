@@ -153,7 +153,7 @@ impl Client {
     /// Shows a notification, or changes the one that is there.
     pub(super) fn put_up(&self, entry: &Shown, quietly: bool) {
         let settings = self.settings.get_untracked();
-        let (names, text) = (settings.notification_names, settings.notification_text);
+        let (names, text) = self.may_name();
         let words = self.words_of(entry, names, text);
         let account = self.account();
         let choice = Activation::new(account, entry.target);
@@ -229,6 +229,16 @@ impl Client {
         let account = self.account();
         AppNotificationManager.remove_by_group(&group_of(account));
         self.notifier.keep(|all| all.retain(|known| known.account != account));
+    }
+
+    /// Takes every notification away: what they tell is hidden from now on.
+    pub(crate) fn hide_notifications(&self) {
+        let others = self.accounts.with_untracked(|accounts| accounts.list.iter().map(|account| account.id).collect::<Vec<_>>());
+        for account in others.into_iter().chain([self.account()]) {
+            AppNotificationManager.remove_by_group(&group_of(account));
+        }
+        self.notifier.keep(Vec::clear);
+        self.leave_notifications();
     }
 
     /// Shows what a notification looks like, and asks for the permission before when that is open.

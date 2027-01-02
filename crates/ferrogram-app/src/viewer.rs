@@ -34,7 +34,7 @@ const SOFT: u32 = 0xFFB3BEC9;
 
 /// A round button on the dark veil.
 #[component(rerender)]
-fn VeilButton(icon: &'static str, tip: &'static str, press: Act, #[prop(default = 44.0)] size: f64) -> Element {
+pub fn VeilButton(icon: &'static str, tip: &'static str, press: Act, #[prop(default = 44.0)] size: f64) -> Element {
     rsx! {
         Button {
             class: "dim",
@@ -117,7 +117,7 @@ pub fn Viewer() -> Element {
             let file = document.as_ref().map(|document| document.file.clone());
             let tiny = message.as_ref().and_then(|message| match &message.media {
                 Some(Media::Photo(photo)) => ready(&photo.preview.file, 800).or_else(|| photo.preview.tiny.as_ref().map(|tiny| PictureKey::new(tiny, 0))),
-                _ => None,
+                _ => loose.as_ref().and_then(|photo| ready(photo.small.as_ref()?, 800)),
             });
             let size = document.as_ref().map_or((0, 0), |document| (document.width, document.height));
             rsx! { PhotoPage { key, file, small: tiny, size, room, veil } }
@@ -468,7 +468,7 @@ fn VideoStage(document: Document, origin: Option<(PeerId, MessageId)>, width: f6
 }
 
 #[component(rerender)]
-fn VideoPage(document: Document, origin: Option<(PeerId, MessageId)>, #[prop(default)] paused: Option<Signal<bool>>) -> Element {
+pub fn VideoPage(document: Document, origin: Option<(PeerId, MessageId)>, #[prop(default)] paused: Option<Signal<bool>>) -> Element {
     let url = matches!(document.file.source, FileSource::Url(_));
     let address = use_signal(|| None::<FileAddress>);
     use_hook(|| {
@@ -1044,7 +1044,7 @@ pub fn FilePreview(id: String) -> Element {
 
 /// Makes the text of a preview smaller and larger.
 #[component(rerender)]
-fn TextSize(size: Signal<f64>) -> Element {
+pub fn TextSize(size: Signal<f64>, #[prop(default = 10.0)] least: f64, #[prop(default = 22.0)] most: f64) -> Element {
     let p = theme().palette();
     let sign = |sign: &'static str, tip: &'static str, by: f64| {
         rsx! {
@@ -1054,7 +1054,7 @@ fn TextSize(size: Signal<f64>) -> Element {
                 height: room(36.0, &[Font::BODY]),
                 corner_radius: 18.0,
                 ToolTip.tip: tip,
-                on_click: move |_| size.update(|size| *size = (*size + by).clamp(10.0, 22.0)),
+                on_click: move |_| size.update(|size| *size = (*size + by).clamp(least, most)),
                 { strong(sign, if by < 0.0 { 12.5 } else { 16.5 }, p.text_secondary) }
             }
         }

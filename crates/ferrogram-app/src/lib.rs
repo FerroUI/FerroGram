@@ -4,6 +4,7 @@
 //! [`configure_ferrogram_fonts`] and starts [`FerroGramApp`].
 
 mod activity;
+mod article;
 mod bubble;
 mod chat_list;
 mod chat_view;
@@ -13,6 +14,8 @@ mod dialogs;
 mod info;
 mod keyboard;
 mod invites;
+mod links;
+mod lock;
 mod login;
 mod media;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -190,6 +193,7 @@ impl ApplicationImpl for FerroGramApp {
             host().decode_image(bytes, side, Box::new(move |picture| done(picture.map(pixels))));
         })));
         ferrogram_controls::set_picture_source(media::small_sticker);
+        links::set_up();
         host().on_seen(Rc::new(|| ui().seen.update(|times| *times += 1)));
 
         let owner = Owner::new_root();

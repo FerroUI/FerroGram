@@ -129,7 +129,7 @@ impl Client {
     }
 
     fn is_ready(&self, activation: &Activation) -> Ready {
-        if self.notifier.opener.borrow().is_none() {
+        if self.notifier.opener.borrow().is_none() || self.locked.get_untracked() {
             return Ready::Later;
         }
         if activation.account != self.account() {

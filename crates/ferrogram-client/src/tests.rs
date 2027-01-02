@@ -139,6 +139,11 @@ impl Bench {
         Self { client, timers, host }
     }
 
+    /// What is written down on the device.
+    pub(crate) fn kept(&self, name: &str) -> Option<String> {
+        self.host.kept.borrow().get(name).cloned()
+    }
+
     /// An account with two chats: Ada with one unread message, and a team.
     pub(crate) fn live() -> Self {
         let bench = Self::new(true);

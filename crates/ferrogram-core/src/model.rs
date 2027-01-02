@@ -317,6 +317,8 @@ pub struct WebPage {
     pub document: Option<Box<Document>>,
     /// Whether the picture is shown small beside the text.
     pub small: bool,
+    /// Whether it can be read here, as an article.
+    pub article: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -552,6 +554,10 @@ pub enum EntityKind {
     Command,
     /// A picture stands in place of this emoji.
     CustomEmoji(i64),
+    /// Looks that only articles have: as with a marker, and below or above the line.
+    Marked,
+    Lowered,
+    Raised,
 }
 
 /// A part of a text with a meaning or a look. Offsets count bytes.

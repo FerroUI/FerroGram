@@ -38,6 +38,7 @@ pub enum Section {
     Privacy,
     Blocked,
     Password,
+    Passcode,
     Language,
     Data,
     Appearance,
@@ -170,8 +171,6 @@ pub struct Viewing {
     pub at: usize,
     /// The photos that belong to no message, such as the ones of a profile.
     pub photos: Vec<LoosePhoto>,
-    /// Where the first of these is to be seen outside the viewer.
-    pub home: String,
     /// How long the only item is there, when it passes.
     pub lasts: Option<Lasts>,
     /// The sponsored message whose video this is.
@@ -188,8 +187,7 @@ impl Viewing {
     fn current_home(&self) -> String {
         match self.items.get(self.at) {
             Some(message) => home_of(message),
-            None if self.at == 0 => self.home.clone(),
-            None => String::new(),
+            None => self.photos.get(self.at).map(|photo| photo.home.clone()).unwrap_or_default(),
         }
     }
 
@@ -207,8 +205,12 @@ impl Viewing {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LoosePhoto {
     pub file: FileRef,
+    /// A smaller one, to be seen until the file is here.
+    pub small: Option<FileRef>,
     pub title: String,
     pub date: i64,
+    /// Where it is to be seen outside the viewer.
+    pub home: String,
 }
 
 /// What is being written to a chat.
@@ -291,6 +293,8 @@ pub struct Ui {
     writing: RefCell<HashMap<ThreadKey, Signal<Writing>>>,
     files: RefCell<HashMap<String, (Document, Option<(PeerId, MessageId)>)>>,
     pub documents: RefCell<Option<Rc<Documents>>>,
+    /// The articles on a phone that led to the one that is open.
+    trail: RefCell<Vec<String>>,
     jumps: Cell<u32>,
     /// Where the lists of messages were left.
     pub places: RefCell<HashMap<ThreadKey, (MessageId, f64)>>,
@@ -372,6 +376,7 @@ impl Ui {
                 writing: RefCell::default(),
                 files: RefCell::default(),
                 documents: RefCell::new(None),
+                trail: RefCell::default(),
                 jumps: Cell::new(0),
                 places: RefCell::default(),
             })
@@ -408,6 +413,7 @@ impl Ui {
             self.app.set(None);
             self.starts.set(HashMap::new());
             self.file.set(None);
+            self.trail.borrow_mut().clear();
             self.selected.set(None);
             self.searching.set(None);
             self.found.set(String::new());
@@ -435,6 +441,7 @@ impl Ui {
             self.left_open.set_if_changed(false);
             self.chat.set_if_changed(Some(key));
             self.file.set(None);
+            self.trail.borrow_mut().clear();
             if let Some(documents) = self.documents.borrow().clone() {
                 let id = chat_id(key);
                 // A chat that has a document of its own comes to the front there.
@@ -720,6 +727,9 @@ impl Ui {
 
     /// Closes what was opened last. It tells whether there was something.
     pub fn back(&self) -> bool {
+        if client().is_locked_now() {
+            return false;
+        }
         let phone = self.size.with_untracked(|size| size.0 < PHONE);
         if self.story.with_untracked(Option::is_some) {
             self.close_story();
@@ -730,7 +740,7 @@ impl Ui {
         } else if self.app.get_untracked().is_some_and(|app| app.go_back()) {
             // The page took it.
         } else if self.file.with_untracked(Option::is_some) {
-            self.file.set(None);
+            self.close_file();
         } else if self.menu.get_untracked() {
             self.menu.set(false);
         } else if self.selected.with_untracked(Option::is_some) {
@@ -878,8 +888,14 @@ impl Ui {
     }
 
     pub fn view_photo(&self, file: FileRef, title: String, home: String) {
-        motion::departs("photo", &home);
-        self.viewing.set(Some(Viewing { photos: vec![LoosePhoto { file, title, date: 0 }], home, ..Viewing::default() }));
+        self.view_photos(vec![LoosePhoto { file, small: None, title, date: 0, home }], 0);
+    }
+
+    /// Opens one of several pictures that belong to no message.
+    pub fn view_photos(&self, photos: Vec<LoosePhoto>, at: usize) {
+        let Some(photo) = photos.get(at) else { return };
+        motion::departs("photo", &photo.home);
+        self.viewing.set(Some(Viewing { photos, at, ..Viewing::default() }));
     }
 
     /// The picture goes back to where it was opened, or to the message it belongs to.
@@ -927,7 +943,7 @@ impl Ui {
                     viewing.photos[0].date = *date;
                 }
                 let older = found.into_iter().skip(1);
-                viewing.photos.extend(older.map(|(photo, date)| LoosePhoto { file: photo.full.file, title: title.clone(), date }));
+                viewing.photos.extend(older.map(|(photo, date)| LoosePhoto { file: photo.full.file, small: None, title: title.clone(), date, home: String::new() }));
             });
         });
     }
@@ -951,12 +967,42 @@ impl Ui {
         }
     }
 
+    /// Opens an article of the web to read it here.
+    pub fn open_article(&self, url: &str, title: &str) {
+        let id = crate::article::tab_of(url);
+        let documents = self.documents.borrow().clone();
+        match documents {
+            Some(documents) if !self.size.with_untracked(|size| size.0 < PHONE) => {
+                documents.show(&id, if title.is_empty() { "Article" } else { title });
+            }
+            _ => {
+                // The way back goes through the articles that led here.
+                let before = self.file.get_untracked().filter(|before| *before != id && crate::article::address_of(before).is_some());
+                self.trail.borrow_mut().extend(before);
+                self.file.set(Some(id));
+            }
+        }
+    }
+
+    /// Gives an open document its name, once that is known.
+    pub fn name_document(&self, id: &str, title: &str) {
+        if let Some(documents) = self.documents.borrow().clone() {
+            documents.set_title(id, title);
+        }
+    }
+
     pub fn document(&self, id: &str) -> Option<(Document, Option<(PeerId, MessageId)>)> {
         self.files.borrow().get(id).cloned()
     }
 
+    /// Closes what a phone shows over everything, or goes back to the article before it.
+    fn close_file(&self) {
+        let before = if self.file.with_untracked(Option::is_some) { self.trail.borrow_mut().pop() } else { None };
+        self.file.set_if_changed(before);
+    }
+
     pub fn close_document(&self, id: &str) {
-        self.file.set_if_changed(None);
+        self.close_file();
         if let Some(documents) = self.documents.borrow().clone() {
             documents.close(id);
         }

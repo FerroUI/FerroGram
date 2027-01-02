@@ -6,6 +6,7 @@ use crate::common::*;
 use crate::dialogs::Dialogs;
 use crate::info::InfoPanel;
 use crate::keyboard::ScreenKeys;
+use crate::lock::LockPage;
 use crate::login::LoginPage;
 use crate::mini_app::MiniApps;
 use crate::notifications::NewsBanner;
@@ -38,6 +39,12 @@ pub fn Shell() -> Element {
     let mode = client().mode;
     let accounts = client().accounts;
     // Another account is another window: nothing of the one before is kept.
+    let locked = memo(|_| client().is_locked());
+    effect(move || {
+        if locked.get() {
+            untrack(crate::lock::clear_up);
+        }
+    });
     let account = memo(move |_| (mode.get() != Mode::Login).then(|| accounts.with(|accounts| accounts.active)));
     rsx! {
         Grid {
@@ -75,16 +82,21 @@ pub fn Shell() -> Element {
                 })
                 .detach();
             }),
-            { dynamic(move || match account.get() {
-                Some(slot) => {
-                    crate::system::login_ended();
-                    rsx! { Main { key: slot as i64 } }
-                }
-                None => rsx! { LoginPage { key: -1 } },
-            }) }
-            NewsBanner {}
-            Dialogs {}
-            Notices {}
+            // It stays as it is behind the lock, and nothing of it is on the screen.
+            Grid {
+                is_visible: move || !locked.get(),
+                { dynamic(move || match account.get() {
+                    Some(slot) => {
+                        crate::system::login_ended();
+                        rsx! { Main { key: slot as i64 } }
+                    }
+                    None => rsx! { LoginPage { key: -1 } },
+                }) }
+                NewsBanner {}
+                Dialogs {}
+                Notices {}
+            }
+            { show(move || locked.get(), || rsx! { LockPage {} }) }
             ScreenKeys {}
         }
     }
@@ -92,7 +104,7 @@ pub fn Shell() -> Element {
 
 /// The keys that work everywhere.
 fn keys(e: &ferroui_base::input::KeyEventArgs) {
-    if client().mode.get_untracked() == Mode::Login {
+    if client().mode.get_untracked() == Mode::Login || client().is_locked_now() {
         return;
     }
     let command = e.key_modifiers.contains(KeyModifiers::CONTROL) || e.key_modifiers.contains(KeyModifiers::META);
@@ -173,7 +185,8 @@ fn tab(e: &ferroui_base::input::KeyEventArgs) {
 /// Whether something lies over the chats.
 fn covered() -> bool {
     let ui = ui();
-    untrack(|| ui.dialog.with(Option::is_some) || ui.viewing.with(Option::is_some) || ui.story.with(Option::is_some) || ui.app.get().is_some())
+    client().is_locked_now()
+        || untrack(|| ui.dialog.with(Option::is_some) || ui.viewing.with(Option::is_some) || ui.story.with(Option::is_some) || ui.app.get().is_some())
         || crate::widgets::menu_is_open()
 }
 
@@ -193,12 +206,18 @@ fn written_to(e: &ferroui_base::input::KeyEventArgs) -> Option<Ref<TextBox>> {
 }
 
 pub fn find_in_chat() {
+    if client().is_locked_now() {
+        return;
+    }
     if let Some(key) = untrack(|| ui().current()) {
         ui().searching.set(Some(key));
     }
 }
 
 pub fn search_everywhere() {
+    if client().is_locked_now() {
+        return;
+    }
     let ui = ui();
     ui.left.set(vec![LeftPage::Chats]);
     if untrack(|| ui.chats_place()) != PanelPlace::Pinned {
@@ -209,6 +228,9 @@ pub fn search_everywhere() {
 
 /// Opens the chat below or above the one in front.
 pub fn next_chat(by: isize) {
+    if client().is_locked_now() {
+        return;
+    }
     let ui = ui();
     let folder = ui.folder.get_untracked();
     let list = client().store.borrow().chat_list(folder, time::now());
@@ -261,9 +283,18 @@ fn document_view(id: &str) -> Element {
     if id == MAIN {
         return rsx! { MainDocument {} };
     }
-    match parse_chat_id(id) {
+    // It may be moved to a window of its own, which is covered as well.
+    crate::lock::veiled(match parse_chat_id(id) {
         Some(thread) => rsx! { ChatView { thread } },
-        None => rsx! { FilePreview { id: id.to_string() } },
+        None => file_view(id),
+    })
+}
+
+/// An article or a file.
+fn file_view(id: &str) -> Element {
+    match crate::article::address_of(id) {
+        Some(_) => rsx! { crate::article::ArticlePage { key: id.to_string(), id: id.to_string() } },
+        None => rsx! { FilePreview { key: id.to_string(), id: id.to_string() } },
     }
 }
 
@@ -656,6 +687,7 @@ fn Rail() -> Element {
     let now = ui().folder.get();
     let page = ui().left.with(|pages| pages.last().copied());
     let in_chats = page == Some(LeftPage::Chats);
+    let passcode = client().has_passcode();
     let items: Vec<Element> = folders()
         .into_iter()
         .map(|(id, icon, title, count, loud)| rsx! { RailItem { key: id as i64, icon, title, chosen: in_chats && now == id, count, loud, press: act(move || open_folder(id)), folder: Some(id) } })
@@ -677,6 +709,9 @@ fn Rail() -> Element {
                     Grid.row: 2,
                     spacing: 2.0,
                     margin: (0.0, 6.0, 0.0, 10.0),
+                    if passcode {
+                        RailItem { icon: icons::LOCK, title: "Lock", chosen: false, press: act(|| client().lock()) }
+                    }
                     RailItem { icon: icons::PEOPLE, title: "Contacts", chosen: page == Some(LeftPage::Contacts), press: act(|| ui().push_left(LeftPage::Contacts)) }
                     RailItem { icon: icons::SETTINGS, title: "Settings", chosen: matches!(page, Some(LeftPage::Settings(_))), press: act(|| ui().push_left(LeftPage::Settings(Section::Main))) }
                 }
@@ -820,6 +855,9 @@ fn account_menu() -> Vec<Entry> {
         }),
         entry(icons::SETTINGS, "Settings", || ui().push_left(LeftPage::Settings(Section::Main))),
     ]);
+    if untrack(|| client().has_passcode()) {
+        entries.push(entry(icons::LOCK, "Lock", || client().lock()));
+    }
     entries
 }
 
@@ -832,7 +870,7 @@ fn Phone() -> Element {
     let (file, chat) = (ui().file.get(), ui().chat.get());
     let info = ui().right.with(|pages| !pages.is_empty());
     let page = match (file, info, chat) {
-        (Some(id), ..) => rsx! { FilePreview { key: id.clone(), id } },
+        (Some(id), ..) => file_view(&id),
         (_, true, _) => rsx! { Border { key: "info", background: color(p.sidebar_bg), InfoPanel {} } },
         // Its messages take swipes themselves.
         (_, _, Some(thread)) => rsx! { ChatView { key: crate::ui::chat_id(thread), thread } },
@@ -979,7 +1017,7 @@ fn PlayerBar() -> Element {
                         horizontal_alignment: HorizontalAlignment::Stretch,
                         horizontal_content_alignment: HorizontalAlignment::Stretch,
                         ToolTip.tip: "Show in chat",
-                        on_click: move |_| ui().open_message(shown.key(), shown.id),
+                        on_click: move |_| if shown.peer.0 != 0 { ui().open_message(shown.key(), shown.id) },
                         // A phone has no room for both beside each other.
                         Grid {
                             column_definitions: if phone { "*" } else { "Auto,*" },

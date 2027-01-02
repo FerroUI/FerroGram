@@ -127,12 +127,19 @@ row and a round button look equally firm.
 | Next and previous | The pictures pass by in the direction of the step | Show and hide | Origin |
 | Pull the viewer away | The picture follows the finger, the ground fades with the distance. Let go too early it springs back, otherwise it leaves from where it is | Spring, expression | Response |
 | Open and close a story | Out of its ring and back into it | Connected | Origin |
+| **Articles** | | | |
+| An article is there | It fades in and rises 8 pixels, all of it at once | Show | Response |
+| A link leads to a part of the same article | The last 40 pixels are moved, whatever the distance | Show | Origin |
+| Next and previous picture of a row | The new one comes from the direction of the step | Show | Origin |
+| A folded part opens | Its content comes down from its title | Show and hide | Origin |
+| A photo of it is opened | As in a chat, out of its place and back | Connected | Origin |
 | **Panels and pages** | | | |
 | Panel opens, closes | It slides by its width from its edge and back into it; the middle has its new width at once. One that is open from the start is there with the window | Show and hide | Origin |
 | Pages of settings and of the profile | Forward from the right, back from the left, 16 pixels | Show | Origin |
 | Chat header to profile | The avatar flies into the large one | Connected | Origin |
 | Profile is scrolled | The large avatar shrinks into the bar | Expression | Continuity |
 | Mini app | Rises out of its button, sinks when it is closed | Show and hide | Origin |
+| The lock | The chats are gone at once, the page of the passcode fades in; it fades out over the chats. A wrong passcode shakes the words below it | Show and hide, key frames | Attention |
 
 ## 6. Less motion
 

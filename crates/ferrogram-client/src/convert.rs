@@ -663,6 +663,7 @@ pub fn web_page(page: &TlObject) -> Option<WebPage> {
         photo: page.obj("photo").and_then(|value| photo(value, false)),
         document: page.obj("document").and_then(|value| document(value, false)).map(Box::new),
         small: !page.flag("has_large_media"),
+        article: page.get("cached_page").is_some(),
     })
 }
 

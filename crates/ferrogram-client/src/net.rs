@@ -125,8 +125,13 @@ impl Net {
     }
 
     pub fn load_session(slot: u32) -> Option<MtProtoSession> {
-        let json = host().load(&session_key(slot))?;
+        let json = crate::passcode::kept(&session_key(slot))?;
         serde_json::from_str(&json).ok().filter(|session: &MtProtoSession| (1..=5).contains(&session.active_dc))
+    }
+
+    /// Where the session of an account is kept.
+    pub(crate) fn session_name(slot: u32) -> String {
+        session_key(slot)
     }
 
     pub fn forget_session(slot: u32) {
@@ -151,7 +156,7 @@ impl Net {
 
     pub fn save_session(&self) {
         if let Ok(json) = serde_json::to_string(&*self.session.borrow()) {
-            host().save(&session_key(self.slot.get()), &json);
+            crate::passcode::keep(&session_key(self.slot.get()), &json);
         }
     }
 

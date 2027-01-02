@@ -63,7 +63,7 @@ fn Counted(id: SponsoredId, children: Element) -> Element {
             let (size, view) = (node.bounds(), known.get());
             // Half a pixel may be lost to rounding.
             let whole = view.x <= 0.5 && view.y <= 0.5 && view.right() >= size.width - 0.5 && view.bottom() >= size.height - 0.5;
-            if whole && size.width > 0.0 && size.height > 0.0 && host().is_visible() && node.is_effectively_visible() {
+            if whole && size.width > 0.0 && size.height > 0.0 && client().is_seen() && node.is_effectively_visible() {
                 seen.set(true);
                 SEEN.set(SEEN.get() + 1);
                 client().saw_sponsored(&id);

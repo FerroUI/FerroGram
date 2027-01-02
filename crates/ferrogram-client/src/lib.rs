@@ -9,6 +9,7 @@
 mod account_settings;
 mod accounts;
 mod actions;
+mod articles;
 mod bots;
 mod chat_actions;
 pub mod convert;
@@ -21,6 +22,7 @@ mod invites;
 mod login;
 pub mod net;
 mod notify;
+mod passcode;
 mod passing;
 mod password;
 mod peer_actions;
@@ -36,12 +38,14 @@ mod web_apps;
 
 pub use accounts::{Account, Accounts, MOST_ACCOUNTS};
 pub use actions::{upload_key, MediaKind, SearchResult, SendOptions};
+pub use articles::ArticleState;
 pub use files::{FileState, Files};
 pub use group_settings::GroupSwitch;
 pub use invites::InviteRules;
 pub use login::{CodeKind, LoginState, LoginStep};
 pub use net::LinkState;
 pub use notify::{Banner, Permission, Target, MOST_TONES, TONE_BYTES, TONE_SECONDS};
+pub use passcode::{LOCK_AFTER, SHORTEST_PASSCODE};
 pub use password::PasswordState;
 pub use peer_actions::{Invite, LinkTarget};
 pub use reading::{Unseen, LANGUAGES};
@@ -55,7 +59,7 @@ use ferrogram_core::{time, MessageId, PeerId, Store, ThreadKey};
 use ferrogram_mtproto::{MtProtoSession, RpcError, Tl, TlValue};
 use ferroui_base::ferro_thread_local;
 use ferroui_view::{signal, Owner, Signal};
-use host::{after, host};
+use host::after;
 use net::{Net, NetEvent};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -136,6 +140,14 @@ pub struct Client {
     answered: Signal<Option<i64>>,
     /// What passes and was opened here, with the time when it is gone. What is opened once has none.
     opened: RefCell<std::collections::HashMap<(PeerId, MessageId), i64>>,
+    articles: RefCell<std::collections::HashMap<String, Signal<ArticleState>>>,
+    /// The minutes until the application locks itself, when it has a passcode.
+    passcode: Signal<Option<u32>>,
+    locked: Signal<bool>,
+    touched_at: Cell<i64>,
+    /// How many wrong passcodes were tried, and when the next may be.
+    tries: Cell<u32>,
+    try_at: Cell<i64>,
 }
 
 ferro_thread_local! {
@@ -186,6 +198,12 @@ impl Client {
                 typing_sent: Cell::new(0),
                 answered: signal(None),
                 opened: RefCell::default(),
+                articles: RefCell::default(),
+                passcode: signal(None),
+                locked: signal(false),
+                touched_at: Cell::new(time::now()),
+                tries: Cell::new(0),
+                try_at: Cell::new(0),
             })
         });
         let weak = client.weak.clone();
@@ -205,9 +223,17 @@ impl Client {
     pub fn start(&self) {
         self.tick_later();
         self.start_notifications();
-        if self.is_demo() {
-            return;
+        self.refresh_lock();
+        if passcode::is_sealed() {
+            // The accounts are read when the passcode is known.
+            self.locked.set(true);
+        } else if !self.is_demo() {
+            self.open_account();
         }
+    }
+
+    /// Goes on with the account whose session was read, or to the sign-in.
+    fn open_account(&self) {
         if self.net.session.borrow().authorized {
             self.start_live();
         } else {
@@ -232,6 +258,7 @@ impl Client {
         ferroui_view::batch(|| {
             self.net.tick();
             self.login_tick(now);
+            self.lock_when_left(now);
             self.watch_open(second);
             if self.store.borrow_mut().expire(now) {
                 self.touch(Part::CHATS);
@@ -316,7 +343,7 @@ impl Client {
     /// is open, it is asked for news as often as the server allows.
     fn watch_open(&self, second: u32) {
         let Some(key) = self.active.get().filter(|key| key.peer.is_channel()) else { return };
-        if second < self.watch_at.get() || !self.is_live() || !host().is_visible() {
+        if second < self.watch_at.get() || !self.is_live() || !self.is_seen() {
             return;
         }
         let left = self.store.borrow().chats.get(&key.peer).is_some_and(|chat| chat.left);
@@ -440,6 +467,7 @@ impl Client {
         *self.position.borrow_mut() = Default::default();
         self.asked.borrow_mut().clear();
         self.opened.borrow_mut().clear();
+        self.articles.borrow_mut().clear();
         self.files.clear();
         self.emoji.clear();
         self.active.set(None);

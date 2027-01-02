@@ -3,7 +3,7 @@
 use crate::bubble::{ChatLook, MessageRow, NotePart, ServiceRow, UnreadRow};
 use crate::common::*;
 use crate::sponsored::SponsoredRow;
-use ferrogram_client::host::{after, host};
+use ferrogram_client::host::after;
 use ferrogram_controls::reading::room;
 use ferrogram_core::sponsored::{number_of, with_sponsored};
 use ferrogram_core::{thread_rows, Row};
@@ -401,7 +401,7 @@ impl ListState {
 
     /// Tells the server what has been seen.
     fn read(&self, offset: f64, viewport: f64) {
-        let Some(panel) = self.panel.get().filter(|_| host().is_visible()) else { return };
+        let Some(panel) = self.panel.get().filter(|_| client().is_seen()) else { return };
         let (top, children) = (self.top(), panel.children());
         let shown = self.shown.borrow();
         let count = children.count().min(shown.len());

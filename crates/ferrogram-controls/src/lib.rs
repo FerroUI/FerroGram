@@ -25,7 +25,7 @@ pub use qr_code::QrCode;
 pub use rows::{RowMaker, Rows};
 pub use surface::Surface;
 pub use text_view::{
-    clear_selection, on_text_action, selected_text, set_picture_source, FormattedText, TextLook, TextPress,
+    clear_selection, link_under_pointer, on_text_action, selected_text, set_picture_source, shows, FormattedText, TextLook, TextView, TextPress,
 };
 pub use wallpaper::Wallpaper;
 pub use waveform::{Seek, Waveform};

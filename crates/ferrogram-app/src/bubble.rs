@@ -1091,6 +1091,7 @@ pub fn message_menu(messages: &[MessageRef], look: ChatLook) -> Vec<Entry> {
         entries.push(Entry::Own(Rc::new(move || reaction_row(peer, id, p))));
         entries.push(Entry::Line);
     }
+    entries.extend(crate::links::entries());
     let marked = selected_text().filter(|text| !text.trim().is_empty());
     if let Some(marked) = marked.clone() {
         entries.push(entry(icons::COPY, "Copy selected text", move || {

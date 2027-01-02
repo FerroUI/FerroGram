@@ -16,6 +16,7 @@ impl Client {
         });
         self.link.set_if_changed(LinkState::Online);
         self.mode.set_if_changed(Mode::Demo);
+        self.refresh_lock();
         self.publish_unread();
     }
 

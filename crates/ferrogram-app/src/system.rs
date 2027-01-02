@@ -34,6 +34,7 @@ pub fn follow_window(window: &Ref<TopLevel>) {
     }
     WINDOW.with(|known| *known.borrow_mut() = Some(window.downgrade()));
     crate::taking::follow(window);
+    crate::lock::follow_hands(window);
     window.back_requested(|_, e| {
         if !e.handled() && ui().back() {
             e.set_handled(true);

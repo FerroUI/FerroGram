@@ -48,6 +48,7 @@ impl Client {
         self.touch(Part::ALL);
         self.note_account();
         self.mode.set_if_changed(Mode::Live);
+        self.refresh_lock();
         self.net.start_up();
         if self.net.state() == crate::LinkState::Online {
             self.catch_up();

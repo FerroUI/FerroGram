@@ -186,7 +186,7 @@ pub fn VisualPart(message: MessageRef, width: f64, height: f64, corners: Corners
                     Picture { source: tiny.clone(), fit: Fit::Cover, radius: corners }
                 }
                 if let Some(document) = video.clone().filter(|_| moves) {
-                    MovingPart { key: document.id, document, at: mine }
+                    MovingPart { key: document.id, document, at: Some(mine) }
                 }
                 if covered {
                     TransferMark { progress: None, icon: icons::EYE }
@@ -231,9 +231,9 @@ pub fn video_kind(document: &Document) -> &str {
 
 /// A GIF or a video message that plays where it stands, without a sound, once its file is here.
 #[component]
-fn MovingPart(document: Document, at: (PeerId, MessageId)) -> Element {
+pub fn MovingPart(document: Document, at: Option<(PeerId, MessageId)>) -> Element {
     let client = client();
-    client.load_file(&document.file, Some(at));
+    client.load_file(&document.file, at);
     let file = client.file(&document.file);
     let address = signal(None::<FileAddress>);
     effect(move || {
@@ -245,16 +245,16 @@ fn MovingPart(document: Document, at: (PeerId, MessageId)) -> Element {
     effect(move || {
         let ui = ui();
         paused.set_if_changed(ui.viewing.with(Option::is_some) || ui.story.with(Option::is_some));
-        loud.set_if_changed(ui.sounding.get() == Some(at));
+        loud.set_if_changed(at.is_some() && ui.sounding.get() == at);
     });
     // It came to its end with sound.
     effect(move || {
-        if !loud.get() && ui().sounding.get_untracked() == Some(at) {
+        if !loud.get() && at.is_some() && ui().sounding.get_untracked() == at {
             ui().sounding.set(None);
         }
     });
     on_cleanup(move || {
-        if ui().sounding.get_untracked() == Some(at) {
+        if at.is_some() && ui().sounding.get_untracked() == at {
             ui().sounding.set(None);
         }
     });
@@ -970,9 +970,11 @@ pub fn WebPagePart(message: MessageRef, page: WebPage, outgoing: bool, most: f64
         picture => (None, picture),
     };
     let inner = (most - 24.0).clamp(160.0, 400.0);
-    let url = page.url.clone();
+    let (url, title, article) = (page.url.clone(), page.title.clone(), page.article);
     let has_beside = beside.is_some();
-    rsx! {
+    let open = act(move || if article { ui().open_article(&url, &title) } else { ui().follow(&url) });
+    let again = open.clone();
+    let card = rsx! {
         Button {
             class: "veil",
             corner_radius: Radius::MICRO + 2.0,
@@ -980,7 +982,7 @@ pub fn WebPagePart(message: MessageRef, page: WebPage, outgoing: bool, most: f64
             horizontal_alignment: HorizontalAlignment::Stretch,
             horizontal_content_alignment: HorizontalAlignment::Stretch,
             ToolTip.tip: page.display_url.clone(),
-            on_click: move |_| ui().follow(&url),
+            on_click: move |_| open(),
             Border {
                 background: color(i.part),
                 border_brush: color(i.accent),
@@ -1029,6 +1031,16 @@ pub fn WebPagePart(message: MessageRef, page: WebPage, outgoing: bool, most: f64
                     }
                 }
             }
+        }
+    };
+    if !article {
+        return card;
+    }
+    rsx! {
+        StackPanel {
+            spacing: 4.0,
+            { card }
+            PartButton { text: "Instant View", icon: icons::QUICK, outgoing, press: again }
         }
     }
 }
@@ -1087,7 +1099,7 @@ pub fn InfoPart(
 
 /// A button inside a message, as wide as the message.
 #[component(rerender)]
-pub fn PartButton(text: String, outgoing: bool, press: Act) -> Element {
+pub fn PartButton(text: String, outgoing: bool, press: Act, #[prop(default = "")] icon: &'static str) -> Element {
     let i = inks(theme(), outgoing);
     rsx! {
         Button {
@@ -1100,10 +1112,23 @@ pub fn PartButton(text: String, outgoing: bool, press: Act) -> Element {
                 background: color(i.part),
                 corner_radius: Radius::CONTROL,
                 padding: (14.0, 8.0),
-                { strong(text, Font::BODY, i.accent).horizontal_alignment(HorizontalAlignment::Center) }
+                StackPanel {
+                    orientation: Orientation::Horizontal,
+                    horizontal_alignment: HorizontalAlignment::Center,
+                    spacing: 6.0,
+                    if !icon.is_empty() {
+                        Icon { path: icon, size: 16.0, color: i.accent }
+                    }
+                    { strong(text, Font::BODY, i.accent) }
+                }
             }
         }
     }
+}
+
+/// The address of a place on a map.
+pub fn map_of(latitude: f64, longitude: f64) -> String {
+    format!("https://www.openstreetmap.org/?mlat={latitude}&mlon={longitude}#map=16/{latitude}/{longitude}")
 }
 
 /// The part of a message that is not text, and whether it is drawn without a bubble.
@@ -1182,7 +1207,7 @@ pub fn MediaPart(message: MessageRef, most: f64, corners: Corners) -> Element {
             };
             let place = format!("{latitude:.5}, {longitude:.5}");
             let text = if address.is_empty() { place } else { format!("{address}\n{place}") };
-            let url = format!("https://www.openstreetmap.org/?mlat={latitude}&mlon={longitude}#map=16/{latitude}/{longitude}");
+            let url = map_of(latitude, longitude);
             let action = Some(("Open map".to_string(), act(move || host().open_url(&url))));
             rsx! { InfoPart { icon: icons::PLACE, title, text, outgoing, most, action } }
         }
