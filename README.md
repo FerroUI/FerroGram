@@ -20,7 +20,7 @@ The demo workspace needs no account: its people and messages are invented, and n
 
 | | |
 | :--- | :--- |
-| **Chats** | Folders, also ones shared by a link, archive, pinned and muted chats, unread marks, drafts kept on all devices, search in all chats and in one, what is known about a stranger who writes |
+| **Chats** | Folders, also ones shared by a link, archive, pinned and muted chats, unread marks, drafts kept on all devices, search in all chats and in one, a background and a theme for a single chat, what is known about a stranger who writes |
 | **Saved Messages** | By the chats they came from, and by tags with names |
 | **Messages** | Text with formatting and custom emoji, replies with quotes, edits, forwards, reactions, pins, links between messages, scheduled and silent messages, translation, who has read a message, checks of links that hide their address |
 | **Media** | Photos and albums, video, voice messages with waveform and recording, music, files, GIFs, stickers that move, favorites, a search for stickers and sets. Photos can be cropped, turned and drawn on, voice messages shown as text, and photos, videos and voice messages sent to be seen once or for a few seconds. Files are pasted and dropped |

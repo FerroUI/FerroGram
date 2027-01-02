@@ -4,6 +4,7 @@
 //! and the demo workspace makes them directly.
 
 use crate::notify::NotifySettings;
+use crate::backdrop::Backdrop;
 use std::collections::BTreeMap;
 use std::ops::Deref;
 use std::rc::Rc;
@@ -791,6 +792,8 @@ pub struct Message {
     /// The text of a message about the chat ("Ada joined the group").
     pub service: Option<String>,
     pub news: Option<News>,
+    /// The background that somebody chose for the chat.
+    pub backdrop: Option<Rc<Backdrop>>,
     pub state: SendState,
     /// What the message was sent with, to find it when the server confirms it.
     pub random_id: i64,
@@ -833,6 +836,7 @@ impl Message {
             keyboard: None,
             service: None,
             news: None,
+            backdrop: None,
             state: SendState::Sent,
             random_id: 0,
             scheduled: false,
@@ -1211,6 +1215,10 @@ pub struct Chat {
     pub auto_delete: i32,
     /// What Telegram suggests about it.
     pub bar: crate::bar::PeerBar,
+    /// Its own background, which the other side may have chosen for both, and the emoji of its theme.
+    pub backdrop: Option<Rc<Backdrop>>,
+    pub backdrop_theirs: bool,
+    pub style: String,
 
     // The place in the list.
     pub listed: bool,
@@ -1288,6 +1296,9 @@ impl Chat {
             username: String::new(),
             photo: None,
             color: (id.bare().rem_euclid(7)) as i32,
+            backdrop: None,
+            backdrop_theirs: false,
+            style: String::new(),
             verified: false,
             status: None,
             scam: false,

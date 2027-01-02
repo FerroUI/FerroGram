@@ -491,6 +491,57 @@ try {
         await page.waitFor(`!${embedded}`, 5000);
     });
 
+    await check("a background and a theme of one chat", async () => {
+        await resize(1440, 900);
+        await go("chat:Ines Duarte", 400);
+        await untilSeen("Ines Duarte changed the background of the chat");
+        await pressOn("Use it too");
+        await untilSeen("You use the same background");
+        await page.waitFor("ferrogram.ferrogramPlace('Use it too') === 'null'", 15000);
+        await sleep(600);
+        await shoot("02-background");
+        await go("dialog:background");
+        await until("the dialog", ({ dialog }) => dialog);
+        await pressOn("Theme \u{1F331}");
+        await untilSeen("You and Ines both see the theme.");
+        await sleep(600);
+        await shoot("02-background-dialog");
+        await pressOn("Use it");
+        await until("it is chosen", ({ dialog }) => !dialog);
+        await untilSeen("You changed the theme of the chat to \u{1F331}");
+        await sleep(600);
+        await shoot("02-theme");
+        await go("dialog:background");
+        await pressOn("The usual look");
+        await pressOn("Use it");
+        await untilSeen("You took the theme of the chat away");
+
+        // A picture from a file, which is no JPEG and becomes one.
+        const folder = fs.mkdtempSync(path.join(os.tmpdir(), "ferrogram-background-"));
+        try {
+            const file = path.join(folder, "lake.png");
+            await page.screenshot(file);
+            await page.send("Page.setInterceptFileChooserDialog", { enabled: true });
+            page.on("Page.fileChooserOpened", ({ backendNodeId }) => page.send("DOM.setFileInputFiles", { files: [file], backendNodeId }));
+            await go("dialog:background");
+            await pressOn("Choose a picture");
+            await untilSeen("Ines is asked whether to use the background too.");
+            await pressOn("Blurred");
+            await pressOn("Use it");
+            await until("it is chosen", ({ dialog }) => !dialog);
+            await untilSeen("You changed the background of the chat");
+            await sleep(900);
+            await shoot("02-background-picture");
+        } finally {
+            await page.send("Page.setInterceptFileChooserDialog", { enabled: false });
+            fs.rmSync(folder, { recursive: true, force: true });
+        }
+        await go("dialog:background");
+        await pressOn("The usual look");
+        await pressOn("Use it");
+        await until("the usual look", ({ dialog }) => !dialog);
+    });
+
     await check("a game of a bot", async () => {
         await go("chat:Build Bot", 400);
         await pressOn("Play Sixteen Steps");

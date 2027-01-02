@@ -3,6 +3,7 @@
 
 pub mod art;
 pub mod article;
+pub mod backdrop;
 pub mod bar;
 pub mod demo;
 pub mod demo_stats;
@@ -21,6 +22,7 @@ pub mod text;
 pub mod time;
 pub mod voice;
 
+pub use backdrop::{demo_styles, Backdrop, ChatStyle, StyleSide, FILLS};
 pub use model::*;
 pub use notify::{
     Alert, NotifyBook, NotifyPlace, NotifyScope, NotifySettings, Quiet, ReactionSettings, ReactionsFrom, Tone, Wishes, FOREVER,

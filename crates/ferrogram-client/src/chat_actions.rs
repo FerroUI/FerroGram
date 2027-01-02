@@ -901,6 +901,7 @@ impl Client {
             }
             store.settle_mutes();
         });
+        self.take_look(peer, full);
     }
 
     fn take_full_chat(&self, peer: PeerId, full: &TlObject) {
@@ -936,6 +937,7 @@ impl Client {
             chat.stats_dc = full.int("stats_dc").unwrap_or(0);
             store.settle_mutes();
         });
+        self.take_look(peer, full);
         self.load_send_as(peer);
     }
 

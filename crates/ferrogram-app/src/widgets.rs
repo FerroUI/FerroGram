@@ -16,9 +16,14 @@ pub fn act(run: impl Fn() + 'static) -> Act {
     Rc::new(run)
 }
 
-/// Runs again in a component when the theme changes, and gives its palette.
+/// Runs again in a component when the theme changes, and gives its palette. What is in a chat has the
+/// colour of the chat.
 pub fn theme() -> Theme {
-    ui().theme.get()
+    let theme = ui().theme.get();
+    match use_context::<crate::backdrop::ChatTint>() {
+        Some(tint) => theme.with_own(tint.0.get()),
+        None => theme,
+    }
 }
 
 // ---- Text -----------------------------------------------------------------------------------

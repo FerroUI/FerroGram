@@ -974,7 +974,12 @@ pub fn ServiceRow(message: MessageRef, look: ChatLook) -> Element {
                     show_menu(&row.upcast(), true, vec![danger(icons::TRASH, "Delete", move || ask_delete(peer, vec![id]))]);
                 }
             },
-            NotePart { text, press }
+            StackPanel {
+                NotePart { text, press }
+                if let Some(backdrop) = message.backdrop.clone() {
+                    crate::backdrop::BackdropNews { message: message.clone(), backdrop }
+                }
+            }
         }
     }
 }

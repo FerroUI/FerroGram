@@ -5,6 +5,7 @@
 
 mod activity;
 mod article;
+mod backdrop;
 mod bubble;
 mod chat_list;
 mod chat_view;

@@ -947,6 +947,9 @@ pub fn message(object: &TlObject, store: &Store) -> Option<Message> {
             Some("messageActionContactSignUp") => Some(News::ContactJoined),
             _ => None,
         };
+        // One that says the other side uses it too shows nothing new.
+        let chosen = action.filter(|action| action.name == "messageActionSetChatWallPaper" && !action.flag("same"));
+        out.backdrop = chosen.and_then(|action| action.obj("wallpaper")).and_then(crate::backdrops::backdrop_of).map(Rc::new);
         return Some(out);
     }
     out.body = rich_text(object.str("message").unwrap_or_default(), object.vec("entities"));
@@ -1090,8 +1093,13 @@ fn service_text(action: &TlObject, actor: &str, sender: Option<PeerId>, store: &
             0 => format!("{actor} disabled auto-delete"),
             seconds => format!("{actor} set messages to auto-delete after {}", period(seconds)),
         },
-        "messageActionSetChatTheme" => format!("{actor} changed the theme of the chat"),
-        "messageActionSetChatWallPaper" => format!("{actor} changed the wallpaper of the chat"),
+        "messageActionSetChatTheme" => match action.obj("theme").map(|theme| text(theme, "emoticon")) {
+            Some(emoji) if !emoji.is_empty() => format!("{actor} changed the theme of the chat to {emoji}"),
+            Some(_) if action.obj("theme").is_some_and(|theme| theme.name == "chatTheme") => format!("{actor} took the theme of the chat away"),
+            _ => format!("{actor} changed the theme of the chat"),
+        },
+        "messageActionSetChatWallPaper" if action.flag("same") => format!("{actor} {} the same background", if actor == "You" { "use" } else { "uses" }),
+        "messageActionSetChatWallPaper" => format!("{actor} changed the background of the chat"),
         "messageActionTopicCreate" => format!("{actor} created the topic “{title}”"),
         "messageActionTopicEdit" => match action.get("closed") {
             Some(TlValue::Bool(true)) => format!("{actor} closed the topic"),

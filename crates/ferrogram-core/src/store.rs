@@ -3,6 +3,7 @@
 //! The service and the demo workspace change it through the same functions, so what the views show
 //! after an update does not depend on where the update came from.
 
+use crate::backdrop::{Backdrop, ChatStyle};
 use crate::model::*;
 use crate::notify::{NotifyBook, NotifyScope};
 use crate::saved::{SavedChat, SavedTag};
@@ -62,6 +63,9 @@ pub struct Store {
     pub saved_complete: bool,
     pub saved_tags: Vec<SavedTag>,
     pub similar: HashMap<PeerId, Similar>,
+    /// The themes for chats, and the backgrounds of the account.
+    pub styles: Vec<Rc<ChatStyle>>,
+    pub backdrops: Vec<Rc<Backdrop>>,
     pub stats: HashMap<StatsOf, Stats>,
     /// The channel that was joined last, until what is like it was hidden.
     pub just_joined: Option<PeerId>,
@@ -85,6 +89,12 @@ impl Store {
 
     pub fn self_peer(&self) -> PeerId {
         PeerId::user(self.me)
+    }
+
+    /// The theme of a chat, when it has one that is known.
+    pub fn style_of(&self, peer: PeerId) -> Option<&Rc<ChatStyle>> {
+        let emoji = &self.chats.get(&peer).filter(|chat| !chat.style.is_empty())?.style;
+        self.styles.iter().find(|style| style.emoji == *emoji)
     }
 
     pub fn self_user(&self) -> Option<&User> {

@@ -106,6 +106,12 @@ pub fn decoded(key: &PictureKey) -> Option<Rc<Bitmap>> {
     bitmap
 }
 
+/// Whether a picture was read and is none that can be shown.
+pub fn unreadable(key: &PictureKey) -> bool {
+    let known = KNOWN.with(|known| known.borrow().get(&key.id()).map(|entry| (entry.ready, entry.bitmap.borrow().is_none())));
+    known.is_some_and(|(ready, nothing)| ready.get() && nothing)
+}
+
 fn decode(key: &PictureKey) {
     let id = key.id();
     let bytes = key.bytes.0.clone();

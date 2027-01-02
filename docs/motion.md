@@ -121,6 +121,7 @@ row and a round button look equally firm.
 | Recording | The red point breathes; the level of the voice is the ring | Loop | Response |
 | Button to the newest message | Comes with `FIRM`, its counter beats | Show and hide | Attention |
 | The bar above the chat of a stranger | Comes down from the header, and goes up into it when it was followed or hidden | Show and hide | Attention |
+| A chat gets another background | The new one fades in over the old one, a picture fades in when it is loaded | Show | Continuity |
 | Files are held over a chat | The places to drop them grow from 0.96 with a fade; the one under the pointer changes its colour at once | Show and hide | Attention |
 | **Photos, videos, stories** | | | |
 | Open and close a photo | It grows out of its message and returns to it when that is in view | Connected | Origin |

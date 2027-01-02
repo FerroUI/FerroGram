@@ -652,6 +652,11 @@ impl Client {
                 }
             }
             "updatePeerSettings" => self.take_bar(update),
+            "updatePeerWallpaper" => {
+                if let Some(peer) = peer() {
+                    self.take_backdrop_change(peer, update);
+                }
+            }
             "updateTranscribedAudio" => self.take_spoken(update),
             "updateSavedDialogPinned" | "updatePinnedSavedDialogs" => self.saved_chats_changed(),
             "updateSavedReactionTags" => self.load_saved_tags(),

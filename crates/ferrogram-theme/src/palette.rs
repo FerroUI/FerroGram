@@ -67,11 +67,13 @@ pub struct Theme {
     pub strong: bool,
     pub accent: u8,
     pub wallpaper: u8,
+    /// The accent of a chat with a theme of its own, or 0. See [`Theme::fitting`].
+    pub own: u32,
 }
 
 impl Default for Theme {
     fn default() -> Self {
-        Self { dark: false, strong: false, accent: 0, wallpaper: 0 }
+        Self { dark: false, strong: false, accent: 0, wallpaper: 0, own: 0 }
     }
 }
 
@@ -101,6 +103,29 @@ impl Theme {
     /// The same theme with another background, for the choice in the settings.
     pub fn with_wallpaper(self, wallpaper: usize) -> Self {
         Self { wallpaper: wallpaper as u8, ..self }
+    }
+
+    /// The same theme with an accent from outside, which [`Theme::fitting`] made readable.
+    pub fn with_own(self, own: u32) -> Self {
+        Self { own, ..self }
+    }
+
+    /// The colour next to `color` that text can be read in, and on, like with an own accent.
+    pub fn fitting(color: u32, dark: bool) -> u32 {
+        let mut color = color | 0xFF00_0000;
+        for _ in 0..60 {
+            let p = Theme { dark, own: color, ..Theme::default() }.palette();
+            let on = contrast(p.text_on_accent, p.accent_fill).min(contrast(p.text_primary, p.bubble_out_bg)).min(contrast(p.meta_out, p.bubble_out_bg));
+            let of = contrast(p.accent_light, p.card_hover).min(contrast(p.link_in, p.bubble_in_bg));
+            let toward = match (on < 4.5, of < 4.5) {
+                (true, _) if dark => 0xFF00_0000,
+                (false, true) if dark => 0xFFFF_FFFF,
+                (true, _) | (_, true) if !dark => 0xFF00_0000,
+                _ => break,
+            };
+            color = mix(color, toward, 0.94);
+        }
+        color
     }
 
     /// The colour of a sender's name.
@@ -191,7 +216,7 @@ impl Theme {
     }
 
     fn usual(self) -> Palette {
-        let accent = self.accent_color(self.accent as usize);
+        let accent = if self.own == 0 { self.accent_color(self.accent as usize) } else { self.own };
         let wallpaper = WALLPAPERS[(self.wallpaper as usize).min(WALLPAPERS.len() - 1)];
         if self.dark {
             let bubble_out = mix(accent, 0xFF16222E, 0.50);
@@ -425,7 +450,17 @@ mod tests {
 
     fn themes(strong: bool) -> impl Iterator<Item = Theme> {
         [false, true].into_iter().flat_map(move |dark| {
-            (0..ACCENTS.len() as u8).map(move |accent| Theme { dark, strong, accent, wallpaper: 0 })
+            (0..ACCENTS.len() as u8).map(move |accent| Theme { dark, strong, accent, ..Theme::default() })
+        })
+    }
+
+    /// Themes of chats in all kinds of colours.
+    fn own_themes() -> impl Iterator<Item = Theme> {
+        [false, true].into_iter().flat_map(|dark| {
+            (0..216u32).map(move |at| {
+                let color = (at % 6 * 51) << 16 | (at / 6 % 6 * 51) << 8 | at / 36 * 51;
+                Theme { dark, ..Theme::default() }.with_own(Theme::fitting(color, dark))
+            })
         })
     }
 
@@ -478,7 +513,7 @@ mod tests {
     #[test]
     fn text_is_readable_on_every_surface_in_every_theme() {
         let mut weak = Vec::new();
-        for theme in themes(false) {
+        for theme in themes(false).chain(own_themes()) {
             let p = theme.palette();
             let mut check = |what: &str, text: u32, surface: u32, least: f64| {
                 let found = contrast(text, surface);

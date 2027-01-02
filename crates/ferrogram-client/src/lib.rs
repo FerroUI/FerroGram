@@ -10,6 +10,7 @@ mod account_settings;
 mod accounts;
 mod actions;
 mod articles;
+mod backdrops;
 mod bots;
 mod chat_actions;
 pub mod convert;

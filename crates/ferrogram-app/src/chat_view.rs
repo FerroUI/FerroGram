@@ -22,6 +22,7 @@ use std::time::Duration;
 #[component(rerender)]
 pub fn ChatView(thread: ThreadKey) -> Element {
     let peer = thread.peer;
+    crate::backdrop::provide_tint(peer);
     let width = use_signal(|| 800.0_f64);
     let chat = use_memo(move || {
         client().read(Part::CHATS, |store| {
@@ -82,7 +83,7 @@ pub fn ChatView(thread: ThreadKey) -> Element {
             Grid {
                 Grid.row: 3,
                 clip_to_bounds: true,
-                Wallpaper { theme: theme() }
+                crate::backdrop::ChatGround { peer }
                 if by_chat {
                     crate::saved::SavedList { me: peer }
                 } else if topics {
@@ -310,6 +311,9 @@ fn head_menu(thread: ThreadKey) -> Vec<Entry> {
     }
     if !ui().is_phone() {
         entries.push(entry(icons::OPEN, "Open in new tab", move || ui().open_in_tab(thread)));
+    }
+    if peer.is_user() && !own {
+        entries.push(entry(icons::PALETTE, "Background", move || ui().show(Dialog::Background(peer))));
     }
     if can_info || peer.is_user() && !own {
         entries.push(entry(icons::CLOCK, "Auto-delete messages", move || ui().show(Dialog::AutoDelete(peer))));

@@ -10,7 +10,7 @@ use ferroui_controls::Slider;
 use std::time::Duration;
 
 /// The longest side of a photo that was worked on. The server makes photos no larger than that.
-const MOST: f64 = 2560.0;
+pub const MOST: f64 = 2560.0;
 const PAGE: u32 = 0xFF0C1117;
 const LIGHT: u32 = 0xFFF3F6F9;
 const SOFT: u32 = 0xFFB3BEC9;
@@ -100,13 +100,13 @@ impl Steps {
 }
 
 /// The name of the file that is made from another one.
-fn named(name: &str, png: bool) -> String {
+pub fn named(name: &str, png: bool) -> String {
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
     format!("{}.{}", if stem.is_empty() { "photo" } else { stem }, if png { "png" } else { "jpg" })
 }
 
 /// How wide a photo is read, so that its longest side is no longer than what is sent. Small ones are read as they are.
-fn width_to_read(width: i32, height: i32) -> u32 {
+pub fn width_to_read(width: i32, height: i32) -> u32 {
     let (width, height) = (f64::from(width), f64::from(height));
     let longest = width.max(height);
     if longest <= MOST { 0 } else { (width * MOST / longest).round().max(1.0) as u32 }

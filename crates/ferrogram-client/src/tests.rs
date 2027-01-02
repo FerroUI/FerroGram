@@ -1400,3 +1400,41 @@ fn every_chat_of_the_demo_can_be_looked_at() {
     }
     bench.run_timers();
 }
+
+#[test]
+fn a_chat_has_its_own_background_and_theme() {
+    let bench = Bench::live();
+    let client = &bench.client;
+    let ada = PeerId::user(ADA);
+    let paper = || {
+        let settings = tl("wallPaperSettings").arg("background_color", 0x112233).arg("second_background_color", 0x445566).arg("rotation", 90);
+        tl("wallPaperNoFile").arg("id", 7i64).arg("settings", settings)
+    };
+    // Somebody changes it: the chat has it, and the message shows it.
+    let update = tl("updatePeerWallpaper").arg("peer", tl("peerUser").arg("user_id", ADA)).arg("wallpaper", paper());
+    client.apply_updates(&TlValue::Object(tl("updateShort").arg("update", update).arg("date", 1).into_object()));
+    let backdrop = client.store.borrow().chats[&ada].backdrop.clone().expect("the background of the chat");
+    assert_eq!((backdrop.id, backdrop.colors.as_slice(), backdrop.rotation), (7, &[0x112233, 0x445566][..], 90));
+
+    // A theme is set by its emoji, and taken away.
+    client.set_style(ada, "🌱");
+    let asked = bench.asked("messages.setChatTheme");
+    assert_eq!(asked.obj("theme").and_then(|theme| theme.str("emoticon")), Some("🌱"));
+    client.set_style(ada, "");
+    assert_eq!(bench.asked("messages.setChatTheme").obj("theme").map(|theme| theme.name), Some("inputChatThemeEmpty"));
+
+    // Colours need no file. A refused change shows what the server has.
+    client.set_backdrop(ada, &ferrogram_core::Backdrop::fill(&[0xAABBCC]), false);
+    let asked = bench.asked("messages.setChatWallPaper");
+    assert_eq!(asked.obj("wallpaper").map(|paper| paper.name), Some("inputWallPaperNoFile"));
+    assert_eq!(asked.obj("settings").and_then(|settings| settings.int("background_color")), Some(0xAABBCC));
+    assert!(!asked.flag("for_both") && !asked.flag("revert"));
+    bench.answer("messages.setChatWallPaper", refused(400, "WALLPAPER_INVALID"));
+    assert!(bench.open_calls().contains(&"users.getFullUser"));
+
+    // One that the other side chose for both is taken back to the own one.
+    client.change(crate::Part::CHATS, |store| store.chats.get_mut(&ada).unwrap().backdrop_theirs = true);
+    client.remove_backdrop(ada);
+    assert!(bench.asked("messages.setChatWallPaper").flag("revert"));
+    assert!(client.store.borrow().chats[&ada].backdrop.is_none());
+}

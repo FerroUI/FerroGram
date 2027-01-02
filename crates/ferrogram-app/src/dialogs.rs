@@ -43,6 +43,7 @@ pub fn Dialogs() -> Element {
         Dialog::Mute(place) => rsx! { MuteDialog { place } },
         Dialog::Tone(of) => rsx! { ToneDialog { of } },
         Dialog::AutoDelete(peer) => rsx! { AutoDeleteDialog { peer } },
+        Dialog::Background(peer) => rsx! { crate::backdrop::BackgroundDialog { peer } },
         Dialog::Report(peer) => rsx! { ReportDialog { peer } },
         Dialog::Block(peer) => rsx! { crate::suggestions::BlockDialog { peer } },
         Dialog::Schedule { key, text } => rsx! { ScheduleDialog { thread: key, text } },

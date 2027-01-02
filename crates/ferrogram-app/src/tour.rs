@@ -336,6 +336,7 @@ pub fn go(place: &str) -> bool {
                 ("edit-contact", _) => Dialog::EditContact(key.peer.bare()),
                 ("mute", _) => Dialog::Mute(crate::notifications::place_of(key)),
                 ("auto-delete", _) => Dialog::AutoDelete(key.peer),
+                ("background", _) => Dialog::Background(key.peer),
                 ("report", _) => Dialog::Report(key.peer),
                 ("block", _) => Dialog::Block(key.peer),
                 ("schedule", _) => Dialog::Schedule { key, text: "Good morning".into() },

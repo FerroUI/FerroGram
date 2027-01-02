@@ -22,7 +22,7 @@ pub mod waveform;
 pub use avatar::{Avatar, Face, Ring};
 pub use icons::{glyph, Icon};
 pub use moving::Moving;
-pub use picture::{decoded, set_decoder, Fit, Picture, PictureKey, Pixels};
+pub use picture::{decoded, set_decoder, unreadable, Fit, Picture, PictureKey, Pixels};
 pub use qr_code::QrCode;
 pub use rows::{RowMaker, Rows};
 pub use surface::Surface;

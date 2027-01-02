@@ -166,6 +166,8 @@ pub enum Dialog {
     Mute(NotifyPlace),
     Tone(ToneOf),
     AutoDelete(PeerId),
+    /// The background and the colour of a chat.
+    Background(PeerId),
     Report(PeerId),
     Block(PeerId),
     Schedule { key: ThreadKey, text: String },
@@ -377,6 +379,7 @@ impl Ui {
                         },
                         accent: settings.accent as u8,
                         wallpaper: settings.wallpaper as u8,
+                        own: 0,
                     })
                 }),
                 system_dark,

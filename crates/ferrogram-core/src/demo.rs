@@ -1,6 +1,7 @@
 //! A workspace with invented people that shows what the client can do without an account.
 
 use crate::art::{self, Art, Mood};
+use crate::backdrop::Backdrop;
 use crate::bar::{PeerBar, Stranger};
 use crate::model::*;
 use crate::saved::{SavedTag, HIDDEN_AUTHOR};
@@ -10,6 +11,7 @@ use crate::shelf::{Shelf, StoryShelf};
 use crate::sponsored::{SponsorInfo, Sponsored, SponsoredList};
 use crate::store::{LoadedPart, Store};
 use crate::text::parse_markup;
+use std::rc::Rc;
 
 mod articles;
 pub use articles::article;
@@ -1021,6 +1023,8 @@ fn add_bot_talk(store: &mut Store, now: i64) {
 fn add_small_talks(store: &mut Store, now: i64) {
     let mut talk = Talk::new(PeerId::user(INES), now);
     talk.say(INES, 3 * DAY, "The icons are finished, 48 in two weights.");
+    let sunset = Backdrop::fill(&[0xF3B98F, 0xF7DDA8, 0xD98A9B, 0xB79AD6]);
+    talk.event(3 * DAY - 200, "Ines Duarte changed the background of the chat").backdrop = Some(Rc::new(sunset));
     talk.say(DEMO_ME, 3 * DAY - 500, "They look great!").reactions = vec![reaction("🥰", 1, false)];
     talk.finish(store, 0);
 
