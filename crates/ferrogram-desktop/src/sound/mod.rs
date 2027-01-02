@@ -136,6 +136,10 @@ impl Playing {
 
 fn cannot_play(error: &str) {
     eprintln!("The sound was not played: {error}");
+    #[cfg(windows)]
+    if !system::can_be_heard() {
+        return client().complain("Connect a speaker or headphones to listen to this.");
+    }
     client().complain("This computer cannot play the sound. Save it to listen to it.");
 }
 
@@ -405,9 +409,24 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
         };
-        let found = [("a tone", chime()), ("a voice message", opus::tests::spoken())].map(|(name, bytes)| (name, length(&bytes)));
+        let sounds = [("a tone", chime()), ("a voice message", opus::tests::spoken())];
+        let found = sounds.clone().map(|(name, bytes)| (name, length(&bytes)));
         let right = |state: &PlayState| (0.4..1.5).contains(&state.duration) && !state.playing && !state.ended;
-        assert!(found.iter().all(|(_, state)| state.as_ref().is_ok_and(right)), "{found:?}");
+        // Windows plays nothing when nothing is there to hear it with, and still reads the files.
+        #[cfg(windows)]
+        let heard = {
+            let read = sounds.map(|(name, bytes)| (name, open(&folder, &bytes, "").and_then(|open| system::length(&open._file.0))));
+            assert!(read.iter().all(|(_, length)| length.as_ref().is_ok_and(|length| (0.4..1.5).contains(length))), "{read:?}");
+            system::can_be_heard()
+        };
+        #[cfg(not(windows))]
+        let heard = true;
+        if heard {
+            assert!(found.iter().all(|(_, state)| state.as_ref().is_ok_and(right)), "{found:?}");
+        } else {
+            println!("There is nothing to hear a sound with: {found:?}");
+            assert!(found.iter().all(|(_, state)| state.is_err()), "{found:?}");
+        }
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0, "a file was left");
         let _ = std::fs::remove_dir(folder);
     }

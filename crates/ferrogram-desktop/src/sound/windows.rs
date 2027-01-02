@@ -13,9 +13,9 @@ use windows::Media::Core::MediaSource;
 use windows::Media::MediaProperties::{AudioEncodingQuality, MediaEncodingProfile};
 use windows::Media::Playback::{MediaPlaybackState, MediaPlayer, MediaPlayerError, MediaPlayerFailedEventArgs};
 use windows::Storage::StorageFile;
-use windows::Win32::Foundation::E_ACCESSDENIED;
+use windows::Win32::Foundation::{ERROR_NOT_FOUND, E_ACCESSDENIED};
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
-use windows::Win32::Media::Audio::{eCapture, eConsole, IMMDeviceEnumerator, MMDeviceEnumerator};
+use windows::Win32::Media::Audio::{eCapture, eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
 
 /// Windows has no encoder for Opus. Telegram takes AAC for a voice message too.
@@ -42,6 +42,32 @@ fn why(what: &MediaPlayerFailedEventArgs) -> windows::core::Result<String> {
     };
     let code = what.ExtendedErrorCode()?;
     Ok(format!("{kind}, 0x{:08X} {}", code.0, code.message()).trim_end().to_string())
+}
+
+/// Whether a speaker or something like it is there. Windows plays nothing without one.
+pub fn can_be_heard() -> bool {
+    // SAFETY: the call makes an object of the system and asks it. That this thread may have been
+    // made ready for it in another way before is no failure.
+    let found = unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            .and_then(|all| all.GetDefaultAudioEndpoint(eRender, eConsole))
+    };
+    !found.is_err_and(|error| error.code() == ERROR_NOT_FOUND.to_hresult())
+}
+
+/// The length that Windows reads from a file, without anything to hear it with.
+#[cfg(test)]
+pub fn length(path: &Path) -> Result<f64, String> {
+    let read = || {
+        let file = StorageFile::GetFileFromPathAsync(&name(path))?.join()?;
+        let source = MediaSource::CreateFromStorageFile(&file)?;
+        source.OpenAsync()?.join()?;
+        let length = source.Duration()?.Value()?;
+        source.Close()?;
+        Ok(seconds(length))
+    };
+    read().map_err(|error: windows::core::Error| error.to_string())
 }
 
 pub struct Player {
