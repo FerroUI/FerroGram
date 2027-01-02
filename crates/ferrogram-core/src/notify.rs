@@ -514,7 +514,7 @@ mod tests {
         store.chats.get_mut(&team()).expect("the team").forum = true;
         let mut message = message(team(), ADA);
         message.topic = Some(7);
-        let at = |topic| store.message_alert(&message, Some(ThreadKey { peer: team(), topic }), WISHES, NOW);
+        let at = |topic| store.message_alert(&message, Some(ThreadKey::part(team(), topic)), WISHES, NOW);
         assert_eq!(at(None), Err(Quiet::Watched));
         assert_eq!(at(Some(7)), Err(Quiet::Watched));
         assert!(at(Some(8)).is_ok(), "another topic is in front");
@@ -593,8 +593,8 @@ mod tests {
         message.topic = Some(8);
         let alert = told(&store, &message).expect("the other topics");
         assert_eq!((alert.preview, alert.tone), (false, Tone::Ringtone(1)));
-        assert!(store.is_muted_in(ThreadKey { peer: team(), topic: Some(7) }, NOW));
-        assert!(!store.is_muted_in(ThreadKey { peer: team(), topic: Some(7) }, NOW + 60));
+        assert!(store.is_muted_in(ThreadKey::part(team(), Some(7)), NOW));
+        assert!(!store.is_muted_in(ThreadKey::part(team(), Some(7)), NOW + 60));
     }
 
     #[test]

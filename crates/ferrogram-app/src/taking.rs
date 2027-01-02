@@ -104,7 +104,7 @@ fn sending() -> Option<ThreadKey> {
 }
 
 fn may_send(thread: ThreadKey) -> bool {
-    client().store.borrow().chats.get(&thread.peer).is_some_and(|chat| chat.can_send_in(thread.topic))
+    client().store.borrow().chats.get(&thread.peer).is_some_and(|chat| chat.can_send_in(thread))
 }
 
 // ---- Dropping --------------------------------------------------------------------------------

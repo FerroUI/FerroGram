@@ -382,7 +382,7 @@ pub fn entities_tl(body: &RichText, person: impl Fn(i64) -> Tl) -> Option<Vec<Tl
     (!entities.is_empty()).then_some(entities)
 }
 
-fn text_with_entities(object: Option<&TlObject>) -> RichText {
+pub fn text_with_entities(object: Option<&TlObject>) -> RichText {
     object.map(|object| rich_text(object.str("text").unwrap_or_default(), object.vec("entities"))).unwrap_or_default()
 }
 
@@ -776,6 +776,7 @@ fn keyboard(object: &TlObject) -> Option<Keyboard> {
             "keyboardButtonSimpleWebView" => ButtonAction::WebApp { url: text(button, "url"), keyboard: true },
             "keyboardButtonCopy" => ButtonAction::Copy(text(button, "copy_text")),
             "keyboardButtonBuy" => ButtonAction::Buy,
+            "keyboardButtonGame" => ButtonAction::Game,
             "keyboardButtonRequestPhone" => ButtonAction::RequestPhone,
             "keyboardButtonRequestGeoLocation" => ButtonAction::RequestLocation,
             "keyboardButtonRequestPoll" => ButtonAction::RequestPoll,
@@ -928,6 +929,7 @@ pub fn message(object: &TlObject, store: &Store) -> Option<Message> {
     if peer.is_user() && peer.bare() == store.me {
         out.outgoing = object.obj("fwd_from").is_none();
     }
+    out.saved_from = peer_of(object, "saved_peer_id").filter(|_| peer == store.self_peer());
     out.sender_name = out.sender.map(|sender| store.peer_name(sender)).unwrap_or_default();
     out.reply = header.and_then(|header| reply_info(header, peer));
     if store.chats.get(&peer).is_some_and(|chat| chat.forum) {
@@ -1170,6 +1172,8 @@ pub fn folder(object: &TlObject, me: i64) -> Option<Folder> {
         pinned: peers("pinned_peers"),
         include: peers("include_peers"),
         exclude: peers("exclude_peers"),
+        shared: object.name == "dialogFilterChatlist",
+        has_links: object.flag("has_my_invites"),
     })
 }
 
@@ -1275,6 +1279,7 @@ pub fn story(object: &TlObject, read_up_to: i32) -> Option<Story> {
     let date = object.int("date").unwrap_or(0) as i64;
     Some(Story {
         loaded: object.name == "storyItem",
+        kept: object.flag("pinned"),
         id,
         date,
         expires: object.int("expire_date").unwrap_or(0) as i64,

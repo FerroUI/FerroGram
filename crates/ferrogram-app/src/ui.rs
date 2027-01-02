@@ -4,6 +4,7 @@ use crate::mini_app::MiniApp;
 use ferrogram_client::host::{after, host, PickedFile, PlayState};
 use ferrogram_client::{client, Contrast, Invite, LinkTarget, MediaKind, Mode, PanelPlace, Part, ThemeChoice};
 use ferrogram_controls::motion;
+use ferrogram_core::stats::StatsOf;
 use ferrogram_core::*;
 use ferrogram_dock::{Documents, MAIN};
 use ferrogram_theme::Theme;
@@ -43,6 +44,7 @@ pub enum Section {
     Data,
     Appearance,
     Folders,
+    Stories,
     Sessions,
     Sites,
     Stickers,
@@ -66,6 +68,25 @@ pub enum ToneOf {
     Reactions,
 }
 
+/// The story that is shown: whose it is, where it is looked at, and which one there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoryAt {
+    pub peer: PeerId,
+    pub shelf: Shelf,
+    pub at: usize,
+}
+
+impl StoryAt {
+    /// What the story goes back to when it is closed.
+    fn home(self) -> String {
+        if self.shelf == Shelf::News {
+            return format!("ring:{}", self.peer.0);
+        }
+        let id = client().store.borrow().stories_on(self.peer, self.shelf).get(self.at).map_or(0, |story| story.id);
+        format!("kept:{}:{id}", self.peer.0)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RightPage {
     Info(PeerId),
@@ -79,6 +100,11 @@ pub enum RightPage {
     /// The links to join a chat, and those who ask to.
     Links(PeerId),
     Requests(PeerId),
+    /// Channels or bots that are like this one.
+    Similar(PeerId),
+    Statistics(StatsOf),
+    /// The stories on a profile.
+    Stories(PeerId),
     /// The notifications of a chat or of one of its topics.
     Notify(PeerId, Option<i32>),
 }
@@ -95,8 +121,11 @@ impl RightPage {
             | Self::Reactions(peer)
             | Self::Links(peer)
             | Self::Requests(peer)
+            | Self::Similar(peer)
+            | Self::Stories(peer)
             | Self::Notify(peer, _)
             | Self::Member(peer, _) => peer,
+            Self::Statistics(of) => of.peer(),
         }
     }
 }
@@ -144,6 +173,12 @@ pub enum Dialog {
     Stickers { id: i64, access_hash: i64 },
     Reactions { peer: PeerId, id: MessageId },
     Topic(PeerId),
+    /// The name of a tag of Saved Messages.
+    Tag(ReactionKind),
+    /// A link to a folder, new when it has no address yet.
+    FolderLink { folder: i32, url: String },
+    FolderInvite(ferrogram_client::FolderInvite),
+    LeaveFolder(i32),
     /// A new link to join a chat, or one to change.
     Link { peer: PeerId, link: Option<String> },
     /// An address to scan.
@@ -262,7 +297,7 @@ pub struct Ui {
     /// How much its picture is enlarged.
     pub zoomed: Cell<f64>,
     /// The stories that play: whose, and the place in them.
-    pub story: Signal<Option<(PeerId, usize)>>,
+    pub story: Signal<Option<StoryAt>>,
     /// The page of a bot that is open.
     pub app: Signal<Option<Rc<MiniApp>>>,
     /// The bots that a link leads to, with what it tells them when the user starts them.
@@ -273,6 +308,8 @@ pub struct Ui {
     pub jump: Signal<Option<(ThreadKey, MessageId, u32)>>,
     pub selected: Signal<Option<(ThreadKey, BTreeSet<MessageId>)>>,
     pub searching: Signal<Option<ThreadKey>>,
+    /// The tag that is looked for in Saved Messages.
+    pub tagged: Signal<Option<ReactionKind>>,
     /// The words that are marked in the messages.
     pub found: Signal<String>,
     /// A message that stands out for a moment.
@@ -366,6 +403,7 @@ impl Ui {
                 jump: signal(None),
                 selected: signal(None),
                 searching: signal(None),
+                tagged: signal(None),
                 found: signal(String::new()),
                 lit: signal(None),
                 playing: signal(None),
@@ -840,6 +878,7 @@ impl Ui {
                 }
                 LinkTarget::Page { bot, name, start } => crate::mini_app::open_link(bot, name, start),
                 LinkTarget::Invite(invite) => ui.show(Dialog::Invite(invite)),
+                LinkTarget::Folder(invite) => ui.show(Dialog::FolderInvite(invite)),
                 LinkTarget::Outside(url) => host().open_url(&url),
             }
         });
@@ -920,13 +959,31 @@ impl Ui {
 
     /// Plays the stories of somebody, out of the ring that was pressed.
     pub fn open_story(&self, peer: PeerId, home: &str) {
+        // It starts with the first one that was not seen yet.
+        let at = client().store.borrow().stories_on(peer, Shelf::News).iter().position(|story| !story.seen).unwrap_or(0);
+        self.open_story_at(StoryAt { peer, shelf: Shelf::News, at }, home);
+    }
+
+    pub fn open_story_at(&self, story: StoryAt, home: &str) {
         motion::departs("story", home);
-        self.story.set(Some((peer, 0)));
+        self.story.set(Some(story));
+    }
+
+    /// Opens the story a message is about, if it is still there.
+    pub fn open_shared_story(&self, peer: PeerId, id: i32) {
+        let news = client().store.borrow().stories_on(peer, Shelf::News).iter().position(|story| story.id == id);
+        if let Some(at) = news {
+            return self.open_story_at(StoryAt { peer, shelf: Shelf::News, at }, "");
+        }
+        client().load_shared_story(peer, id, move |there| match there {
+            true => ui().open_story_at(StoryAt { peer, shelf: Shelf::Shared, at: 0 }, ""),
+            false => client().say("This story is no longer available."),
+        });
     }
 
     pub fn close_story(&self) {
-        if let Some((peer, _)) = self.story.get_untracked() {
-            motion::returns("story", "story", &format!("ring:{}", peer.0));
+        if let Some(story) = self.story.get_untracked() {
+            motion::returns("story", "story", &story.home());
             self.story.set(None);
         }
     }
@@ -1175,18 +1232,28 @@ pub fn title_of(key: ThreadKey) -> String {
         let topic = key.topic.and_then(|id| {
             store.chats.get(&key.peer)?.topics.iter().find(|topic| topic.id == id).map(|topic| topic.title.clone())
         });
-        topic.unwrap_or_else(|| store.title(key.peer))
+        match key.from {
+            Some(from) => store.saved_title(from),
+            None => topic.unwrap_or_else(|| store.title(key.peer)),
+        }
     })
 }
 
 pub fn chat_id(key: ThreadKey) -> String {
-    format!("chat:{}:{}", key.peer.0, key.topic.unwrap_or(0))
+    match key.from {
+        Some(from) => format!("chat:{}:from:{}", key.peer.0, from.0),
+        None => format!("chat:{}:{}", key.peer.0, key.topic.unwrap_or(0)),
+    }
 }
 
 pub fn parse_chat_id(id: &str) -> Option<ThreadKey> {
     let (peer, topic) = id.strip_prefix("chat:")?.split_once(':')?;
+    let peer = PeerId(peer.parse().ok()?);
+    if let Some(from) = topic.strip_prefix("from:") {
+        return Some(ThreadKey::saved(peer, PeerId(from.parse().ok()?)));
+    }
     let topic: i32 = topic.parse().ok()?;
-    Some(ThreadKey { peer: PeerId(peer.parse().ok()?), topic: (topic != 0).then_some(topic) })
+    Some(ThreadKey::part(peer, (topic != 0).then_some(topic)))
 }
 
 #[cfg(test)]
@@ -1195,7 +1262,9 @@ mod tests {
 
     #[test]
     fn a_chat_has_an_identifier_for_its_tab() {
-        let key = ThreadKey { peer: PeerId::channel(42), topic: Some(7) };
+        let key = ThreadKey::part(PeerId::channel(42), Some(7));
+        assert_eq!(parse_chat_id(&chat_id(key)), Some(key));
+        let key = ThreadKey::saved(PeerId::user(5), PeerId::channel(42));
         assert_eq!(parse_chat_id(&chat_id(key)), Some(key));
         let key = ThreadKey::chat(PeerId::user(5));
         assert_eq!(parse_chat_id(&chat_id(key)), Some(key));

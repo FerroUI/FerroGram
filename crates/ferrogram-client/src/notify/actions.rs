@@ -79,7 +79,7 @@ impl Activation {
             Some(peer) => Target::Stories(PeerId(peer)),
             None => {
                 let topic = number("topic").and_then(|topic| i32::try_from(topic).ok());
-                Target::Message(ThreadKey { peer: PeerId(number("chat")?), topic }, MessageId(number("message")?))
+                Target::Message(ThreadKey::part(PeerId(number("chat")?), topic), MessageId(number("message")?))
             }
         };
         let choice = match word("do")? {

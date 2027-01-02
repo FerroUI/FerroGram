@@ -6,7 +6,7 @@ use crate::notifications::{AddExceptionPage, NotificationsPage, PlacePage, React
 use crate::people::{PeerAction, PeerRow, PhotoButton};
 use ferrogram_client::host::PickedFile;
 use ferrogram_client::{Contrast, Motion, PasswordState, Settings, ThemeChoice, LANGUAGES};
-use ferrogram_core::{Folder, PrivacyKey, PrivacyRule};
+use ferrogram_core::{Folder, GlobalPrivacy, PrivacyKey, PrivacyRule};
 use ferrogram_theme::{ACCENTS, WALLPAPERS};
 use std::time::Duration;
 
@@ -29,6 +29,7 @@ pub fn SettingsPage(section: Section) -> Element {
         Section::Data => rsx! { DataPage {} },
         Section::Appearance => rsx! { AppearancePage {} },
         Section::Folders => rsx! { FoldersPage {} },
+        Section::Stories => rsx! { crate::kept_stories::OwnStoriesPage {} },
         Section::Sessions => rsx! { SessionsPage {} },
         Section::Sites => rsx! { SitesPage {} },
         Section::Stickers => rsx! { StickersPage {} },
@@ -205,6 +206,7 @@ fn MainPage() -> Element {
                 }
                 Card {
                     StackPanel {
+                        LinkRow { icon: icons::CAMERA, title: "My stories", leads: true, press: open(Section::Stories) }
                         LinkRow { icon: icons::FOLDER, title: "Folders", leads: true, press: open(Section::Folders) }
                         LinkRow { icon: icons::STICKER, title: "Stickers", leads: true, press: open(Section::Stickers) }
                         LinkRow { icon: icons::DEVICES, title: "Devices", leads: true, press: open(Section::Sessions) }
@@ -325,10 +327,12 @@ fn PrivacyPage() -> Element {
         client().load_blocked();
         client().load_sites();
         client().load_timers();
+        client().load_global_privacy();
     });
     let (rules, blocked, sites) = client().read(Part::ACCOUNT, |store| (store.privacy.clone(), store.blocked.len(), store.sites.len()));
     let (days, period) = client().read(Part::ACCOUNT, |store| (store.account_days, store.new_chats_delete));
     let passcode = client().has_passcode();
+    let global = client().read(Part::ACCOUNT, |store| store.global_privacy);
     let timers: NodeRef<ferroui_controls::StackPanel> = use_hook(NodeRef::new);
     let choose = move |entries: Vec<Entry>| {
         if let Some(timers) = timers.get() {
@@ -376,6 +380,34 @@ fn PrivacyPage() -> Element {
                         LinkRow { icon: icons::DEVICES, title: "Devices", leads: true, press: open(Section::Sessions) }
                         if sites > 0 {
                             LinkRow { icon: icons::GLOBE, title: "Connected websites", value: sites.to_string(), leads: true, press: open(Section::Sites) }
+                        }
+                    }
+                }
+                Card {
+                    StackPanel {
+                        SwitchRow {
+                            title: "Hide when I read",
+                            below: "Others don't see the time at which you read their messages",
+                            on: global.hide_read,
+                            change: Rc::new(move |on| client().set_global_privacy(GlobalPrivacy { hide_read: on, ..global })) as Rc<dyn Fn(bool)>,
+                        }
+                        SwitchRow {
+                            title: "Archive chats with strangers",
+                            below: "New chats with people who are not your contacts are muted and go to the archive",
+                            on: global.archive_new,
+                            change: Rc::new(move |on| client().set_global_privacy(GlobalPrivacy { archive_new: on, ..global })) as Rc<dyn Fn(bool)>,
+                        }
+                        SwitchRow {
+                            title: "Keep archived chats archived",
+                            below: "They stay in the archive when a message comes, even if they are not muted",
+                            on: global.keep_unmuted,
+                            change: Rc::new(move |on| client().set_global_privacy(GlobalPrivacy { keep_unmuted: on, ..global })) as Rc<dyn Fn(bool)>,
+                        }
+                        SwitchRow {
+                            title: "Also those in folders",
+                            on: global.keep_unmuted || global.keep_in_folders,
+                            enabled: !global.keep_unmuted,
+                            change: Rc::new(move |on| client().set_global_privacy(GlobalPrivacy { keep_in_folders: on, ..global })) as Rc<dyn Fn(bool)>,
                         }
                     }
                 }
@@ -1066,6 +1098,8 @@ fn FoldersPage() -> Element {
 pub fn FolderPage(id: i32) -> Element {
     let start = client().store.borrow().folders.iter().find(|folder| folder.id == id).cloned();
     let fresh = start.is_none();
+    let shared = start.as_ref().is_some_and(|folder| folder.shared);
+    let foreign = start.as_ref().is_some_and(|folder| folder.shared && !folder.has_links);
     let folder = use_signal(move || start.unwrap_or_default());
     let title = use_signal(|| folder.with_untracked(|folder| folder.title.clone()));
     let query = use_signal(String::new);
@@ -1105,11 +1139,18 @@ pub fn FolderPage(id: i32) -> Element {
     let has_any = now.contacts || now.non_contacts || now.groups || now.channels || now.bots || !now.include.is_empty() || !now.pinned.is_empty();
     let save = act(move || {
         let mut folder = folder.get_untracked();
+        // A link may have been made while the page was open.
+        if let Some(known) = client().store.borrow().folders.iter().find(|known| known.id == id) {
+            (folder.shared, folder.has_links) = (known.shared, known.has_links);
+        }
         folder.title = title.get_untracked().trim().to_string();
         client().save_folder(folder);
         ui().pop_left();
     });
     let remove = act(move || {
+        if foreign {
+            return ui().show(Dialog::LeaveFolder(id));
+        }
         ui().ask("Delete folder", "The chats in this folder will not be deleted.", "Delete", true, move || {
             client().delete_folder(id);
             if ui().folder.get_untracked() == id {
@@ -1124,8 +1165,13 @@ pub fn FolderPage(id: i32) -> Element {
             back: back(),
             StackPanel {
                 Decorator { margin: (0.0, 0.0, 0.0, 14.0), Field { value: title, label: "Name", focus: fresh, most: 12 } }
-                Card { title: "Included chat types", StackPanel { { in_order(kinds) } } }
-                Card { title: "Excluded chats", StackPanel { { in_order(without) } } }
+                if !shared {
+                    Card { title: "Included chat types", StackPanel { { in_order(kinds) } } }
+                    Card { title: "Excluded chats", StackPanel { { in_order(without) } } }
+                }
+                if !fresh {
+                    crate::shared_folders::FolderLinks { folder: id }
+                }
                 Card {
                     title: "Included chats",
                     StackPanel {

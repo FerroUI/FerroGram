@@ -27,6 +27,8 @@ pub enum LinkTarget {
     /// The page of a bot: one with a name of its own, or its main page.
     Page { bot: PeerId, name: Option<String>, start: String },
     Invite(Invite),
+    /// A folder that somebody shares.
+    Folder(crate::FolderInvite),
     /// A link that is not one of Telegram, or a feature that is not here.
     Outside(String),
 }
@@ -38,6 +40,7 @@ enum TelegramLink {
     Page { name: String, page: Option<String>, start: String },
     Private { channel: i64, message: i32 },
     Invite(String),
+    Folder(String),
     Stickers(String),
 }
 
@@ -76,6 +79,7 @@ fn parse_link(link: &str) -> Option<TelegramLink> {
                 message: parameter(query, "post")?.parse().ok()?,
             }),
             "addstickers" => Some(TelegramLink::Stickers(parameter(query, "set")?)),
+            "addlist" => Some(TelegramLink::Folder(parameter(query, "slug")?)),
             _ => None,
         };
     }
@@ -90,12 +94,13 @@ fn parse_link(link: &str) -> Option<TelegramLink> {
     match first {
         "joinchat" => Some(TelegramLink::Invite(second?.to_string())),
         "addstickers" | "addemoji" => Some(TelegramLink::Stickers(second?.to_string())),
+        "addlist" => Some(TelegramLink::Folder(second?.to_string())),
         "c" => Some(TelegramLink::Private {
             channel: second?.parse().ok()?,
             message: parts.next_back().and_then(|id| id.parse().ok())?,
         }),
         "s" => Some(TelegramLink::Name { name: second?.to_string(), message: None, start: String::new() }),
-        "share" | "proxy" | "socks" | "login" | "addtheme" | "setlanguage" | "addlist" | "boost" | "iv" | "bg" => None,
+        "share" | "proxy" | "socks" | "login" | "addtheme" | "setlanguage" | "boost" | "iv" | "bg" => None,
         _ if first.starts_with('+') => Some(TelegramLink::Invite(first[1..].to_string())),
         name if is_name(name) && (flag(query, "startapp") || parameter(query, "startapp").is_some() || second.is_some_and(is_page)) => {
             Some(TelegramLink::Page {
@@ -570,6 +575,7 @@ impl Client {
                 }
             }
             TelegramLink::Invite(hash) => self.check_invite(hash, done),
+            TelegramLink::Folder(slug) => self.find_folder_link(slug, |invite| done(LinkTarget::Folder(invite))),
             TelegramLink::Stickers(name) => {
                 if !self.is_live() {
                     return done(LinkTarget::Outside(format!("https://t.me/addstickers/{name}")));
@@ -650,7 +656,10 @@ impl Client {
     /// Copies a text and says so.
     pub fn copy(&self, text: &str, what: &str) {
         host().copy_text(text);
-        self.say(format!("{what} copied."));
+        // "The link" is a good name within a sentence; as its start it is "Link".
+        let what = what.strip_prefix("The ").unwrap_or(what);
+        let first = what.chars().next().map(|first| first.to_uppercase().to_string()).unwrap_or_default();
+        self.say(format!("{first}{} copied.", what.get(first.len()..).unwrap_or_default()));
     }
 }
 

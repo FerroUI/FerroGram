@@ -145,11 +145,6 @@ impl Client {
         self.hide_bar(peer);
         self.archive(peer, false);
     }
-
-    /// The groups somebody shares with the user, as far as they are known.
-    pub fn count_common(&self, peer: PeerId) -> i32 {
-        self.store.borrow().chats.get(&peer).map_or(0, |chat| chat.common_chats)
-    }
 }
 
 #[cfg(test)]

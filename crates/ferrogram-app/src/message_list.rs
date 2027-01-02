@@ -536,7 +536,7 @@ pub fn place_of(thread: ThreadKey) -> Option<(String, (f64, f64, f64))> {
 /// The message at a place of what holds the list, when it can be answered, with its row.
 pub fn message_near(thread: ThreadKey, from: &Visual, point: Point) -> Option<(Ref<Control>, MessageRef)> {
     let list = LISTS.with(|lists| lists.borrow().iter().find(|list| list.thread == thread).cloned())?;
-    let can_send = client().store.borrow().chats.get(&thread.peer).is_some_and(|chat| chat.can_send_in(thread.topic));
+    let can_send = client().store.borrow().chats.get(&thread.peer).is_some_and(|chat| chat.can_send_in(thread));
     if !can_send || ui().selected.with_untracked(Option::is_some) {
         return None;
     }

@@ -62,6 +62,9 @@ pub fn face(peer: PeerId) -> Face {
             return (Face::of_icon(icons::PERSON, 5), None);
         }
         let name = store.peer_name(peer);
+        if name.is_empty() {
+            return (Face::of_icon(icons::PERSON, 5), None);
+        }
         let face = Face {
             initials: ferrogram_core::initials(&name),
             color: store.peer_color(peer),

@@ -49,7 +49,7 @@ impl Swipe {
         }
         if !left {
             let back = match self.thread {
-                Some(thread) => ui().is_phone() || thread.topic.is_some(),
+                Some(thread) => ui().is_phone() || thread.is_part(),
                 None => ui().can_go_back(),
             };
             return back.then_some(Side::Back);

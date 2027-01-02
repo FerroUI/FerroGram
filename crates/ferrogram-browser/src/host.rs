@@ -202,7 +202,7 @@ struct Page {
 
 impl Page {
     /// What the page tells without being asked.
-    fn told(&self, dropped: &RefCell<Vec<PickedFile>>, event: Event) {
+    fn told(&self, event: Event) {
         match event.name.as_str() {
             "seen" => {
                 let seen = self.seen.borrow().clone();
@@ -439,9 +439,8 @@ impl Host for Page {
 pub fn install() {
     let page = Rc::new(Page::default());
     set_host(page.clone());
-    let dropped = RefCell::default();
     let listener: Listener = Rc::new(move |event| {
-        page.told(&dropped, event);
+        page.told(event);
         true
     });
     LISTENERS.with(|all| all.borrow_mut().insert(0, listener));

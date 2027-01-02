@@ -15,6 +15,8 @@ mod chat_actions;
 pub mod convert;
 mod custom_emoji;
 mod demo;
+mod folder_links;
+mod global_privacy;
 mod files;
 mod group_settings;
 pub mod host;
@@ -28,8 +30,13 @@ mod password;
 mod peer_actions;
 mod peer_bar;
 mod reading;
+mod saved;
 mod settings;
+mod shelf;
+mod similar;
+mod spoken;
 mod sponsored;
+mod stats;
 mod stories;
 mod tasks;
 #[cfg(test)]
@@ -50,6 +57,8 @@ pub use passcode::{LOCK_AFTER, SHORTEST_PASSCODE};
 pub use password::PasswordState;
 pub use peer_actions::{Invite, LinkTarget};
 pub use reading::{Unseen, LANGUAGES};
+pub use folder_links::FolderInvite;
+pub use saved::TAG_NAME;
 pub use settings::{Contrast, Motion, PanelPlace, Settings, ThemeChoice};
 pub use sponsored::ReportStep;
 pub use stories::StoryViewer;
@@ -77,7 +86,7 @@ impl Part {
     pub const MESSAGES: Part = Part(2);
     /// The account: folders, contacts, sessions, stickers, stories.
     pub const ACCOUNT: Part = Part(4);
-    /// The messages that are shown in another language.
+    /// The messages that are shown in another language, and the voice messages that are shown as text.
     pub const TRANSLATIONS: Part = Part(8);
     pub const ALL: Part = Part(15);
 
@@ -553,6 +562,7 @@ pub fn explain(error: &RpcError) -> String {
         "TRANSLATE_REQ_QUOTA_EXCEEDED" => "Too many translations. Try again later.",
         "TRANSLATIONS_DISABLED" | "TO_LANG_INVALID" => "Telegram cannot translate to this language.",
         "TRANSLATE_REQ_FAILED" | "INPUT_TEXT_EMPTY" => "This message could not be translated.",
+        "TRANSCRIPTION_FAILED" | "MSG_VOICE_MISSING" => "Telegram could not write this message out.",
         "NEW_SETTINGS_INVALID" | "NEW_SALT_INVALID" => "This password cannot be used.",
         "EMAIL_INVALID" => "This is not a valid e-mail address.",
         "EMAIL_HASH_EXPIRED" => "The code has expired. Start again.",

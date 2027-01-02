@@ -1,6 +1,7 @@
 //! The controls of FerroGram that know nothing about accounts or connections.
 
 pub mod avatar;
+pub mod chart;
 pub mod device_fonts;
 pub mod font_file;
 pub mod icons;

@@ -27,7 +27,7 @@ impl Client {
         let free = message.outgoing || if add { list.others_add } else { list.others_finish };
         free && message.forward.is_none()
             && message.id.server_id().is_some()
-            && self.store.borrow().chats.get(&message.peer).is_some_and(|chat| chat.can_send_in(message.topic))
+            && self.store.borrow().chats.get(&message.peer).is_some_and(|chat| chat.can_send_in(message.key()))
     }
 
     pub fn send_checklist(&self, key: ThreadKey, list: Checklist, options: SendOptions) {

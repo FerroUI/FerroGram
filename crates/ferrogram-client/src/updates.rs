@@ -652,6 +652,9 @@ impl Client {
                 }
             }
             "updatePeerSettings" => self.take_bar(update),
+            "updateTranscribedAudio" => self.take_spoken(update),
+            "updateSavedDialogPinned" | "updatePinnedSavedDialogs" => self.saved_chats_changed(),
+            "updateSavedReactionTags" => self.load_saved_tags(),
             "updateBotCommands" => {
                 let commands = convert::bot_commands(update);
                 self.change(chats, |store| {
@@ -683,7 +686,7 @@ impl Client {
                 if let Some(peer) = peer() {
                     let draft = update.obj("draft").and_then(convert::draft);
                     let topic = update.int("top_msg_id");
-                    self.change(chats, |store| set_draft(store, ThreadKey { peer, topic }, draft));
+                    self.change(chats, |store| set_draft(store, ThreadKey::part(peer, topic), draft));
                 }
             }
             "updateDialogPinned" => {
@@ -796,8 +799,13 @@ impl Client {
             "updateSavedGifs" => self.forget_asked("gifs"),
             "updateStory" => {
                 let story = update.obj("story").filter(|story| story.name == "storyItem").and_then(|story| convert::story(story, 0));
+                if let (Some(peer), Some(gone)) = (peer(), update.obj("story").filter(|story| story.name == "storyItemDeleted").and_then(|story| story.int("id"))) {
+                    self.change(Part::ACCOUNT, |store| store.remove_story(peer, gone));
+                }
                 if let (Some(peer), Some(story)) = (peer(), story) {
                     self.tell_story(peer, &story);
+                    // The shelves are asked for again when they are opened.
+                    self.change(Part::ACCOUNT, |store| store.update_story(peer, story.id, |known| *known = Story { seen: known.seen, ..story.clone() }));
                 }
                 self.load_stories();
             }

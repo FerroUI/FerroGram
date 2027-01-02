@@ -95,6 +95,9 @@ pub struct Net {
     pub session: RefCell<MtProtoSession>,
     links: RefCell<HashMap<i32, Link>>,
     calls: RefCell<HashMap<u64, Call>>,
+    /// What was asked, for the tests.
+    #[cfg(test)]
+    asked: RefCell<Vec<ferrogram_mtproto::TlObject>>,
     next: Cell<u64>,
     listener: RefCell<Option<Rc<dyn Fn(NetEvent)>>>,
     state: Cell<LinkState>,
@@ -115,6 +118,8 @@ impl Net {
             session: RefCell::new(session),
             links: RefCell::new(HashMap::new()),
             calls: RefCell::new(HashMap::new()),
+            #[cfg(test)]
+            asked: RefCell::default(),
             next: Cell::new(1),
             listener: RefCell::new(None),
             state: Cell::new(LinkState::Offline),
@@ -224,6 +229,8 @@ impl Net {
                 return;
             }
         };
+        #[cfg(test)]
+        self.asked.borrow_mut().push(query.into_object());
         let id = self.next_id();
         self.calls
             .borrow_mut()
@@ -752,6 +759,12 @@ impl Net {
             Ok(value) => self.finish(id, Ok(value)),
             Err(error) => self.answered(self.main_dc(), id, Err(error)),
         }
+    }
+
+    /// The last call of a function, with its arguments.
+    #[cfg(test)]
+    pub(crate) fn asked(&self, name: &str) -> ferrogram_mtproto::TlObject {
+        self.asked.borrow().iter().rev().find(|call| call.name == name).unwrap_or_else(|| panic!("{name} was not called")).clone()
     }
 
     /// The names of the calls that are not answered, for the diagnostics and tests.

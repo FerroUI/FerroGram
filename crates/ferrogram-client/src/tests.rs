@@ -166,6 +166,11 @@ impl Bench {
         self.client.net.answer_call(name, answer);
     }
 
+    /// The last call of a function, with its arguments.
+    pub(crate) fn asked(&self, name: &str) -> ferrogram_mtproto::TlObject {
+        self.client.net.asked(name)
+    }
+
     pub(crate) fn run_timers(&self) {
         let due: Vec<_> = self.timers.borrow_mut().drain(..).collect();
         for action in due {
@@ -177,7 +182,7 @@ impl Bench {
         self.client.net.open_calls()
     }
 
-    fn texts(&self, key: ThreadKey) -> Vec<String> {
+    pub(crate) fn texts(&self, key: ThreadKey) -> Vec<String> {
         let store = self.client.store.borrow();
         store.thread(key).map(|t| t.messages.values().map(|m| m.body.text.clone()).collect()).unwrap_or_default()
     }
@@ -450,12 +455,12 @@ fn every_action_builds_a_call_the_server_knows() {
     client.writing(key);
     client.save_draft(key, "later", Some(id));
     client.read_up_to(key, id);
-    client.press_callback(ada, id, vec![1]);
+    client.press_callback(ada, id, vec![1], |_| {});
     client.start_bot(ADA, "x");
     client.load_scheduled(ada);
     client.delete_scheduled(ada, id);
     client.send_scheduled_now(ada, id);
-    client.search_chat(key, "a", None, |_| {});
+    client.search_chat(key, "a", None, None, |_| {});
     client.search_everywhere("abc", |_| {});
     client.reactions_of(ada, id, |_| {});
     client.send_location(key, 1.0, 2.0, options());
@@ -731,6 +736,32 @@ fn a_mini_app_opens_only_at_a_safe_address() {
     assert!(bench.client.is_web_app_answered(&app));
     // Only a page from a button of the keyboard may send data.
     assert!(!bench.client.send_web_app_data(&app, "{}"));
+}
+
+#[test]
+fn a_game_opens_at_the_address_its_bot_answers_with() {
+    let bench = Bench::live();
+    let ada = PeerId::user(ADA);
+    let open = || {
+        let found: Rc<RefCell<Option<WebApp>>> = Rc::default();
+        let slot = found.clone();
+        let door = WebAppDoor::Game { message: MessageId::server(7), title: "Steps".into() };
+        bench.client.open_web_app(ada, ADA, door, "{}", false, move |app| *slot.borrow_mut() = Some(app));
+        found
+    };
+    let answer = |url: &str| ok(tl("messages.botCallbackAnswer").flag("has_url", true).arg("url", url).arg("cache_time", 0));
+    let app = open();
+    let asked = bench.asked("messages.getBotCallbackAnswer");
+    assert_eq!((true, Some(7)), (asked.flag("game"), asked.int("msg_id")));
+    bench.answer("messages.getBotCallbackAnswer", answer("https://example.com/steps#one"));
+    let app = app.borrow_mut().take().expect("the game opened");
+    assert_eq!((WebAppPage::Address("https://example.com/steps#one".into()), "Steps"), (app.page, app.title.as_str()));
+
+    // No other address is opened, and it is said.
+    let other = open();
+    bench.answer("messages.getBotCallbackAnswer", answer("http://example.com/steps"));
+    assert!(other.borrow().is_none());
+    assert!(bench.client.notice.get_untracked().is_some());
 }
 
 #[test]
@@ -1052,7 +1083,7 @@ fn a_story_is_posted_with_its_audience() {
         height: 16,
         duration: 0.0,
     };
-    bench.client.post_story(file, "The **sun**", Audience::CloseFriends, 12);
+    bench.client.post_story(file, "The **sun**", Audience::CloseFriends, 12, false);
     bench.answer("upload.saveFilePart", Ok(TlValue::Bool(true)));
     assert!(bench.client.net.open_calls().contains(&"stories.sendStory"));
     bench.answer("stories.sendStory", refused(400, "STORIES_TOO_MUCH"));
@@ -1077,7 +1108,7 @@ fn comments_are_read_and_written_apart_from_their_group() {
         .arg("chats", vec![team_without_me()])
         .arg("users", vec![user(ADA, "Ada")]);
     bench.answer("messages.getDiscussionMessage", ok(post));
-    let key = ThreadKey { peer: team, topic: Some(40) };
+    let key = ThreadKey::part(team, Some(40));
     assert_eq!(Some(key), opened.get());
     bench.client.open(key);
     let answer = message(42, in_team(), ADA, "Second").arg(
@@ -1097,7 +1128,7 @@ fn comments_are_read_and_written_apart_from_their_group() {
     assert_eq!((0, 42), store.reading(key));
     assert_eq!(before, store.reading(ThreadKey::chat(team)));
     let group = &store.chats[&team];
-    assert!(group.left && group.can_send_in(key.topic) && !group.can_send());
+    assert!(group.left && group.can_send_in(key) && !group.can_send());
     assert_eq!(Some(ThreadKey::chat(PeerId::channel(77))), store.parent(key));
     drop(store);
 
@@ -1322,4 +1353,50 @@ fn signing_out_of_the_demo_leaves_nothing() {
     bench.client.sign_out();
     assert_eq!(Mode::Login, bench.client.mode.get_untracked());
     assert!(bench.client.store.borrow().chats.is_empty());
+}
+
+/// The demo answers at once, in the middle of what asked it: nothing may still hold the store then.
+#[test]
+fn every_chat_of_the_demo_can_be_looked_at() {
+    use ferrogram_core::stats::{GraphState, StatsOf};
+    use ferrogram_core::Shelf;
+    let bench = Bench::new(false);
+    let client = &bench.client;
+    client.open_demo();
+    let peers: Vec<PeerId> = client.store.borrow().chats.keys().copied().collect();
+    assert!(peers.len() > 10);
+    let mut counted = 0;
+    for peer in peers {
+        client.load_similar(peer);
+        for shelf in [Shelf::Profile, Shelf::Archive] {
+            client.load_shelf(peer, shelf, false);
+        }
+        let of = StatsOf::Chat(peer);
+        client.load_stats(of);
+        let graphs = client.store.borrow().stats[&of].graphs.len();
+        for at in 0..graphs {
+            client.load_graph(of, at);
+            client.zoom_graph(of, at, 0);
+            client.leave_zoom(of, at);
+            counted += usize::from(matches!(client.store.borrow().stats[&of].graphs[at].state, GraphState::Ready(_)));
+        }
+        let post = client.store.borrow().stats[&of].posts.first().map(|post| post.id);
+        if let Some(id) = post {
+            client.load_stats(StatsOf::Post(peer, MessageId::server(id)));
+        }
+        let said: Vec<MessageId> = client.store.borrow().thread(ThreadKey::chat(peer)).map(|thread| thread.messages.values().map(|message| message.id).collect()).unwrap_or_default();
+        for id in said {
+            client.write_out(peer, id, true);
+        }
+    }
+    assert!(counted > 0, "some graphs are there");
+    client.load_saved_chats(false);
+    client.load_saved_tags();
+    client.load_global_privacy();
+    let folders: Vec<i32> = client.store.borrow().folders.iter().map(|folder| folder.id).collect();
+    for folder in folders {
+        client.load_folder_links(folder);
+        client.look_for_folder_news(folder);
+    }
+    bench.run_timers();
 }

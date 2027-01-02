@@ -3,8 +3,10 @@
 use crate::art::{self, Art, Mood};
 use crate::bar::{PeerBar, Stranger};
 use crate::model::*;
+use crate::saved::{SavedTag, HIDDEN_AUTHOR};
 use crate::notify::{NotifyPlace, NotifySettings};
 use crate::sample_pdfs;
+use crate::shelf::{Shelf, StoryShelf};
 use crate::sponsored::{SponsorInfo, Sponsored, SponsoredList};
 use crate::store::{LoadedPart, Store};
 use crate::text::parse_markup;
@@ -202,6 +204,16 @@ impl Talk {
     fn event(&mut self, ago: i64, text: &str) -> &mut Message {
         let message = self.say(0, ago, "");
         message.service = Some(text.into());
+        message
+    }
+
+    /// Something that was forwarded to Saved Messages.
+    fn saved(&mut self, from: PeerId, name: &str, ago: i64, text: &str) -> &mut Message {
+        let date = self.now - ago - HOUR;
+        let message = self.say(DEMO_ME, ago, text);
+        message.outgoing = false;
+        message.saved_from = Some(from);
+        message.forward = Some(ForwardInfo { name: name.into(), peer: Some(from).filter(|&from| from != HIDDEN_AUTHOR), message: None, date });
         message
     }
 
@@ -425,6 +437,7 @@ fn add_groups(store: &mut Store, now: i64) {
         member(YUKI, MemberRole::Member, ""),
     ];
     team.join_requests = 2;
+    team.has_stats = true;
     let link = |link: &str, title: &str, used: i32| InviteLink {
         link: format!("https://t.me/+{link}"),
         title: title.into(),
@@ -460,6 +473,7 @@ fn add_groups(store: &mut Store, now: i64) {
     news.linked_chat = Some(TALK);
     news.admin = Some(AdminRights::ALL);
     news.signatures = true;
+    news.has_stats = true;
     store.upsert_chat(news, false);
 
     let mut talk = Chat::new(TALK, ChatKind::Supergroup, "FerroUI Talk");
@@ -514,6 +528,27 @@ fn add_groups(store: &mut Store, now: i64) {
     photos.full_loaded = true;
     photos.notify.muted_until = Some(now + 365 * DAY);
     store.upsert_chat(photos, false);
+    add_similar(store);
+}
+
+/// Channels the user has not joined, and that are like those they have.
+fn add_similar(store: &mut Store) {
+    let others = [
+        (2011, "Rust in Practice", "rust_in_practice", "Small programs, explained line by line.", 61_200),
+        (2012, "Letters and Layout", "letters_and_layout", "Typography for people who build interfaces.", 23_800),
+        (2013, "Open Source Weekly", "open_source_weekly", "What was released this week.", 118_000),
+        (2014, "Colour of the Day", "colour_of_the_day", "One palette every morning.", 9_400),
+    ];
+    for (id, title, username, about, members) in others {
+        let mut chat = Chat::new(PeerId::channel(id), ChatKind::Channel, title);
+        (chat.username, chat.about, chat.member_count) = (username.into(), about.into(), members);
+        (chat.left, chat.listed, chat.full_loaded) = (true, false, true);
+        store.upsert_chat(chat, false);
+    }
+    let of = |ids: &[i64], hidden| Similar { list: ids.iter().map(|&id| PeerId::channel(id)).collect(), hidden };
+    store.similar.insert(NEWS, of(&[2011, 2012, 2013], 24));
+    store.similar.insert(PHOTOS, of(&[2014, 2012], 0));
+    store.similar.insert(PeerId::channel(2011), of(&[2013, 2012, 2014, 2002], 0));
 }
 
 fn add_team_talk(store: &mut Store, now: i64) {
@@ -670,7 +705,7 @@ fn add_comments(store: &mut Store, posts: &mut [Message], now: i64) {
     for (post, comments) in posts.iter_mut().zip(all) {
         post.comments = Some(comments.len() as i32);
         let topic = post.id.server_id().unwrap_or(0) * TOPIC_STEP;
-        let key = ThreadKey { peer: TALK, topic: Some(topic) };
+        let key = ThreadKey::part(TALK, Some(topic));
         let copy = Message { id: MessageId::server(topic), peer: TALK, sender: Some(NEWS), comments: None, reactions: Vec::new(), ..post.clone() };
         store.comments.insert(key, Comments { posts: vec![MessageRef::new(copy.clone())], read: topic, channel: Some(NEWS) });
         group.next = topic + 1;
@@ -695,7 +730,7 @@ const TOPIC_STEP: i32 = 1000;
 
 /// The thread with the comments of a post.
 pub fn comments_of(store: &Store, peer: PeerId, id: MessageId) -> Option<ThreadKey> {
-    let key = ThreadKey { peer: TALK, topic: Some(id.server_id()? * TOPIC_STEP) };
+    let key = ThreadKey::part(TALK, Some(id.server_id()? * TOPIC_STEP));
     (peer == NEWS && store.comments.contains_key(&key)).then_some(key)
 }
 
@@ -764,7 +799,7 @@ fn add_forum(store: &mut Store, now: i64) {
             all.push(message);
         }
         let own: Vec<Message> = all.iter().filter(|message| message.topic == Some(id)).cloned().collect();
-        store.load(ThreadKey { peer: FORUM, topic: Some(id) }, own, LoadedPart::Latest { complete: true });
+        store.load(ThreadKey::part(FORUM, Some(id)), own, LoadedPart::Latest { complete: true });
         made.push(Topic {
             id,
             title: title.into(),
@@ -913,13 +948,23 @@ fn add_private_talks(store: &mut Store, now: i64) {
     talk.say(LEO, 9 * HOUR, "Train at 07:12, platform 3.").pinned = true;
     talk.finish(store, 1);
 
-    let mut talk = Talk::new(PeerId::user(DEMO_ME), now);
-    talk.say(DEMO_ME, 8 * DAY, "Ideas for the next version:\n- offline search\n- a calendar for the history\n- shortcuts for folders");
-    talk.say(DEMO_ME, 3 * DAY, "https://ferroui.com/docs/declarative-ui");
+    let me = PeerId::user(DEMO_ME);
+    let mut talk = Talk::new(me, now);
+    let heart = || vec![reaction("❤", 1, true)];
+    talk.saved(HIDDEN_AUTHOR, "A reader", 20 * DAY, "The dark theme is the one I use all day, please never remove it.");
+    talk.saved(NEWS, "FerroUI News", 12 * DAY, "The first frame is now on the screen in less than 50 ms.").reactions = vec![reaction("🔥", 1, true)];
+    talk.say(DEMO_ME, 8 * DAY, "Ideas for the next version:\n- offline search\n- a calendar for the history\n- shortcuts for folders").reactions = heart();
+    talk.saved(PeerId::user(SARA), "Sara Lind", 5 * DAY, "The hut is called Zielony Staw. Book two rooms, they are small.");
+    talk.say(DEMO_ME, 3 * DAY, "https://ferroui.com/docs/declarative-ui").reactions = vec![reaction("🔥", 1, true)];
+    talk.saved(PeerId::user(SARA), "Sara Lind", 2 * DAY, "And take a lamp, the last part of the way is in the dark.").reactions = heart();
     let guide = sample_pdfs::design_notes();
     talk.say(DEMO_ME, DAY, "").media =
         Some(Media::Document(document(6040, &guide.filename, "application/pdf", guide.bytes)));
+    for message in &mut talk.messages {
+        message.saved_from = message.saved_from.or(Some(me));
+    }
     talk.finish(store, 0);
+    store.saved_tags = vec![SavedTag { kind: ReactionKind::emoji("❤"), title: "Ideas".into(), count: 2 }, SavedTag { kind: ReactionKind::emoji("🔥"), title: String::new(), count: 2 }];
     if let Some(chat) = store.chats.get_mut(&PeerId::user(DEMO_ME)) {
         chat.pinned = true;
         chat.pin_order = 1;
@@ -963,6 +1008,13 @@ fn add_bot_talk(store: &mut Store, now: i64) {
         one_time: false,
         placeholder: "Choose a command".into(),
     });
+    let game = talk.say(DEMO_BOT, 18 * HOUR, "");
+    game.media = Some(Media::Game {
+        title: "Sixteen Steps".into(),
+        description: "Something for the minutes until the build is ready.".into(),
+        photo: Some(photo(11, 480, 270)),
+    });
+    game.keyboard = Some(Keyboard::Inline(vec![vec![KeyboardButton { text: "Play Sixteen Steps".into(), action: ButtonAction::Game }]]));
     talk.finish(store, 0);
 }
 
@@ -1125,6 +1177,7 @@ fn add_account_data(store: &mut Store, now: i64) {
             media: Some(Media::Photo(photo(2, 540, 960))),
             seen: true,
             loaded: true,
+            kept: false,
             views: 5,
             reactions: 2,
         }],
@@ -1141,13 +1194,50 @@ fn add_account_data(store: &mut Store, now: i64) {
                 media: Some(Media::Photo(photo(seed, 540, 960))),
                 seen: id == INES,
                 loaded: true,
+                kept: false,
                 views: 24,
                 reactions: 0,
             }],
         });
     store.stories = std::iter::once(mine).chain(others).collect();
+    let kept = |id: i32, days: i64, seed: u32, caption: &str, views: i32, kept: bool| Story {
+        id,
+        date: now - days * DAY,
+        expires: now - (days - 1) * DAY,
+        caption: RichText::plain(caption),
+        media: Some(Media::Photo(photo(seed, 540, 960))),
+        seen: true,
+        loaded: true,
+        kept,
+        views,
+        reactions: views / 4,
+    };
+    let shelf = |stories: Vec<Story>| StoryShelf { count: stories.len() as i32, stories, complete: true };
+    let me = PeerId::user(DEMO_ME);
+    let archive: Vec<Story> = store.stories_on(me, Shelf::News).iter().rev().cloned().chain([
+        kept(-1, 6, 5, "The first snow", 31, true),
+        kept(-2, 15, 9, "Evening on the lake", 18, false),
+        kept(-3, 29, 12, "A walk in the old town", 27, true),
+        kept(-4, 44, 7, "", 9, false),
+    ]).collect();
+    store.shelves.insert((me, Shelf::Profile), shelf(archive.iter().filter(|story| story.kept).cloned().collect()));
+    store.shelves.insert((me, Shelf::Archive), shelf(archive));
+    let of_ada = [(0, 9, "Morning light"), (4, 21, "Above the clouds"), (8, 36, "The harbour at six"), (10, 52, "Blue hour"), (13, 80, "")];
+    let of_ada = of_ada.into_iter().enumerate().map(|(at, (seed, days, caption))| kept(-1 - at as i32, days, seed, caption, 0, true)).collect();
+    store.shelves.insert((PeerId::user(ADA), Shelf::Profile), shelf(of_ada));
+    if let Some(chat) = store.chats.get_mut(&PeerId::user(ADA)) {
+        chat.kept_stories = true;
+    }
     store.list_complete = true;
 }
+
+/// A folder that somebody shared: its name and its chats, none of which is joined.
+pub fn shared_folder() -> (&'static str, Vec<PeerId>) {
+    ("Design", vec![PeerId::channel(2012), PeerId::channel(2014)])
+}
+
+/// What is put into that folder later.
+pub const SHARED_LATER: PeerId = PeerId::channel(2013);
 
 /// The translations of the messages of the demo that are not in English.
 pub fn translation(text: &str) -> Option<&'static str> {
@@ -1156,6 +1246,15 @@ pub fn translation(text: &str) -> Option<&'static str> {
         ("Die Hütte", "The hut is booked. Please bring warm clothes, it gets **cold** at night."),
     ];
     KNOWN.iter().find(|(start, _)| text.starts_with(start)).map(|(_, translated)| *translated)
+}
+
+/// What is said in the voice and video messages of the demo.
+pub fn spoken(document: i64) -> &'static str {
+    match document {
+        6010 => "Hi all, I walked the whole route today. The snow is gone below the lake, so light shoes are fine until the second hut.",
+        6030 => "I have the tickets, see you at the station.",
+        _ => "Good morning from the terrace, the coffee is ready.",
+    }
 }
 
 /// What the demo knows about a link.
@@ -1299,6 +1398,7 @@ pub fn new_story(store: &Store, now: i64) -> (PeerId, Story) {
         media: Some(Media::Photo(photo(11, 360, 640))),
         seen: false,
         loaded: true,
+        kept: false,
         views: 0,
         reactions: 0,
     };
@@ -1397,7 +1497,7 @@ mod tests {
         }
         // Nobody has to join for a comment, but the group itself is for its members.
         let group = &store.chats[&TALK];
-        assert!(group.can_send_in(Some(1000)) && !group.can_send());
+        assert!(group.can_send_in(ThreadKey::part(group.id, Some(1000))) && !group.can_send());
         assert!(!store.chat_list(FOLDER_ALL, NOW).contains(&TALK));
     }
 

@@ -267,7 +267,7 @@ fn a_muted_topic_is_asked_for_first() {
     assert_eq!(scene.board.texts().len(), 1, "each topic has one");
     scene.board.press(Some("Mute for 1 hour"), "");
     assert!(scene.board.texts().is_empty());
-    let key = ThreadKey { peer: PeerId::channel(TEAM), topic: Some(3) };
+    let key = ThreadKey::part(PeerId::channel(TEAM), Some(3));
     let store = scene.bench.client.store.borrow();
     assert!(store.is_muted_in(key, time::now()) && !store.chats[&key.peer].is_muted(time::now()));
 }

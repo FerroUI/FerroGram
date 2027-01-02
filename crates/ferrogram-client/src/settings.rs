@@ -91,6 +91,8 @@ pub struct Settings {
     pub chats_width: f64,
     pub info_width: f64,
     pub voice_rate: f64,
+    /// Saved Messages are shown by the chats they come from.
+    pub saved_by_chat: bool,
     /// The language messages are translated to.
     pub translate_to: String,
 }
@@ -131,6 +133,7 @@ impl Default for Settings {
             chats_width: 340.0,
             info_width: 340.0,
             voice_rate: 1.0,
+            saved_by_chat: false,
             translate_to: "en".into(),
         }
     }

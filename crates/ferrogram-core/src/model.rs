@@ -87,16 +87,31 @@ impl MessageId {
     }
 }
 
-/// A chat, or one topic of a forum.
+/// A chat, one topic of a forum, or what was saved from one chat.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ThreadKey {
     pub peer: PeerId,
     pub topic: Option<i32>,
+    /// In Saved Messages: only what was saved from this chat.
+    pub from: Option<PeerId>,
 }
 
 impl ThreadKey {
     pub fn chat(peer: PeerId) -> Self {
-        Self { peer, topic: None }
+        Self { peer, topic: None, from: None }
+    }
+
+    pub fn part(peer: PeerId, topic: Option<i32>) -> Self {
+        Self { peer, topic, from: None }
+    }
+
+    pub fn saved(me: PeerId, from: PeerId) -> Self {
+        Self { peer: me, topic: None, from: Some(from) }
+    }
+
+    /// It is a part of a chat, and something lies above it.
+    pub fn is_part(self) -> bool {
+        self.topic.is_some() || self.from.is_some()
     }
 }
 
@@ -203,6 +218,27 @@ pub enum DocumentKind {
     Sticker { emoji: String, set_id: i64, set_hash: i64, format: StickerFormat },
     Voice { waveform: Rc<[u8]> },
     Audio { title: String, performer: String },
+}
+
+/// The channels or bots that are like another one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Similar {
+    pub list: Vec<PeerId>,
+    /// How many more there are for Premium.
+    pub hidden: i32,
+}
+
+/// What is said in a voice or video message, written out by the server.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Spoken {
+    /// The number of the text, or 0 while it is asked for.
+    pub id: i64,
+    pub text: String,
+    /// More of it will come.
+    pub pending: bool,
+    pub shown: bool,
+    /// The user told whether it was right.
+    pub rated: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -668,6 +704,8 @@ pub struct Reaction {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ButtonAction {
+    /// Starts the game of the message.
+    Game,
     Url(String),
     Callback(Vec<u8>),
     SwitchInline { query: String, same_chat: bool },
@@ -738,6 +776,8 @@ pub struct Message {
     pub reply: Option<ReplyInfo>,
     pub forward: Option<ForwardInfo>,
     pub via_bot: String,
+    /// The chat a saved message comes from.
+    pub saved_from: Option<PeerId>,
     /// The album the message belongs to.
     pub album: Option<i64>,
     pub reactions: Vec<Reaction>,
@@ -783,6 +823,7 @@ impl Message {
             reply: None,
             forward: None,
             via_bot: String::new(),
+            saved_from: None,
             album: None,
             reactions: Vec::new(),
             new_reaction: false,
@@ -802,7 +843,7 @@ impl Message {
 
     /// The thread the message is in.
     pub fn key(&self) -> ThreadKey {
-        ThreadKey { peer: self.peer, topic: self.topic }
+        ThreadKey::part(self.peer, self.topic)
     }
 
     /// A voice message or a round video, which is heard rather than read.
@@ -1147,6 +1188,11 @@ pub struct Chat {
 
     // What the full information adds.
     pub full_loaded: bool,
+    /// There are stories on the profile.
+    pub kept_stories: bool,
+    /// The server counts for it, in the data centre with this number.
+    pub has_stats: bool,
+    pub stats_dc: i32,
     pub about: String,
     pub invite_link: String,
     /// How many people ask to join.
@@ -1259,6 +1305,9 @@ impl Chat {
             member_count: 0,
             online_count: 0,
             full_loaded: false,
+            kept_stories: false,
+            has_stats: false,
+            stats_dc: 0,
             about: String::new(),
             invite_link: String::new(),
             join_requests: 0,
@@ -1319,13 +1368,17 @@ impl Chat {
 
     /// Whether the user may write here.
     pub fn can_send(&self) -> bool {
-        self.can_send_in(None)
+        self.can_send_in(ThreadKey::chat(self.id))
     }
 
     /// Whether the user may write in this part of the chat. The comments of a post are open to
     /// people who are no members of the group, unless the group asks them to join.
-    pub fn can_send_in(&self, topic: Option<i32>) -> bool {
-        let comments = self.kind == ChatKind::Supergroup && !self.forum && topic.is_some();
+    pub fn can_send_in(&self, key: ThreadKey) -> bool {
+        // New notes belong to the user, and not to a chat that something was saved from.
+        if key.from.is_some_and(|from| from != key.peer) {
+            return false;
+        }
+        let comments = self.kind == ChatKind::Supergroup && !self.forum && key.topic.is_some();
         if self.left && self.kind != ChatKind::Private && !(comments && !self.join_to_send) {
             return false;
         }
@@ -1397,6 +1450,40 @@ pub struct Folder {
     pub pinned: Vec<PeerId>,
     pub include: Vec<PeerId>,
     pub exclude: Vec<PeerId>,
+    /// It is shared by a link, or came by one.
+    pub shared: bool,
+    /// The links are those of the user.
+    pub has_links: bool,
+}
+
+impl Folder {
+    /// Only chosen chats can be shared, and not rules about which chats belong to the folder.
+    pub fn can_be_shared(&self) -> bool {
+        let kinds = self.contacts || self.non_contacts || self.groups || self.channels || self.bots;
+        let rules = self.exclude_muted || self.exclude_read || self.exclude_archived || !self.exclude.is_empty();
+        !kinds && !rules
+    }
+}
+
+/// A link by which others can add a folder.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FolderLink {
+    pub title: String,
+    pub url: String,
+    pub peers: Vec<PeerId>,
+}
+
+/// The switches of privacy that hold for all chats.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GlobalPrivacy {
+    /// New chats with strangers are muted and archived.
+    pub archive_new: bool,
+    /// Archived chats stay in the archive when something new comes, even when they are not muted.
+    pub keep_unmuted: bool,
+    /// The same for chats that are in a folder.
+    pub keep_in_folders: bool,
+    /// Others do not see when their messages were read.
+    pub hide_read: bool,
 }
 
 /// The folder of every chat, and the one of the archive.
@@ -1550,7 +1637,7 @@ impl Audience {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Story {
     pub id: i32,
     pub date: i64,
@@ -1560,6 +1647,8 @@ pub struct Story {
     pub seen: bool,
     /// The list names some stories only by their numbers. Their content comes when they are opened.
     pub loaded: bool,
+    /// It stays on the profile after its time.
+    pub kept: bool,
     pub views: i32,
     pub reactions: i32,
 }

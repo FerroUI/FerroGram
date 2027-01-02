@@ -206,6 +206,7 @@ impl Client {
                 Ok(value) => {
                     client.apply_updates(&value);
                     client.refresh_chat(peer);
+                    client.joined_channel(peer);
                 }
                 Err(error) => {
                     client.change(Part::CHATS, |store| {
@@ -218,6 +219,8 @@ impl Client {
                     client.complain(explain(&error));
                 }
             });
+        } else {
+            self.joined_channel(peer);
         }
     }
 
@@ -256,24 +259,31 @@ impl Client {
         }
         let value = {
             let peers = |list: &[PeerId]| list.iter().map(|&peer| self.input_peer(peer)).collect::<Vec<Tl>>();
-            tl("dialogFilter")
+            let name = if folder.shared { "dialogFilterChatlist" } else { "dialogFilter" };
+            let value = tl(name)
                 .arg("id", folder.id)
                 .arg(
                     "title",
                     tl("textWithEntities").arg("text", folder.title.trim()).arg("entities", Vec::<Tl>::new()),
                 )
                 .arg("emoticon", (!folder.emoji.is_empty()).then(|| folder.emoji.clone()))
-                .flag("contacts", folder.contacts)
-                .flag("non_contacts", folder.non_contacts)
-                .flag("groups", folder.groups)
-                .flag("broadcasts", folder.channels)
-                .flag("bots", folder.bots)
-                .flag("exclude_muted", folder.exclude_muted)
-                .flag("exclude_read", folder.exclude_read)
-                .flag("exclude_archived", folder.exclude_archived)
                 .arg("pinned_peers", peers(&folder.pinned))
-                .arg("include_peers", peers(&folder.include))
-                .arg("exclude_peers", peers(&folder.exclude))
+                .arg("include_peers", peers(&folder.include));
+            // A shared folder is a list of chats and has no rules.
+            if folder.shared {
+                value.flag("has_my_invites", folder.has_links)
+            } else {
+                value
+                    .flag("contacts", folder.contacts)
+                    .flag("non_contacts", folder.non_contacts)
+                    .flag("groups", folder.groups)
+                    .flag("broadcasts", folder.channels)
+                    .flag("bots", folder.bots)
+                    .flag("exclude_muted", folder.exclude_muted)
+                    .flag("exclude_read", folder.exclude_read)
+                    .flag("exclude_archived", folder.exclude_archived)
+                    .arg("exclude_peers", peers(&folder.exclude))
+            }
         };
         let id = folder.id;
         self.change(Part::ACCOUNT.and(Part::CHATS), |store| {
@@ -429,7 +439,7 @@ impl Client {
             let Some((peer, topic)) = messages.first().and_then(|first| Some((first.peer, first.id.server_id()?))) else {
                 return;
             };
-            let key = ThreadKey { peer, topic: Some(topic) };
+            let key = ThreadKey::part(peer, Some(topic));
             // The group holds a copy of the post. It is shown as the post itself, above its comments.
             let posts = messages.into_iter().map(|message| MessageRef::new(Message { forward: None, ..message })).collect();
             let read = object.int("read_inbox_max_id").unwrap_or(0);
@@ -887,6 +897,7 @@ impl Client {
                     chat.bar = bar;
                 }
                 chat.full_loaded = true;
+                chat.kept_stories = full.flag("stories_pinned_available");
             }
             store.settle_mutes();
         });
@@ -920,6 +931,9 @@ impl Client {
                 chat.members = members;
             }
             chat.full_loaded = true;
+            chat.kept_stories = full.flag("stories_pinned_available");
+            chat.has_stats = full.flag("can_view_stats");
+            chat.stats_dc = full.int("stats_dc").unwrap_or(0);
             store.settle_mutes();
         });
         self.load_send_as(peer);

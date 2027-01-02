@@ -7,12 +7,14 @@ use crate::composer::Composer;
 use crate::invites::RequestsBar;
 use crate::message_list::MessageList;
 use crate::notifications::{mute_entry, open_beside, place_of};
+use crate::similar::SimilarBar;
 use crate::sponsored::SponsoredBar;
 use crate::suggestions::SuggestionBar;
 use crate::swipe::SwipeArea;
 use ferrogram_client::SearchResult;
 use ferrogram_controls::reading::room;
 use ferrogram_controls::Wallpaper;
+use ferrogram_core::ReactionKind;
 use ferroui_controls::shapes::Ellipse;
 use std::time::Duration;
 
@@ -28,7 +30,7 @@ pub fn ChatView(thread: ThreadKey) -> Element {
                     key: thread,
                     names: chat.is_group(),
                     broadcast: chat.is_broadcast(),
-                    can_send: chat.can_send_in(thread.topic),
+                    can_send: chat.can_send_in(thread),
                     can_pin: chat.can_pin(),
                     can_delete: chat.can_delete_of_others(),
                     protected: chat.protected,
@@ -55,6 +57,8 @@ pub fn ChatView(thread: ThreadKey) -> Element {
     };
     let look = ChatLook { most, phone, ..look };
     let topics = forum && !as_list;
+    let own = client().read(Part::ACCOUNT, |store| store.self_peer()) == peer;
+    let by_chat = own && thread.from.is_none() && client().settings.with(|settings| settings.saved_by_chat);
     rsx! {
         Grid {
             row_definitions: "Auto,Auto,Auto,*,Auto",
@@ -63,22 +67,25 @@ pub fn ChatView(thread: ThreadKey) -> Element {
             with(move |view| crate::taking::takes_drops(view, thread)),
             ChatHead { thread, look }
             Decorator { Grid.row: 1, SearchBar { thread } }
-            if !topics {
+            if !topics && !by_chat {
                 StackPanel {
                     Grid.row: 2,
-                    if thread.topic.is_none() {
+                    if !thread.is_part() {
                         SuggestionBar { peer }
                     }
                     PinnedBar { peer, thread }
                     RequestsBar { peer }
                     SponsoredBar { peer }
+                    SimilarBar { peer }
                 }
             }
             Grid {
                 Grid.row: 3,
                 clip_to_bounds: true,
                 Wallpaper { theme: theme() }
-                if topics {
+                if by_chat {
+                    crate::saved::SavedList { me: peer }
+                } else if topics {
                     TopicList { peer }
                 } else {
                     Decorator {
@@ -92,7 +99,7 @@ pub fn ChatView(thread: ThreadKey) -> Element {
                     }
                 }
             }
-            if !topics {
+            if !topics && !by_chat {
                 Decorator { Grid.row: 4, Composer { thread } }
                 Decorator { Grid.row: 1, Grid.row_span: 4, crate::taking::DropPlaces { thread } }
             }
@@ -133,6 +140,9 @@ fn TitleHead(thread: ThreadKey) -> Element {
             let chat = store.chats.get(&peer)?;
             let name = store.title(peer);
             let topic = chat.topics.iter().find(|topic| Some(topic.id) == thread.topic);
+            if let Some(from) = thread.from {
+                return Some((store.saved_title(from), "Saved Messages".to_string(), false, None, (false, None), false, false));
+            }
             let (title, (status, lively), dot) = match (topic, thread.topic) {
                 (Some(topic), _) => (topic.title.clone(), (name, false), Some(topic.color)),
                 (None, Some(_)) => ("Comments".to_string(), (name, false), None),
@@ -161,7 +171,7 @@ fn TitleHead(thread: ThreadKey) -> Element {
         Grid {
             column_definitions: "Auto,*,Auto",
             margin: (8.0, 0.0),
-            if phone || thread.topic.is_some() {
+            if phone || thread.is_part() {
                 IconButton { icon: icons::BACK, tip: "Back", size: 40.0, press: back }
             } else if chats_hidden {
                 IconButton { icon: icons::PANEL_LEFT, tip: "Show chats", size: 40.0, press: act(|| ui().toggle_chats()) }
@@ -183,7 +193,7 @@ fn TitleHead(thread: ThreadKey) -> Element {
                                 let key = if phone { "chat" } else { "profile" };
                                 motion::lands(face, format!("{key}:{}", peer.0), None);
                             }),
-                            PeerFace { peer, size: 38.0 }
+                            PeerFace { peer: thread.from.unwrap_or(peer), size: 38.0 }
                         }
                     }
                     StackPanel {
@@ -260,10 +270,20 @@ fn head_menu(thread: ThreadKey) -> Vec<Entry> {
             chat.creator || chat.admin.is_some(),
         )
     };
+    if let Some(from) = thread.from {
+        let pinned = client().store.borrow().saved_chats.iter().any(|chat| chat.peer == from && chat.pinned);
+        return crate::saved::saved_menu(peer, from, pinned);
+    }
     let mut entries = vec![entry(icons::INFO, if group { "Information" } else { "Profile" }, move || ui().show_person(peer))];
     if !own {
         let place = place_of(thread);
         entries.push(mute_entry(place, move || open_beside(place)));
+    }
+    if own {
+        let by_chat = client().settings.with_untracked(|settings| settings.saved_by_chat);
+        entries.push(entry(if by_chat { icons::CHAT } else { icons::MENU }, if by_chat { "View as messages" } else { "View as chats" }, move || {
+            client().set(|settings| settings.saved_by_chat = !by_chat);
+        }));
     }
     entries.push(entry(icons::CLOCK, "Jump to date", move || ui().show(Dialog::JumpToDate(thread))));
     if pinned > 0 {
@@ -385,7 +405,9 @@ fn PinnedBar(peer: PeerId, thread: ThreadKey) -> Element {
     let pinned = use_memo(move || {
         client().read(Part::CHATS, |store| {
             let Some(chat) = store.chats.get(&peer) else { return (Vec::new(), false) };
-            let list = chat.pinned_messages.iter().filter(|message| thread.topic.is_none() || message.topic == thread.topic);
+            let list = chat.pinned_messages.iter().filter(|message| {
+                (thread.topic.is_none() || message.topic == thread.topic) && (thread.from.is_none() || message.saved_from == thread.from)
+            });
             (list.cloned().collect::<Vec<_>>(), chat.can_pin())
         })
     });
@@ -483,7 +505,10 @@ fn OpenSearch(thread: ThreadKey) -> Element {
     let found = use_signal(|| SearchResult { loading: true, ..SearchResult::default() });
     let at = use_signal(|| 0_usize);
     let turn = use_hook(|| {
-        on_cleanup(|| ui().found.set(String::new()));
+        on_cleanup(|| {
+            ui().found.set(String::new());
+            ui().tagged.set(None);
+        });
         Rc::new(std::cell::Cell::new(0_u32))
     });
     let go = move |index: usize| {
@@ -494,7 +519,12 @@ fn OpenSearch(thread: ThreadKey) -> Element {
         }
     };
     let turn = turn.clone();
-    use_effect_with(query.get(), move |text: &String| {
+    let own = use_hook(move || thread.peer == PeerId::user(client().me()));
+    let tag = ui().tagged.get();
+    let older_tag = tag.clone();
+    let has_tag = tag.is_some();
+    use_effect_with((query.get(), tag), move |(text, tag): &(String, Option<ReactionKind>)| {
+        let tag = tag.clone();
         let text = text.trim().to_string();
         found.update(|found| found.loading = true);
         turn.set(turn.get() + 1);
@@ -504,10 +534,10 @@ fn OpenSearch(thread: ThreadKey) -> Element {
                 return;
             }
             ui().found.set(if text.chars().count() > 1 { text.clone() } else { String::new() });
-            if text.is_empty() {
+            if text.is_empty() && tag.is_none() {
                 return found.set(SearchResult::default());
             }
-            client().search_chat(thread, &text, None, move |result| {
+            client().search_chat(thread, &text, tag.as_ref(), None, move |result| {
                 if turn.get() == mine && found.is_alive() {
                     found.set(SearchResult { loading: false, ..result });
                     go(0);
@@ -516,24 +546,24 @@ fn OpenSearch(thread: ThreadKey) -> Element {
         });
     });
     // More results come when the last known one is reached.
-    let older = move || {
+    let older = act(move || {
         let (next, count, total) = (at.get_untracked() + 1, found.with_untracked(|found| found.messages.len()), found.with_untracked(|found| found.total));
         if next < count {
             return go(next);
         }
         if (count as i32) < total {
             let last = found.with_untracked(|found| found.messages.last().map(|message| message.id));
-            client().search_chat(thread, query.get_untracked().trim(), last, move |result| {
+            client().search_chat(thread, query.get_untracked().trim(), older_tag.as_ref(), last, move |result| {
                 if found.is_alive() {
                     found.update(|found| found.messages.extend(result.messages));
                     go(next);
                 }
             });
         }
-    };
+    });
     let (count, total) = found.with(|found| (found.messages.len(), found.total));
     let waits = found.with(|found| found.loading) && count == 0;
-    let text = match (waits || query.with(|query| query.trim().is_empty()), count) {
+    let text = match (waits || !has_tag && query.with(|query| query.trim().is_empty()), count) {
         (true, _) => String::new(),
         (false, 0) => "Nothing found".to_string(),
         (false, count) => format!("{} of {}", at.get() + 1, time::grouped(total.max(count as i32))),
@@ -543,32 +573,37 @@ fn OpenSearch(thread: ThreadKey) -> Element {
             background: color(p.header_bg),
             border_brush: color(p.divider),
             border_thickness: (0.0, 0.0, 0.0, 1.0),
-            Grid {
-                column_definitions: "*,Auto,Auto",
-                height: room(48.0, &[Font::BODY]),
-                margin: (12.0, 0.0, 8.0, 0.0),
-                Decorator {
-                    max_width: 460.0,
-                    vertical_alignment: VerticalAlignment::Center,
-                    SearchField { value: query, hint: "Search in this chat", focus: true, enter: Some(act(older)) }
-                }
-                { line(text, Font::CAPTION, p.text_secondary).grid_column(1).margin((12.0, 0.0)) }
-                StackPanel {
-                    Grid.column: 2,
-                    orientation: Orientation::Horizontal,
-                    IconButton { icon: icons::UP, tip: "Older", enabled: count > 0, press: act(older) }
-                    IconButton {
-                        icon: icons::DOWN,
-                        tip: "Newer",
-                        enabled: at.get() > 0,
-                        press: act(move || {
-                            if let Some(before) = at.get_untracked().checked_sub(1) {
-                                go(before);
-                            }
-                        }),
+            StackPanel {
+                Grid {
+                    column_definitions: "*,Auto,Auto",
+                    height: room(48.0, &[Font::BODY]),
+                    margin: (12.0, 0.0, 8.0, 0.0),
+                    Decorator {
+                        max_width: 460.0,
+                        vertical_alignment: VerticalAlignment::Center,
+                        SearchField { value: query, hint: "Search in this chat", focus: true, enter: Some(older.clone()) }
                     }
-                    IconButton { icon: icons::CLOCK, tip: "Jump to date", press: act(move || ui().show(Dialog::JumpToDate(thread))) }
-                    IconButton { icon: icons::CLOSE, tip: "Close search", press: act(|| ui().searching.set(None)) }
+                    { line(text, Font::CAPTION, p.text_secondary).grid_column(1).margin((12.0, 0.0)) }
+                    StackPanel {
+                        Grid.column: 2,
+                        orientation: Orientation::Horizontal,
+                        IconButton { icon: icons::UP, tip: "Older", enabled: count > 0, press: older }
+                        IconButton {
+                            icon: icons::DOWN,
+                            tip: "Newer",
+                            enabled: at.get() > 0,
+                            press: act(move || {
+                                if let Some(before) = at.get_untracked().checked_sub(1) {
+                                    go(before);
+                                }
+                            }),
+                        }
+                        IconButton { icon: icons::CLOCK, tip: "Jump to date", press: act(move || ui().show(Dialog::JumpToDate(thread))) }
+                        IconButton { icon: icons::CLOSE, tip: "Close search", press: act(|| ui().searching.set(None)) }
+                    }
+                }
+                if own {
+                    crate::saved::TagRow {}
                 }
             }
         }
@@ -621,7 +656,7 @@ fn TopicList(peer: PeerId) -> Element {
                     class: "row",
                     height: room(64.0, &[Font::BODY, Font::CAPTION]),
                     corner_radius: Radius::SURFACE,
-                    on_click: move |_| ui().open_chat(ThreadKey { peer, topic: Some(id) }),
+                    on_click: move |_| ui().open_chat(ThreadKey::part(peer, Some(id))),
                     Grid {
                         column_definitions: "Auto,*,Auto",
                         margin: (12.0, 0.0),

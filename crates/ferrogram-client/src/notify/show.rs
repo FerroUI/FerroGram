@@ -181,7 +181,7 @@ impl Client {
                 let button = AppNotificationButton::new(content).set_activation_type(AppNotificationActivationType::Background);
                 arguments(what).into_iter().fold(button, |button, (name, value)| button.add_argument(name, value))
             };
-            let writes = self.store.borrow().chats.get(&key.peer).is_some_and(|chat| chat.can_send_in(key.topic));
+            let writes = self.store.borrow().chats.get(&key.peer).is_some_and(|chat| chat.can_send_in(key));
             if ANSWERS && writes {
                 builder = builder.add_text_box(ANSWER, "Write a message", "").add_button(button("Reply", "answer").set_input_id(ANSWER));
             }

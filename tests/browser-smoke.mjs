@@ -2,6 +2,9 @@
 // every part of the interface works with the demo workspace, on a desktop, a tablet and a phone.
 //
 //   node tests/browser-smoke.mjs <site directory> [directory for screenshots]
+//
+// FERROGRAM_ONLY="a sticker,the shortcuts" runs only the parts with these words in their names, and
+// FERROGRAM_SLOW=4 slows the processor down.
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -60,6 +63,14 @@ const until = async (what, holds, limit = 15000) => {
 };
 /** Waits until a text is on the screen. */
 const untilSeen = (text) => page.waitFor(`ferrogram.ferrogramPlace(${JSON.stringify(text)}) !== "null"`, 15000);
+/** How many frames were drawn so far. */
+const frames = async () => JSON.parse(await page.evaluate("ferrogram.ferrogramRendering()")).frames;
+/** Waits until a text was drawn as well: a slow machine draws it long after it is there, and what is not drawn takes no pointer. */
+const untilDrawn = async (text) => {
+    await untilSeen(text);
+    const before = await frames();
+    for (const end = Date.now() + 8000; Date.now() < end && await frames() < before + 3;) { await sleep(100); }
+};
 /** Presses on a text, wherever it stands. */
 const pressOn = async (text) => {
     const end = Date.now() + 15000;
@@ -152,7 +163,11 @@ const presser = async () => {
         })()` },
     }) });
 };
+// Only the parts with one of these words in their names, and what every part needs.
+const only = process.env.FERROGRAM_ONLY?.split(",");
+const always = ["starts on the sign-in, drawn by ProGPU", "the demo workspace"];
 const check = async (name, run) => {
+    if (only && !always.includes(name) && !only.some((part) => name.includes(part))) { return; }
     try {
         await run();
     } catch (error) {
@@ -328,6 +343,7 @@ try {
             await drag("drop", 900, 300);
             await until("the files in the dialog", ({ dialog, held }) => dialog && held === "");
             // The dialog takes more of them.
+            await untilDrawn("Send 2 files");
             await drag("dragEnter", 720, 450);
             await drag("dragOver", 720, 450);
             await drag("drop", 720, 450);
@@ -475,6 +491,21 @@ try {
         await page.waitFor(`!${embedded}`, 5000);
     });
 
+    await check("a game of a bot", async () => {
+        await go("chat:Build Bot", 400);
+        await pressOn("Play Sixteen Steps");
+        // Asked once for each bot, and the check before this one opened a page of the same bot.
+        await sleep(400);
+        if (!(await state()).app) { await pressOn("Open"); }
+        await until("the game opens", ({ app }) => app);
+        await page.waitFor(`${embedded}`, 20000);
+        await sleep(600);
+        await shoot("02-game");
+        await go("back");
+        await until("the game closes", ({ app }) => !app);
+        await page.waitFor(`!${embedded}`, 5000);
+    });
+
     await check("the keyboard of the application", async () => {
         await go("chat:Noah Berg", 400);
         await go("keyboard:on");
@@ -506,7 +537,6 @@ try {
 
     await check("a window where nothing moves rests", async () => {
         await go("chat:Rust Graphics", 1500);
-        const frames = async () => JSON.parse(await page.evaluate("ferrogram.ferrogramRendering()")).frames;
         // Who was written to before may still be typing an answer, which moves in the list of the chats.
         let drawn;
         for (let tries = 0; tries < 8 && !(drawn <= 6); tries += 1) {
@@ -1118,6 +1148,100 @@ try {
         // Somebody who is a contact needs neither the bar nor the card.
         await page.waitFor("ferrogram.ferrogramPlace('Add contact') === 'null' && ferrogram.ferrogramPlace('Joined Telegram') === 'null'", 15000);
         await shoot("13-contact");
+    });
+
+    await check("a voice message is shown as text", async () => {
+        await go("chat:Tatra weekend", 500);
+        await go("spoken", 300);
+        const text = "Good morning from the terrace, the coffee is ready.";
+        await untilSeen(text);
+        await shoot("15-spoken-video");
+        await go("chat:Maya Chen", 500);
+        await go("spoken", 300);
+        await untilSeen("Hide the text");
+        await shoot("15-spoken");
+        await pressOn("Hide the text");
+        await page.waitFor("ferrogram.ferrogramPlace('Hide the text') === 'null'", 15000);
+    });
+
+    await check("saved messages by their chats and tags", async () => {
+        await go("saved", 500);
+        await pressOn("Sara Lind");
+        await until("what was saved from there", ({ chat, messages }) => chat === "Sara Lind" && messages === 2);
+        await untilSeen("Messages that were saved from this chat");
+        await shoot("15-saved");
+        await pressOn("Back");
+        await until("the list", ({ chat }) => chat === "Saved Messages");
+        await pressOn("My Notes");
+        await until("the notes", ({ chat }) => chat === "My Notes");
+        const { messages } = await go("saved:messages", 400);
+        assert.ok(messages >= 7, `all of them: ${messages}`);
+        await go("tag:0", 800);
+        await untilSeen("1 of 2");
+        await shoot("15-tags");
+        await pressOn("Close search");
+        await page.waitFor("ferrogram.ferrogramPlace('1 of 2') === 'null'", 15000);
+    });
+
+    await check("channels that are like one that is joined", async () => {
+        await go("chat:FerroUI News", 400);
+        await go("similar", 600);
+        await shoot("15-similar");
+        await pressOn("Rust in Practice");
+        await until("the other channel", ({ chat }) => chat === "Rust in Practice");
+        await pressOn("Join");
+        await go("close", 400);
+        await untilSeen("Similar channels");
+        await shoot("15-joined");
+        await pressOn("Hide");
+        await page.waitFor("ferrogram.ferrogramPlace('Letters and Layout') === 'null'", 15000);
+    });
+
+    await check("stories that stay on a profile", async () => {
+        await go("chat:Ada Lovett", 400);
+        await go("stories", 700);
+        await shoot("16-stories");
+        await go("story-kept:1", 900);
+        await untilSeen("Above the clouds");
+        await shoot("16-story");
+        await go("back", 600);
+        assert.equal((await state()).story, false, "the story is closed");
+        await go("settings:Stories", 600);
+        await pressOn("Archive");
+        await shoot("16-archive");
+    });
+
+    await check("a folder that is shared by a link", async () => {
+        await go("edit-folder:2", 500);
+        await pressOn("New link");
+        await untilSeen("Share folder");
+        await shoot("16-share-folder");
+        await pressOn("Create link");
+        await until("the link is there", ({ dialog }) => dialog === false);
+        await go("follow:https://t.me/addlist/DesignFolder", 500);
+        await shoot("16-folder-link");
+        await pressOn("Add folder");
+        const { folders } = await until("the folder is there", ({ dialog }) => dialog === false);
+        assert.ok(folders >= 4, `the folders: ${folders}`);
+        await go("folder:5", 400);
+        await untilSeen("1 new chat in this folder");
+        await shoot("16-folder-news");
+        await pressOn("Join");
+        await untilSeen("Open Source Weekly");
+        await go("folder:0", 300);
+    });
+
+    await check("the statistics of a channel, of a day and of a post", async () => {
+        await go("chat:FerroUI News", 400);
+        await go("statistics", 900);
+        await untilSeen("Overview");
+        await shoot("17-statistics");
+        await pressOn("3 months");
+        await shoot("17-three-months");
+        await go("statistics:0", 900);
+        await untilSeen("Views and shares");
+        await shoot("17-post");
+        await go("close", 400);
     });
 
     await check("a photo is changed before it is sent", async () => {

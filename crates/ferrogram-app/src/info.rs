@@ -35,9 +35,12 @@ pub fn InfoPanel() -> Element {
         RightPage::Permissions(peer) => rsx! { PermissionsPage { key: format!("p{}", peer.0), peer } },
         RightPage::Reactions(peer) => rsx! { ReactionsPage { key: format!("h{}", peer.0), peer } },
         RightPage::Links(peer) => rsx! { LinksPage { key: format!("l{}", peer.0), peer } },
+        RightPage::Stories(peer) => rsx! { crate::kept_stories::StoriesPage { key: format!("k{}", peer.0), peer } },
+        RightPage::Similar(peer) => rsx! { crate::similar::SimilarPage { key: format!("v{}", peer.0), peer } },
+        RightPage::Statistics(of) => rsx! { crate::statistics::StatisticsPage { key: format!("t{of:?}"), of } },
         RightPage::Requests(peer) => rsx! { RequestsPage { key: format!("r{}", peer.0), peer } },
         RightPage::Notify(peer, topic) => {
-            let place = NotifyPlace::of(ThreadKey { peer, topic });
+            let place = NotifyPlace::of(ThreadKey::part(peer, topic));
             rsx! { PlacePage { key: format!("n{place:?}"), place } }
         }
         RightPage::Member(peer, user) => rsx! { MemberPage { key: format!("u{}:{user}", peer.0), peer, user } },
@@ -45,7 +48,7 @@ pub fn InfoPanel() -> Element {
     rsx! { Decorator { node_ref(holder), { content } } }
 }
 
-fn back() -> Option<Act> {
+pub fn back() -> Option<Act> {
     Some(act(|| ui().pop_right()))
 }
 
@@ -83,6 +86,9 @@ struct Profile {
     scam: bool,
     /// A bot with a page of its own.
     page: bool,
+    /// There are stories that stay.
+    stories: bool,
+    has_stats: bool,
 }
 
 fn profile(store: &Store, peer: PeerId, now: i64) -> Profile {
@@ -109,6 +115,8 @@ fn profile(store: &Store, peer: PeerId, now: i64) -> Profile {
     profile.notices = state_words(&store.notify_in(NotifyPlace::Chat(peer)), now);
     if let Some(chat) = store.chats.get(&peer) {
         profile.muted = chat.is_muted(now);
+        profile.stories = chat.kept_stories;
+        profile.has_stats = chat.has_stats;
         profile.auto_delete = chat.auto_delete;
         if !profile.user {
             (profile.status, profile.lively) = store.status_line(chat, now);
@@ -395,7 +403,10 @@ fn InfoPage(peer: PeerId, depth: usize) -> Element {
                         }
                     }
                 }
-                SharedRows { peer }
+                SharedRows { peer, stories: shown.stories }
+                if shown.broadcast || shown.bot {
+                    crate::similar::SimilarRow { peer, bot: shown.bot }
+                }
                 if shown.group || (shown.broadcast && can_edit) {
                     Card {
                         StackPanel {
@@ -417,6 +428,11 @@ fn InfoPage(peer: PeerId, depth: usize) -> Element {
                                 }
                             }
                         }
+                    }
+                }
+                if shown.has_stats {
+                    Card {
+                        LinkRow { icon: icons::POLL, title: "Statistics", leads: true, press: act(move || ui().push_right(RightPage::Statistics(StatsOf::Chat(peer)))) }
                     }
                 }
                 if let Some(linked) = linked {
@@ -539,10 +555,13 @@ fn kind_icon(kind: MediaKind) -> &'static str {
 }
 
 #[component(rerender)]
-fn SharedRows(peer: PeerId) -> Element {
+fn SharedRows(peer: PeerId, stories: bool) -> Element {
     rsx! {
         Card {
             StackPanel {
+                if stories {
+                    LinkRow { icon: icons::CAMERA, title: "Stories", leads: true, press: act(move || ui().push_right(RightPage::Stories(peer))) }
+                }
                 for kind in MediaKind::ALL {
                     LinkRow {
                         key: kind.label(),

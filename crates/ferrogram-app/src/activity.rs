@@ -221,13 +221,14 @@ pub fn StoryDialog(file: PickedFile) -> Element {
     let caption = use_signal(String::new);
     let audience = use_signal(|| Audience::Contacts);
     let hours = use_signal(|| 24);
+    let keep = use_signal(|| false);
     let now = audience.get();
     let picture = file.mime.starts_with("image/").then(|| PictureKey::new(&Blob(file.bytes.clone()), 640));
     let name = file.name.clone();
     let size = time::file_size(file.bytes.len() as i64);
     let post = act(move || {
         close();
-        client().post_story(file.clone(), caption.get_untracked().trim(), audience.get_untracked(), hours.get_untracked());
+        client().post_story(file.clone(), caption.get_untracked().trim(), audience.get_untracked(), hours.get_untracked(), keep.get_untracked());
     });
     let whom: Vec<Element> = Audience::ALL
         .into_iter()
@@ -284,6 +285,9 @@ pub fn StoryDialog(file: PickedFile) -> Element {
                 }
                 Field { value: caption, hint: "Add a caption", tall: true, most: 2048 }
                 Card { title: "Who can see it", StackPanel { { in_order(whom) } } }
+                Card {
+                    SwitchRow { title: "Keep on my profile", below: "It stays there after its time", on: keep.get(), change: Rc::new(move |on| keep.set(on)) as Rc<dyn Fn(bool)> }
+                }
                 StackPanel {
                     spacing: 8.0,
                     { strong("Visible for", Font::CAPTION + 0.5, p.accent_light) }

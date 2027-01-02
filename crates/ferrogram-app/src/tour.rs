@@ -71,7 +71,7 @@ pub fn go(place: &str) -> bool {
             let Some(peer) = rest.parse::<usize>().ok().and_then(|at| list.get(at).copied()) else { return false };
             ui.open_in_tab(ThreadKey::chat(peer));
         }
-        "folder" => ui.folder.set(rest.parse().unwrap_or(FOLDER_ALL)),
+        "folder" => crate::shell::open_folder(rest.parse().unwrap_or(FOLDER_ALL)),
         "search" => {
             ui.left.set(vec![LeftPage::Chats]);
             ui.query.set(rest.to_string());
@@ -103,6 +103,7 @@ pub fn go(place: &str) -> bool {
                 Section::Sessions,
                 Section::Sites,
                 Section::Stickers,
+                Section::Stories,
                 Section::Keyboard,
                 Section::Shortcuts,
                 Section::About,
@@ -111,7 +112,7 @@ pub fn go(place: &str) -> bool {
             let Some(section) = all.into_iter().find(|section| format!("{section:?}").eq_ignore_ascii_case(wanted)) else { return false };
             ui.push_left(LeftPage::Settings(section));
         }
-        "info" | "shared" | "members" | "edit" | "permissions" | "add-members" | "member" | "links" | "requests" | "reactions" => {
+        "info" | "shared" | "members" | "edit" | "permissions" | "add-members" | "member" | "links" | "requests" | "reactions" | "similar" | "statistics" => {
             let Some(key) = current else { return false };
             let peer = key.peer;
             let page = match name {
@@ -124,6 +125,13 @@ pub fn go(place: &str) -> bool {
                 "permissions" => RightPage::Permissions(peer),
                 "add-members" => RightPage::AddMembers(peer),
                 "links" => RightPage::Links(peer),
+                "similar" => RightPage::Similar(peer),
+                // `statistics`, or `statistics:0` of the first of the recent posts.
+                "statistics" => {
+                    client.load_stats(StatsOf::Chat(peer));
+                    let post = rest.parse::<usize>().ok().and_then(|at| client.store.borrow().stats.get(&StatsOf::Chat(peer))?.posts.get(at).map(|post| post.id));
+                    RightPage::Statistics(post.map_or(StatsOf::Chat(peer), |id| StatsOf::Post(peer, MessageId::server(id))))
+                }
                 "requests" => RightPage::Requests(peer),
                 "reactions" => RightPage::Reactions(peer),
                 "member" => {
@@ -196,6 +204,15 @@ pub fn go(place: &str) -> bool {
             let Some(whose) = whose else { return false };
             ui.open_story(whose, &format!("ring:{}", whose.0));
         }
+        // The stories on a profile, and one of them.
+        "stories" | "story-kept" => {
+            let Some(key) = current else { return false };
+            match rest.parse() {
+                Ok(at) => ui.open_story_at(crate::ui::StoryAt { peer: key.peer, shelf: ferrogram_core::Shelf::Profile, at }, ""),
+                _ => ui.show_right(vec![RightPage::Info(key.peer), RightPage::Stories(key.peer)]),
+            }
+        }
+        "follow" => ui.follow(rest),
         "comments" => {
             let Some(key) = current else { return false };
             let post = client.store.borrow().thread(key).and_then(|thread| {
@@ -212,6 +229,28 @@ pub fn go(place: &str) -> bool {
             let Some(id) = found else { return false };
             client.translate(key.peer, id, rest != "off");
             ui.open_message(key, id);
+        }
+        // Saved Messages by their chats, or what was saved from one of them.
+        "saved" => {
+            let me = PeerId::user(client.me());
+            client.set(|settings| settings.saved_by_chat = rest != "messages");
+            client.load_saved_chats(false);
+            let from = rest.parse::<usize>().ok().and_then(|at| client.store.borrow().saved_list().get(at).map(|chat| chat.peer));
+            ui.open_chat(from.map_or(ThreadKey::chat(me), |from| ThreadKey::saved(me, from)));
+        }
+        "tag" => {
+            let Some(key) = current else { return false };
+            let tag = client.store.borrow().saved_tags.get(rest.parse().unwrap_or(0)).map(|tag| tag.kind.clone());
+            ui.tagged.set(tag);
+            ui.searching.set(Some(key));
+        }
+        // The newest voice or video message of the chat, as text.
+        "spoken" => {
+            let Some(key) = current else { return false };
+            let found = client.store.borrow().thread(key).and_then(|thread| thread.messages.values().rev().find(|message| message.is_voice()).cloned());
+            let Some(message) = found.filter(|message| client.can_write_out(message)) else { return false };
+            client.write_out(key.peer, message.id, rest != "off");
+            ui.open_message(key, message.id);
         }
         // The photo of the dialog that sends files, as a press on its button opens it.
         "photo" => {
@@ -440,7 +479,7 @@ pub fn state() -> String {
             ("chats", store.chats.len().to_string()),
             ("folders", store.folders.len().to_string()),
             ("folder", ui.folder.get().to_string()),
-            ("chat", quoted(&key.map(|key| store.title(key.peer)).unwrap_or_default())),
+            ("chat", quoted(&key.map(|key| key.from.map_or_else(|| store.title(key.peer), |from| store.saved_title(from))).unwrap_or_default())),
             ("messages", thread.map_or(0, |thread| thread.messages.len()).to_string()),
             ("newest", quoted(newest.map(|message| message.body.text.as_str()).unwrap_or_default())),
             ("unseen", key.and_then(|key| store.chats.get(&key.peer)).map_or(0, |chat| chat.unread_mentions + chat.unread_reactions).to_string()),

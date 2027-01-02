@@ -5,6 +5,7 @@ use crate::common::*;
 use crate::notifications::mute_entry;
 use crate::people::{PeerAction, PeerRow};
 use crate::shell::FolderTabs;
+use crate::shared_folders::FolderNews;
 use crate::sponsored::SponsoredPeerRow;
 use ferrogram_client::SearchResult;
 use ferrogram_controls::reading::{room, scaled};
@@ -393,7 +394,7 @@ pub fn ChatsPage() -> Element {
     };
     rsx! {
         Grid {
-            row_definitions: "Auto,Auto,Auto,*",
+            row_definitions: "Auto,Auto,Auto,Auto,*",
             ChatsHead { title, phone }
             Decorator {
                 Grid.row: 1,
@@ -403,8 +404,11 @@ pub fn ChatsPage() -> Element {
             if phone && !has_query {
                 Decorator { Grid.row: 2, FolderTabs {} }
             }
+            if folder > 0 && !has_query {
+                Decorator { Grid.row: 3, FolderNews { folder } }
+            }
             Decorator {
-                Grid.row: 3,
+                Grid.row: 4,
                 node_ref(list),
                 if has_query {
                     SearchPage { query }

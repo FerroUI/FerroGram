@@ -263,7 +263,7 @@ impl Client {
             let message = message.clone();
             return self.learn_topic(message.peer, message.topic.unwrap_or(1), move |client| client.tell_message(&message));
         }
-        let key = ThreadKey { peer: message.peer, topic: message.topic.filter(|_| forum.is_some()) };
+        let key = ThreadKey::part(message.peer, message.topic.filter(|_| forum.is_some()));
         let line = notice::line(&self.store.borrow(), message, alert.preview);
         self.tell(Event {
             subject: Subject::Thread(key),
@@ -281,7 +281,7 @@ impl Client {
         let message = self.message(peer, id);
         let store = self.store.borrow();
         let forum = store.chats.get(&peer).is_some_and(|chat| chat.forum);
-        let key = ThreadKey { peer, topic: message.as_ref().and_then(|message| message.topic).filter(|_| forum) };
+        let key = ThreadKey::part(peer, message.as_ref().and_then(|message| message.topic).filter(|_| forum));
         let Ok(alert) = store.reaction_alert(key, from, date, self.watched(), time::now()) else { return };
         if !self.first_time(format!("reaction {peer:?} {id:?} {from:?} {kind:?}")) {
             return;
@@ -509,7 +509,7 @@ impl Client {
         let mut old = Vec::new();
         let shown: Vec<String> = self.notifier.shown.borrow().iter().map(|entry| entry.subject.tag()).collect();
         for kept in self.notifier.kept.borrow().iter().filter(|kept| kept.account == account && !shown.contains(&kept.tag)) {
-            let (key, id) = (ThreadKey { peer: PeerId(kept.peer), topic: kept.topic }, MessageId(kept.message));
+            let (key, id) = (ThreadKey::part(PeerId(kept.peer), kept.topic), MessageId(kept.message));
             let Some(chat) = store.chats.get(&key.peer) else { continue };
             let over = if kept.tag == Subject::Reaction(key, id).tag() { chat.unread_reactions == 0 } else { is_read(key, id) };
             if over {

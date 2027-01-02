@@ -129,6 +129,13 @@ row and a round button look equally firm.
 | Next and previous | The pictures pass by in the direction of the step | Show and hide | Origin |
 | Pull the viewer away | The picture follows the finger, the ground fades with the distance. Let go too early it springs back, otherwise it leaves from where it is | Spring, expression | Response |
 | Open and close a story | Out of its ring and back into it | Connected | Origin |
+| A story of a profile or of the archive | Out of its place among the others and back into it | Connected | Origin |
+| **Texts, tags and lists** | | | |
+| A voice message is written out | The text comes down below the sound, in parts as the server sends them; it goes the same way | Show and hide | Response |
+| A part of Saved Messages opens | As a chat: it comes from the right, and back from the left | Show | Origin |
+| Channels like the one that was joined | The row comes down below the header and goes up again | Show and hide | Response |
+| A shared folder has new chats | The row comes down below the folders and goes up again | Show and hide | Response |
+| A graph shows other days, or one day | The new one fades in; what was there is gone at once, for two graphs on each other cannot be read | Show | Response |
 | **Articles** | | | |
 | An article is there | It fades in and rises 8 pixels, all of it at once | Show | Response |
 | A link leads to a part of the same article | The last 40 pixels are moved, whatever the distance | Show | Origin |

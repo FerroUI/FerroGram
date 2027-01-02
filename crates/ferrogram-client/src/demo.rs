@@ -20,7 +20,7 @@ impl Client {
         self.publish_unread();
     }
 
-    fn later(&self, milliseconds: u64, action: impl FnOnce(&Client) + 'static) {
+    pub(crate) fn later(&self, milliseconds: u64, action: impl FnOnce(&Client) + 'static) {
         let weak = std::rc::Rc::downgrade(&self.rc());
         after(Duration::from_millis(milliseconds), move || {
             // The workspace may have been left meanwhile.

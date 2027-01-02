@@ -1,7 +1,7 @@
 //! What the user does with messages: reading, writing, sending files, changing and searching.
 
 use crate::convert::{self, objects, peer_of};
-use crate::host::{host, PickedFile, Recording};
+use crate::host::{PickedFile, Recording};
 use crate::updates::set_draft;
 use crate::{explain, Client, Part};
 use ferrogram_core::text::{parse_markup, utf16_len};
@@ -156,7 +156,11 @@ impl Client {
         self.load_bar(key.peer);
         if !self.is_live() {
             if !loaded {
-                self.change(Part::MESSAGES, |store| store.load(key, Vec::new(), LoadedPart::Latest { complete: true }));
+                self.change(Part::MESSAGES, |store| {
+                    let all = store.thread(ThreadKey::chat(key.peer)).filter(|_| key.from.is_some());
+                    let own = all.map(|thread| thread.messages.values().filter(|message| message.saved_from == key.from).map(|message| (*message.0).clone()).collect());
+                    store.load(key, own.unwrap_or_default(), LoadedPart::Latest { complete: true });
+                });
             }
             return;
         }
@@ -221,10 +225,7 @@ impl Client {
             drop(store);
             return done(found);
         }
-        let query = match key.topic {
-            Some(topic) => call("messages.getReplies").arg("peer", self.input_peer(key.peer)).arg("msg_id", topic),
-            None => call("messages.getHistory").arg("peer", self.input_peer(key.peer)),
-        };
+        let query = self.history_query(key);
         // One message newer than the date: the list goes back in time, so the place moves up by one.
         let query = query
             .arg("offset_id", 0)
@@ -240,6 +241,14 @@ impl Client {
         });
     }
 
+    fn history_query(&self, key: ThreadKey) -> Tl {
+        match (key.from, key.topic) {
+            (Some(from), _) => call("messages.getSavedHistory").arg("peer", self.input_peer(from)),
+            (None, Some(topic)) => call("messages.getReplies").arg("peer", self.input_peer(key.peer)).arg("msg_id", topic),
+            (None, None) => call("messages.getHistory").arg("peer", self.input_peer(key.peer)),
+        }
+    }
+
     fn load_page(
         &self,
         key: ThreadKey,
@@ -251,10 +260,7 @@ impl Client {
             return;
         }
         self.change(Part::MESSAGES, |store| store.threads.entry(key).or_default().loading = true);
-        let query = match key.topic {
-            Some(topic) => call("messages.getReplies").arg("peer", self.input_peer(key.peer)).arg("msg_id", topic),
-            None => call("messages.getHistory").arg("peer", self.input_peer(key.peer)),
-        };
+        let query = self.history_query(key);
         let query = query
             .arg("offset_id", offset)
             .arg("offset_date", 0)
@@ -494,6 +500,7 @@ impl Client {
         let me = PeerId::user(store.me);
         message.outgoing = true;
         message.topic = key.topic;
+        message.saved_from = Some(me).filter(|&me| me == key.peer);
         message.sender = Some(me);
         message.sender_name = store.peer_name(me);
         message.silent = options.silent;
@@ -1110,7 +1117,11 @@ impl Client {
         self.change(Part::MESSAGES, |store| {
             store.update_message(peer, id, |message| message.reactions = after.clone())
         });
+        let tags = peer == PeerId::user(self.me());
         if !self.is_live() {
+            if tags {
+                self.load_saved_tags();
+            }
             return;
         }
         let list: Vec<Tl> = chosen
@@ -1123,7 +1134,12 @@ impl Client {
             .arg("msg_id", id.server_id().unwrap_or(0))
             .arg("reaction", list);
         self.try_ask(query, move |client, answer| match answer {
-            Ok(value) => client.apply_updates(&value),
+            Ok(value) => {
+                client.apply_updates(&value);
+                if tags {
+                    client.load_saved_tags();
+                }
+            }
             Err(error) => {
                 client.change(Part::MESSAGES, |store| {
                     store.update_message(peer, id, |message| message.reactions = before.clone())
@@ -1289,7 +1305,7 @@ impl Client {
     // ---- Bots -------------------------------------------------------------------------------
 
     /// Presses a button that asks the bot. The answer is shown as a notice, or is a link.
-    pub fn press_callback(&self, peer: PeerId, id: MessageId, data: Vec<u8>) {
+    pub fn press_callback(&self, peer: PeerId, id: MessageId, data: Vec<u8>, follow: impl FnOnce(&str) + 'static) {
         if !self.is_live() {
             return self.demo_button(peer, &data);
         }
@@ -1297,13 +1313,13 @@ impl Client {
             .arg("peer", self.input_peer(peer))
             .arg("msg_id", id.server_id().unwrap_or(0))
             .arg("data", data);
-        self.ask(query, |client, value| {
+        self.ask(query, move |client, value| {
             let Some(answer) = value.as_obj() else { return };
             if let Some(text) = answer.str("message").filter(|text| !text.is_empty()) {
                 client.say(text);
             }
             if let Some(link) = answer.str("url") {
-                host().open_url(link);
+                follow(link);
             }
         });
     }
@@ -1391,21 +1407,25 @@ impl Client {
             .arg("hash", 0i64)
     }
 
-    /// Searches the messages of a chat, older than `before` when it is given.
+    /// Searches the messages of a chat, older than `before` when it is given. Saved ones may have a tag.
     pub fn search_chat(
         &self,
         key: ThreadKey,
         text: &str,
+        tag: Option<&ReactionKind>,
         before: Option<MessageId>,
         done: impl FnOnce(SearchResult) + 'static,
     ) {
         if !self.is_live() {
-            let messages = self.store.borrow().search_messages(Some(key.peer), text);
+            let messages = self.store.borrow().search_thread(key, text, tag);
             let total = messages.len() as i32;
             return done(SearchResult { messages, total, ..SearchResult::default() });
         }
         let before = before.and_then(|id| id.server_id()).unwrap_or(0);
-        let query = self.search_query(key.peer, key.topic, text, "inputMessagesFilterEmpty", before, 50);
+        let query = self
+            .search_query(key.peer, key.topic, text, "inputMessagesFilterEmpty", before, 50)
+            .arg("saved_peer_id", key.from.map(|from| self.input_peer(from)))
+            .arg("saved_reaction", tag.map(|tag| vec![convert::reaction_tl(tag)]));
         self.try_ask(query, move |client, answer| done(client.found_messages(answer)));
     }
 

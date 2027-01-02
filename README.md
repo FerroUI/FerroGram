@@ -20,17 +20,18 @@ The demo workspace needs no account: its people and messages are invented, and n
 
 | | |
 | :--- | :--- |
-| **Chats** | Folders, archive, pinned and muted chats, unread marks, drafts kept on all devices, search in all chats and in one |
-| **Messages** | Text with formatting and custom emoji, replies with quotes, edits, forwards, reactions, pins, links between messages, scheduled and silent messages, translation, who has read a message |
-| **Media** | Photos and albums, video, voice messages with waveform and recording, music, files, GIFs, stickers that move, favorites, a search for stickers and sets |
-| **Stories** | Watching, reactions, posting and deleting, and who has seen them |
-| **More content** | Polls and quizzes with who voted, checklists to finish together, contacts, places, dice, previews of links, also while writing |
-| **Bots** | Commands, keyboards and buttons, results in the input with `@name`, mini apps in a card over the chats |
-| **Groups and channels** | Topics, comments, members, administrators, permissions, slow mode, invite links with their own rules, requests to join, allowed reactions, signatures, discussion groups, writing in the name of a channel, recent actions, creation and editing |
+| **Chats** | Folders, also ones shared by a link, archive, pinned and muted chats, unread marks, drafts kept on all devices, search in all chats and in one, what is known about a stranger who writes |
+| **Saved Messages** | By the chats they came from, and by tags with names |
+| **Messages** | Text with formatting and custom emoji, replies with quotes, edits, forwards, reactions, pins, links between messages, scheduled and silent messages, translation, who has read a message, checks of links that hide their address |
+| **Media** | Photos and albums, video, voice messages with waveform and recording, music, files, GIFs, stickers that move, favorites, a search for stickers and sets. Photos can be cropped, turned and drawn on, voice messages shown as text, and photos, videos and voice messages sent to be seen once or for a few seconds. Files are pasted and dropped |
+| **Stories** | Watching, reactions, posting and deleting, who has seen them, the ones that stay on a profile, and the archive |
+| **More content** | Polls and quizzes with who voted, checklists to finish together, contacts, places, dice, previews of links, also while writing, articles to read in place (Instant View) |
+| **Bots** | Commands, keyboards and buttons, results in the input with `@name`, mini apps and games in a card over the chats |
+| **Groups and channels** | Topics, comments, members, administrators, permissions, slow mode, invite links with their own rules, requests to join, allowed reactions, signatures, discussion groups, writing in the name of a channel, recent actions, creation and editing, similar channels, statistics with graphs, sponsored messages |
 | **Accounts** | Up to six on one device. One is connected, the others wait with their sessions |
 | **People** | Contacts, profiles with their photos, blocking, groups in common, reports |
 | **Notifications** | One for each chat or topic, with the picture of who wrote, answers and buttons; settings for every kind of chat, chat and topic; sounds of the account; a count on the icon |
-| **Settings** | Profile, privacy, devices, connected websites, timers, the second password, storage, appearance and animations, an on-screen keyboard, language of translations, folders, stickers |
+| **Settings** | Profile, privacy, a passcode that locks the application, devices, connected websites, timers, the second password, storage, appearance and animations, an on-screen keyboard, language of translations, folders, stickers |
 | **Previews** | Source code with colours, Markdown and PDF files open from the chat they are in |
 
 Two panels stand beside the chats: the list on the left, the details on the right. Each one is pinned, waits at
@@ -88,11 +89,16 @@ have an edge. The text follows the size that is set in Windows, and every row gr
 *Settings, Appearance* too, up to one and a half times the usual size. Where the system asks for less motion,
 nothing flies or grows.
 
+### The passcode
+
+With a passcode the accounts on the device are encrypted with it. It locks by itself after the chosen time, or at once
+with the lock beside the chats. Photos and files that were loaded stay in the cache of the device as they are.
+
 ### What it does not do
 
 - Calls, group calls and live streams.
 - Secret chats, which exist only between two devices.
-- Games and payments of bots. They are shown, and open in Telegram.
+- Payments of bots. They are shown, and open in Telegram.
 - Stickers made of video move in browsers that play them with their alpha channel. Elsewhere they are shown as
   their still picture.
 - In the browser, files above 500 MB, and notifications while no tab is open.

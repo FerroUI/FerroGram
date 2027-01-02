@@ -241,6 +241,11 @@ fn ReactionChip(peer: PeerId, id: MessageId, reaction: Reaction, outgoing: bool,
     };
     let (kind, face) = (reaction.kind.clone(), reaction.kind);
     let mark: NodeRef<ferroui_controls::Decorator> = use_hook(NodeRef::new);
+    let chip: NodeRef<ferroui_controls::Button> = use_hook(NodeRef::new);
+    let own = use_hook(move || peer == PeerId::user(client().me()));
+    let name = client().read(Part::ACCOUNT, |store| store.saved_tags.iter().find(|tag| own && tag.kind == kind).map(|tag| tag.title.clone()));
+    let text = if own { name.unwrap_or_default() } else { time::compact_count(reaction.count) };
+    let unnamed = text.is_empty();
     let last = use_hook(|| Rc::new(std::cell::Cell::new(reaction.count)));
     if last.replace(reaction.count) < reaction.count {
         if let Some(mark) = mark.get() {
@@ -256,13 +261,20 @@ fn ReactionChip(peer: PeerId, id: MessageId, reaction: Reaction, outgoing: bool,
                     motion::arrives_once(chip, Way::Joy);
                 }
             }),
+            node_ref(chip),
             on_click: move |_| {
+                // In Saved Messages it is a tag, which leads to all the messages that have it.
+                if let (true, Some(chip)) = (own, chip.get()) {
+                    return show_menu(&chip.upcast(), false, crate::saved::tag_menu(peer, id, kind.clone()));
+                }
                 crate::system::feel(ferroui_controls::HapticFeedbackType::Confirm);
                 client().react(peer, id, kind.clone());
             },
             on_context_requested: move |e| {
                 e.set_handled(true);
-                ui().show(Dialog::Reactions { peer, id });
+                if !own {
+                    ui().show(Dialog::Reactions { peer, id });
+                }
             },
             Border {
                 background: color(surface),
@@ -273,7 +285,7 @@ fn ReactionChip(peer: PeerId, id: MessageId, reaction: Reaction, outgoing: bool,
                     orientation: Orientation::Horizontal,
                     spacing: 5.0,
                     Decorator { node_ref(mark), ReactionFace { kind: face, size: 15.0, ink } }
-                    { strong(time::compact_count(reaction.count), Font::CAPTION, ink) }
+                    { strong(text, Font::CAPTION, ink).is_visible(!unnamed) }
                 }
             }
         }
@@ -296,6 +308,7 @@ fn KeyboardPart(message: MessageRef, rows: Vec<Vec<KeyboardButton>>) -> Element 
                         ButtonAction::Copy(_) => icons::COPY,
                         ButtonAction::SwitchInline { .. } => icons::FORWARD,
                         ButtonAction::WebApp { .. } => icons::DEVICES,
+                        ButtonAction::Game => icons::PLAY,
                         _ => "",
                     };
                     let (message, action) = (message.clone(), button.clone());
@@ -338,12 +351,11 @@ pub fn press_button(key: ThreadKey, message: Option<&MessageRef>, button: &Keybo
     let client = client();
     match &button.action {
         ButtonAction::Url(url) => {
-            let url = url.clone();
-            ui().ask("Open this link?", &url.clone(), "Open", false, move || ui().follow(&url));
+            crate::links::follow_hidden(url, "");
         }
         ButtonAction::Callback(data) => {
             if let Some(message) = message {
-                client.press_callback(message.peer, message.id, data.clone());
+                client.press_callback(message.peer, message.id, data.clone(), |link| crate::links::follow_hidden(link, ""));
             }
         }
         ButtonAction::SwitchInline { query, same_chat } => {
@@ -378,6 +390,11 @@ pub fn press_button(key: ThreadKey, message: Option<&MessageRef>, button: &Keybo
                 false => WebAppDoor::Message { url: url.clone() },
             };
             crate::mini_app::open_button(key.peer, bot.bare(), door);
+        }
+        ButtonAction::Game => {
+            if let Some(message) = message {
+                crate::mini_app::play(message);
+            }
         }
         ButtonAction::Buy => client.complain("Payments are not supported in this app."),
         ButtonAction::Unsupported => client.complain("This button is not supported yet."),
@@ -1126,8 +1143,13 @@ pub fn message_menu(messages: &[MessageRef], look: ChatLook) -> Vec<Entry> {
             crate::common::client().translate(from, text, !shown);
         }));
     }
+    spoken_entries(&message, protected, &mut entries);
     if let Some(link) = client.message_link(peer, id) {
         entries.push(entry(icons::LINK, "Copy link", move || crate::common::client().copy(&link, "The link")));
+    }
+    let counted = sent && message.views > 0 && client.store.borrow().chats.get(&peer).is_some_and(|chat| chat.has_stats && chat.is_broadcast());
+    if counted {
+        entries.push(entry(icons::POLL, "Statistics", move || ui().show_right(vec![RightPage::Info(peer), RightPage::Statistics(StatsOf::Post(peer, id))])));
     }
     if !protected {
         media_entries(messages, &mut entries);
@@ -1217,6 +1239,29 @@ fn share_entry(message: &MessageRef, speaker: &MessageRef, link: Option<String>)
     Some(entry(icons::OPEN, "Share...", move || {
         crate::system::share(crate::system::Shared { title: title.clone(), text: text.clone(), link: link.clone(), picture: picture.clone() });
     }))
+}
+
+/// What can be done with the words of a voice or video message.
+fn spoken_entries(message: &MessageRef, protected: bool, entries: &mut Vec<Entry>) {
+    let client = client();
+    if !client.can_write_out(message) {
+        return;
+    }
+    let (peer, id) = (message.peer, message.id);
+    let spoken = client.store.borrow().spoken.get(&(peer, id)).filter(|spoken| spoken.shown).cloned();
+    let shown = spoken.is_some();
+    entries.push(entry(icons::WORDS, if shown { "Hide the text" } else { "Show as text" }, move || {
+        crate::common::client().write_out(peer, id, !shown);
+    }));
+    let Some(spoken) = spoken.filter(|spoken| !spoken.pending && !spoken.text.is_empty()) else { return };
+    if !protected {
+        let text = spoken.text.clone();
+        entries.push(entry(icons::COPY, "Copy the text", move || crate::common::client().copy(&text, "The text")));
+    }
+    if !spoken.rated {
+        entries.push(entry(icons::LIKE, "The text is right", move || crate::common::client().rate_spoken(peer, id, true)));
+        entries.push(entry(icons::DISLIKE, "The text is wrong", move || crate::common::client().rate_spoken(peer, id, false)));
+    }
 }
 
 fn media_entries(messages: &[MessageRef], entries: &mut Vec<Entry>) {

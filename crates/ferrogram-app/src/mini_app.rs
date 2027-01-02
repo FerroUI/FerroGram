@@ -160,6 +160,8 @@ fn open_page(peer: PeerId, bot: i64, door: WebAppDoor, may_write: bool) {
             number.set(number.get() + 1);
             number.get()
         });
+        // A game says nothing until it is over.
+        let game = matches!(app.door, WebAppDoor::Game { .. });
         let app = ui.in_owner(|| {
             let plain = Ground::Theme { second: false };
             Rc::new(MiniApp {
@@ -170,7 +172,7 @@ fn open_page(peer: PeerId, bot: i64, door: WebAppDoor, may_write: bool) {
                 second: signal(FootButton::default()),
                 back: signal(false),
                 settings: signal(false),
-                ready: signal(false),
+                ready: signal(game),
                 silent: signal(false),
                 full: signal(app.full),
                 tall: signal(app.tall),
@@ -180,7 +182,7 @@ fn open_page(peer: PeerId, bot: i64, door: WebAppDoor, may_write: bool) {
                 foot: signal(plain),
                 asked: signal(None),
                 asks_to_close: Cell::new(false),
-                heard: Cell::new(false),
+                heard: Cell::new(game),
                 size: Cell::new((0.0, 0.0)),
                 app,
             })
@@ -228,6 +230,18 @@ pub fn open_link(bot: PeerId, name: Option<String>, start: String) {
         Some(name) => client().look_at_web_app(bot.bare(), &name, move |look| ask(look.wants_to_write)),
         None => ask(false),
     }
+}
+
+/// Starts the game of a message in a page of its own.
+pub fn play(message: &MessageRef) {
+    let Some(Media::Game { title, .. }) = &message.media else { return };
+    let named = (!message.via_bot.is_empty()).then(|| {
+        let client = client();
+        let store = client.store.borrow();
+        store.users.values().find(|user| user.username.eq_ignore_ascii_case(&message.via_bot)).map(|user| user.id)
+    });
+    let bot = named.flatten().or(message.sender.filter(|sender| sender.is_user()).map(PeerId::bare)).unwrap_or(message.peer.bare());
+    open_button(message.peer, bot, WebAppDoor::Game { message: message.id, title: title.clone() });
 }
 
 /// Opens the page of a button, after a question when the bot has shown none before.
@@ -599,6 +613,12 @@ impl MiniApp {
                 self.send("emoji_status_access_requested", json!({ "status": "cancelled" }));
             }
             "web_app_send_prepared_message" => self.refuse("prepared_message_failed"),
+            "share_game" | "share_score" => {
+                if let WebAppDoor::Game { message, .. } = &self.app.door {
+                    self.shrink(true);
+                    ui().show(Dialog::Forward { from: self.app.peer, messages: vec![*message] });
+                }
+            }
             "web_app_share_to_story" => client().complain("Stories of mini apps are not supported in this app."),
             _ => {}
         }
@@ -864,6 +884,7 @@ fn HeaderBar(app: Rc<MiniApp>) -> Element {
     let ground = app.header.get();
     let (ink, back) = (ground.ink(p), app.back.get());
     let bot = PeerId::user(app.app.bot);
+    let game = matches!(app.app.door, WebAppDoor::Game { .. });
     let (first, second, third) = (app.clone(), app.clone(), app.clone());
     rsx! {
         Border {
@@ -883,7 +904,7 @@ fn HeaderBar(app: Rc<MiniApp>) -> Element {
                     Grid.column: 2,
                     vertical_alignment: VerticalAlignment::Center,
                     { strong(app.app.title.clone(), Font::BODY, ink) }
-                    { line("mini app", Font::CAPTION, with_alpha(ink, 0x99)) }
+                    { line(if game { "game" } else { "mini app" }, Font::CAPTION, with_alpha(ink, 0x99)) }
                 }
                 Decorator {
                     Grid.column: 3,

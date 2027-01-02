@@ -594,6 +594,9 @@ fn folder_menu(id: i32) -> Vec<Entry> {
     })];
     if id > 0 {
         entries.push(entry(icons::EDIT, "Edit folder", move || ui().push_left(LeftPage::Folder(id))));
+        if client().store.borrow().folders.iter().any(|folder| folder.id == id && folder.can_be_shared()) {
+            entries.push(entry(icons::LINK, "Share folder", move || ui().show(Dialog::FolderLink { folder: id, url: String::new() })));
+        }
     }
     entries.push(entry(icons::PLUS, "New folder", || ui().push_left(LeftPage::Folder(0))));
     entries

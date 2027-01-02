@@ -21,6 +21,8 @@ pub enum WebAppDoor {
     Main { start: String },
     /// A page of the bot that has a name of its own.
     Named { name: String, start: String },
+    /// The game of a message. It is no mini app: it only gets the address the bot answers with.
+    Game { message: MessageId, title: String },
 }
 
 /// A page to show.
@@ -57,6 +59,7 @@ pub struct FirstLook {
 const MOST_KEPT: usize = 200_000;
 
 const DEMO_PAGE: &str = include_str!("demo_app.html");
+const DEMO_GAME: &str = include_str!("demo_game.html");
 
 impl Client {
     /// Asks for the page of a bot, signed in with this account. `colors` is the palette as JSON.
@@ -72,6 +75,20 @@ impl Client {
         let title = self.store.borrow().users.get(&bot).map(User::name).unwrap_or_else(|| "Mini app".into());
         let mut app =
             WebApp { bot, peer, title, door, page: WebAppPage::Text(DEMO_PAGE), query: None, tall: false, full: false };
+        if let WebAppDoor::Game { message, title } = &app.door {
+            app.title = title.clone();
+            if !self.is_live() {
+                app.page = WebAppPage::Text(DEMO_GAME);
+                return done(app);
+            }
+            let query = call("messages.getBotCallbackAnswer").flag("game", true).arg("peer", self.input_peer(peer)).arg("msg_id", message.server_id().unwrap_or(0));
+            return self.ask(query, move |client, value| {
+                let url = value.as_obj().and_then(|object| object.str("url")).filter(|url| url.starts_with("https://"));
+                let Some(url) = url else { return client.complain("The game did not start.") };
+                app.page = WebAppPage::Address(url.to_string());
+                done(app);
+            });
+        }
         if !self.is_live() {
             return match bot == DEMO_BOT {
                 true => done(app),
@@ -93,6 +110,7 @@ impl Client {
                 let query = call("messages.requestMainWebView").arg("peer", self.input_peer(peer)).arg("bot", user);
                 query.arg("start_param", Some(start).filter(|start| !start.is_empty()))
             }
+            WebAppDoor::Game { .. } => return,
             WebAppDoor::Named { name, start } => {
                 let named = tl("inputBotAppShortName").arg("bot_id", user).arg("short_name", name);
                 call("messages.requestAppWebView")

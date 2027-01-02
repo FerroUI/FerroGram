@@ -43,13 +43,14 @@ fn ending(store: &Store, key: ThreadKey, now: i64) -> Ending {
             return Ending::Start;
         }
     }
-    let may_write = chat.can_send_in(key.topic);
+    let may_write = chat.can_send_in(key);
     if chat.left && !key.peer.is_user() && !may_write {
         return Ending::Join;
     }
     if !may_write {
         return match chat.is_broadcast() {
             true => Ending::Reader { muted: chat.is_muted(now) },
+            false if key.from.is_some() => Ending::Closed("Messages that were saved from this chat".into()),
             false => Ending::Closed("You can't send messages in this group.".into()),
         };
     }

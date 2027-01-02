@@ -11,6 +11,7 @@ pub use ferrogram_controls::motion::{self, Way};
 pub use ferrogram_controls::{
     glyph, icons, Avatar, Face, Fit, FormattedText, Icon, Picture, PictureKey, Ring, RowMaker, Rows, Surface, TextLook,
 };
+pub use ferrogram_core::stats::StatsOf;
 pub use ferrogram_core::{
     time, AllowedReactions, Blob, Chat, ChatKind, Checklist, Document, DocumentKind, FileRef, Media, Message, MessageId, MessageRef, NameMark, PeerId,
     Store, Task, ThreadKey, User,

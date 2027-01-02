@@ -5,7 +5,10 @@
 
 use crate::model::*;
 use crate::notify::{NotifyBook, NotifyScope};
+use crate::saved::{SavedChat, SavedTag};
+use crate::shelf::{Shelf, StoryShelf};
 use crate::sponsored::{Sponsored, SponsoredList};
+use crate::stats::{Stats, StatsOf};
 use crate::time;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -54,6 +57,22 @@ pub struct Store {
     pub sponsored: HashMap<PeerId, SponsoredList>,
     /// The texts that are shown in the language of the user.
     pub translations: HashMap<(PeerId, MessageId), RichText>,
+    /// Saved Messages by the chats they come from, and whether all of these are known.
+    pub saved_chats: Vec<SavedChat>,
+    pub saved_complete: bool,
+    pub saved_tags: Vec<SavedTag>,
+    pub similar: HashMap<PeerId, Similar>,
+    pub stats: HashMap<StatsOf, Stats>,
+    /// The channel that was joined last, until what is like it was hidden.
+    pub just_joined: Option<PeerId>,
+    /// Stories that stay, by whose they are and where they are shown.
+    pub shelves: HashMap<(PeerId, Shelf), StoryShelf>,
+    pub global_privacy: GlobalPrivacy,
+    /// The links to the folders of the user, and the new chats of folders that others shared.
+    pub folder_links: HashMap<i32, Vec<FolderLink>>,
+    pub folder_news: HashMap<i32, Vec<PeerId>>,
+    /// The voice messages that were written out.
+    pub spoken: HashMap<(PeerId, MessageId), Spoken>,
     /// Every chat of the list is loaded.
     pub list_complete: bool,
     pub list_loading: bool,
@@ -213,6 +232,11 @@ impl Store {
     }
 
     /// The peer with a public name.
+    /// Whether a chat can be part of a folder that is shared: others have to be able to join it.
+    pub fn can_share_in_folder(&self, peer: PeerId) -> bool {
+        self.chats.get(&peer).is_some_and(|chat| !peer.is_user() && !chat.left && (!chat.username.is_empty() || chat.can_invite()))
+    }
+
     pub fn find_username(&self, name: &str) -> Option<PeerId> {
         let name = name.trim_start_matches('@');
         if name.is_empty() {
@@ -317,8 +341,12 @@ impl Store {
         self.threads.get(&key)
     }
 
-    /// What a part of a chat belongs to: the forum of a topic, or the channel with the post of comments.
+    /// What a part of a chat belongs to: the forum of a topic, the channel with the post of comments, or
+    /// Saved Messages.
     pub fn parent(&self, key: ThreadKey) -> Option<ThreadKey> {
+        if key.from.is_some() {
+            return Some(ThreadKey::chat(key.peer));
+        }
         key.topic?;
         let channel = self.comments.get(&key).and_then(|comments| comments.channel);
         let forum = self.chats.get(&key.peer).is_some_and(|chat| chat.forum).then_some(key.peer);
@@ -425,7 +453,8 @@ impl Store {
         let peer = message.peer;
         let message = MessageRef::new(message);
         let known = self.message(peer, message.id).is_some();
-        let keys = [Some(ThreadKey::chat(peer)), message.topic.map(|topic| ThreadKey { peer, topic: Some(topic) })];
+        let topic = message.topic.map(|topic| ThreadKey::part(peer, Some(topic)));
+        let keys = [Some(ThreadKey::chat(peer)), topic, message.saved_from.map(|from| ThreadKey::saved(peer, from))];
         for key in keys.into_iter().flatten() {
             if let Some(thread) = self.threads.get_mut(&key) {
                 if thread.loaded && !thread.has_newer {
@@ -433,6 +462,7 @@ impl Store {
                 }
             }
         }
+        self.note_saved(&message);
         if !self.chats.contains_key(&peer) && peer.is_user() {
             self.ensure_private_chat(peer.bare());
         }
@@ -474,7 +504,7 @@ impl Store {
         }
         self.link_replies(ThreadKey::chat(peer));
         if topic.is_some() {
-            self.link_replies(ThreadKey { peer, topic });
+            self.link_replies(ThreadKey::part(peer, topic));
         }
         !known
     }
@@ -489,6 +519,9 @@ impl Store {
     }
 
     fn replace_message(&mut self, peer: PeerId, id: MessageId, message: MessageRef) {
+        if message.saved_from.is_some() {
+            self.saved_chats.iter_mut().filter_map(|chat| chat.top.as_mut()).filter(|top| top.id == id).for_each(|top| *top = message.clone());
+        }
         for (key, thread) in &mut self.threads {
             if key.peer == peer && thread.messages.remove(&id).is_some() {
                 thread.messages.insert(message.id, message.clone());
@@ -592,6 +625,9 @@ impl Store {
                 }
             }
         }
+        if peer == self.self_peer() {
+            self.forget_saved(ids);
+        }
         let newest = self
             .threads
             .get(&ThreadKey::chat(peer))
@@ -625,6 +661,10 @@ impl Store {
     }
 
     pub fn clear_history(&mut self, peer: PeerId) {
+        if peer == self.self_peer() {
+            self.saved_chats.clear();
+            self.saved_tags.clear();
+        }
         for (key, thread) in &mut self.threads {
             if key.peer == peer {
                 thread.messages.clear();
@@ -805,7 +845,7 @@ impl Store {
         let mut found: Vec<MessageRef> = self
             .threads
             .iter()
-            .filter(|(key, _)| key.topic.is_none() && peer.is_none_or(|peer| peer == key.peer))
+            .filter(|(key, _)| !key.is_part() && peer.is_none_or(|peer| peer == key.peer))
             .flat_map(|(_, thread)| thread.messages.values())
             .filter(|message| {
                 message.service.is_none()

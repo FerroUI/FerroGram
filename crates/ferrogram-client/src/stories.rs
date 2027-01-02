@@ -52,6 +52,13 @@ impl Client {
         }
     }
 
+    /// Counts a view of a story that is on a profile after its time.
+    pub fn saw_kept_story(&self, peer: PeerId, id: i32) {
+        if self.is_live() && peer.bare() != self.me() {
+            self.try_ask(call("stories.incrementStoryViews").arg("peer", self.input_peer(peer)).arg("id", vec![id]), |_, _| {});
+        }
+    }
+
     pub fn react_to_story(&self, peer: PeerId, id: i32, emoji: &str) {
         if self.is_live() {
             let query = call("stories.sendReaction")
@@ -66,8 +73,8 @@ impl Client {
     pub fn complete_stories(&self, peer: PeerId) {
         let missing: Vec<i32> = {
             let store = self.store.borrow();
-            let entry = store.stories.iter().find(|entry| entry.peer == peer);
-            entry.map(|entry| entry.stories.iter().filter(|story| !story.loaded).map(|story| story.id).collect()).unwrap_or_default()
+            let shelves = [Shelf::News, Shelf::Profile, Shelf::Archive].into_iter().flat_map(|shelf| store.stories_on(peer, shelf));
+            shelves.filter(|story| !story.loaded).map(|story| story.id).collect::<std::collections::BTreeSet<i32>>().into_iter().collect()
         };
         if missing.is_empty() || !self.is_live() || !self.first_time(format!("stories {peer:?} {missing:?}")) {
             return;
@@ -78,18 +85,15 @@ impl Client {
             let Some(object) = value.as_obj() else { return };
             client.take_people(object);
             client.change(Part::ACCOUNT, |store| {
-                let Some(entry) = store.stories.iter_mut().find(|entry| entry.peer == peer) else { return };
                 for loaded in objects(object, "stories").filter_map(|story| convert::story(story, 0)) {
-                    if let Some(known) = entry.stories.iter_mut().find(|known| known.id == loaded.id) {
-                        *known = Story { seen: known.seen, ..loaded };
-                    }
+                    store.update_story(peer, loaded.id, |known| *known = Story { seen: known.seen, ..loaded.clone() });
                 }
             });
         });
     }
 
     /// Posts a picture or a video as a story for some hours.
-    pub fn post_story(&self, file: PickedFile, caption: &str, audience: Audience, hours: i32) {
+    pub fn post_story(&self, file: PickedFile, caption: &str, audience: Audience, hours: i32, keep: bool) {
         let random = random_i64();
         let caption = text::parse_markup(caption);
         let media = media_of(&file, false, random);
@@ -108,15 +112,20 @@ impl Client {
                     media: Some(media.clone()),
                     seen: false,
                     loaded: true,
+                    kept: keep,
                     views: 0,
                     reactions: 0,
                 };
+                let id = store.stories_on(me, Shelf::Archive).iter().map(|story| story.id).max().unwrap_or(0).max(0) + 1;
+                let posted = story(id);
+                for shelf in [Some(Shelf::Archive), Some(Shelf::Profile).filter(|_| keep)].into_iter().flatten() {
+                    let shelf = store.shelves.entry((me, shelf)).or_default();
+                    shelf.stories.insert(0, posted.clone());
+                    shelf.count += 1;
+                }
                 match store.stories.iter_mut().find(|entry| entry.peer == me) {
-                    Some(entry) => {
-                        let id = entry.stories.iter().map(|story| story.id).max().unwrap_or(0) + 1;
-                        entry.stories.push(story(id));
-                    }
-                    None => store.stories.insert(0, PeerStories { peer: me, stories: vec![story(1)] }),
+                    Some(entry) => entry.stories.push(posted),
+                    None => store.stories.insert(0, PeerStories { peer: me, stories: vec![posted] }),
                 }
             });
             return self.say("Your story was posted.");
@@ -137,6 +146,7 @@ impl Client {
             let text = (!caption.text.is_empty()).then(|| caption.text.clone());
             let query = call("stories.sendStory")
                 .arg("peer", tl("inputPeerSelf"))
+                .flag("pinned", keep)
                 .arg("media", uploaded_media(&message, &file, uploaded))
                 .arg("caption", text)
                 .arg("entities", client.entities(&caption))
@@ -157,10 +167,7 @@ impl Client {
     pub fn delete_story(&self, id: i32) {
         let me = PeerId::user(self.me());
         self.change(Part::ACCOUNT, |store| {
-            if let Some(entry) = store.stories.iter_mut().find(|entry| entry.peer == me) {
-                entry.stories.retain(|story| story.id != id);
-            }
-            store.stories.retain(|entry| !entry.stories.is_empty());
+            store.remove_story(me, id);
         });
         if self.is_live() {
             let query = call("stories.deleteStories").arg("peer", tl("inputPeerSelf")).arg("id", vec![id]);
@@ -173,12 +180,8 @@ impl Client {
         if !self.is_live() {
             let store = self.store.borrow();
             let me = PeerId::user(store.me);
-            let views = store
-                .stories
-                .iter()
-                .find(|entry| entry.peer == me)
-                .and_then(|entry| entry.stories.iter().find(|story| story.id == id))
-                .map_or((0, 0), |story| (story.views, story.date));
+            let known = [Shelf::News, Shelf::Archive].into_iter().find_map(|shelf| store.stories_on(me, shelf).iter().find(|story| story.id == id));
+            let views = known.map_or((0, 0), |story| (story.views, story.date));
             let hearts = ["\u{2764}", "", "\u{1F44D}", "", "", "\u{1F525}"];
             let viewers = store.contacts.iter().take(views.0.max(0) as usize).enumerate().map(|(at, &user)| StoryViewer {
                 user,

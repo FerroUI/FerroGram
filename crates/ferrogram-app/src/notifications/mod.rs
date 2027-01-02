@@ -44,9 +44,11 @@ fn open(target: Target) {
                 let store = client();
                 let store = store.store.borrow();
                 let known = store.stories.iter().find(|entry| entry.peer == peer);
-                let first = known.map(|entry| entry.stories.iter().position(|story| !story.seen).unwrap_or(0));
+                let there = known.is_some();
                 drop(store);
-                ui.story.set(first.map(|at| (peer, at)));
+                if there {
+                    ui.open_story(peer, "");
+                }
             }
         }
     });

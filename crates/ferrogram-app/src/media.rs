@@ -9,7 +9,7 @@ use ferrogram_client::host::{after, host};
 use ferrogram_controls::reading::room;
 use ferrogram_controls::lottie::Animation;
 use ferrogram_controls::{Moving, Seek, Waveform};
-use ferrogram_core::{Poll, PreviewKind, ReactionKind, SendState, StickerFormat, WebPage};
+use ferrogram_core::{Photo, Poll, PreviewKind, ReactionKind, SendState, StickerFormat, WebPage};
 use ferroui_base::CornerRadius as Corners;
 use std::time::Duration;
 
@@ -710,9 +710,10 @@ pub fn SoundPart(message: MessageRef, document: Document, outgoing: bool, #[prop
         },
         _ => border().into_element(),
     };
-    rsx! {
+    let can_write_out = matches!(document.kind, DocumentKind::Voice { .. }) && client.can_write_out(&message);
+    let player = rsx! {
         Grid {
-            column_definitions: "Auto,*",
+            column_definitions: "Auto,*,Auto",
             margin: (2.0, 4.0),
             min_width: most.min(220.0),
             Button {
@@ -726,6 +727,66 @@ pub fn SoundPart(message: MessageRef, document: Document, outgoing: bool, #[prop
                 TransferMark { progress, icon, size: 44.0, surface: i.fill, ink: i.on_fill }
             }
             Decorator { Grid.column: 1, margin: (12.0, 0.0, 4.0, 0.0), vertical_alignment: VerticalAlignment::Center, { body } }
+            if can_write_out {
+                Decorator { Grid.column: 2, margin: (4.0, 0.0, 0.0, 0.0), vertical_alignment: VerticalAlignment::Top, WriteOut { message: message.clone(), ink: i.accent, surface: i.part } }
+            }
+        }
+    };
+    if !can_write_out {
+        return player;
+    }
+    rsx! {
+        StackPanel {
+            { player }
+            SpokenText { message: message.clone(), ink: i.text, quiet: i.second }
+        }
+    }
+}
+
+/// The button that shows a voice message as text, and hides the text again.
+#[component(rerender)]
+fn WriteOut(message: MessageRef, ink: u32, surface: u32) -> Element {
+    let (peer, id) = (message.peer, message.id);
+    let now = client().read(Part::TRANSLATIONS, |store| store.spoken.get(&(peer, id)).map(|spoken| (spoken.shown, spoken.pending)));
+    let (shown, pending) = now.unwrap_or_default();
+    let tip = if shown { "Hide the text" } else { "Show as text" };
+    rsx! {
+        Button {
+            class: "veil",
+            width: 30.0,
+            height: 26.0,
+            min_width: 0.0,
+            corner_radius: Radius::CONTROL,
+            background: color(surface),
+            ToolTip.tip: tip,
+            AutomationProperties.name: tip,
+            on_click: move |_| client().write_out(peer, id, !shown),
+            if shown && pending {
+                Spinner { size: 14.0, tint: ink }
+            } else {
+                Icon { path: if shown { icons::UP } else { icons::WORDS }, size: 16.0, color: ink }
+            }
+        }
+    }
+}
+
+/// What is said in a message, below it.
+#[component(rerender)]
+pub fn SpokenText(message: MessageRef, ink: u32, quiet: u32) -> Element {
+    let (peer, id) = (message.peer, message.id);
+    let spoken = client().read(Part::TRANSLATIONS, |store| store.spoken.get(&(peer, id)).cloned()).filter(|spoken| spoken.shown);
+    let Some(spoken) = spoken else { return border().is_visible(false).into_element() };
+    let (text, ink) = match (spoken.text.is_empty(), spoken.pending) {
+        (true, true) => ("Listening...".to_string(), quiet),
+        (true, false) => ("Nobody speaks in this message.".to_string(), quiet),
+        (false, true) => (format!("{} ...", spoken.text), ink),
+        (false, false) => (spoken.text, ink),
+    };
+    rsx! {
+        Decorator {
+            margin: (2.0, 4.0, 2.0, 2.0),
+            with(|text| motion::arrives(text, Way::Drop)),
+            { words(text, Font::BODY, ink) }
         }
     }
 }
@@ -1045,6 +1106,46 @@ pub fn WebPagePart(message: MessageRef, page: WebPage, outgoing: bool, most: f64
     }
 }
 
+/// A game of a bot, with its picture.
+#[component(rerender)]
+fn GamePart(message: MessageRef, title: String, text: String, photo: Option<Photo>, outgoing: bool, most: f64) -> Element {
+    let i = inks(theme(), outgoing);
+    let client = client();
+    let picture = photo.as_ref().map(|photo| {
+        client.load_file(&photo.preview.file, Some((message.peer, message.id)));
+        let state = client.file(&photo.preview.file).get();
+        let tiny = photo.preview.tiny.as_ref().map(|tiny| PictureKey::new(tiny, 0));
+        let (width, height) = picture_size(photo.preview.width, photo.preview.height, (most - 12.0).clamp(160.0, 340.0));
+        (state.blob().map(|blob| PictureKey::new(blob, 800)), tiny, width, height)
+    });
+    // The bot puts the button to play below its message, and somebody who shares it may have none.
+    let alone = message.keyboard.is_none();
+    rsx! {
+        StackPanel {
+            spacing: 3.0,
+            margin: (2.0, 4.0),
+            if let Some((source, tiny, width, height)) = picture {
+                Border {
+                    width: width,
+                    height: height,
+                    margin: (0.0, 0.0, 0.0, 5.0),
+                    background: color(i.part),
+                    corner_radius: Radius::CONTROL,
+                    Picture { source, small: tiny, radius: Corners::uniform(Radius::CONTROL) }
+                }
+            }
+            { words(title, Font::BODY, i.text).font_weight(FontWeight::SemiBold) }
+            { words(text.clone(), Font::BODY - 0.5, i.text).is_visible(!text.is_empty()) }
+            if alone {
+                Border {
+                    margin: (0.0, 5.0, 0.0, 0.0),
+                    PartButton { text: "Play", icon: icons::PLAY, outgoing, press: act(move || crate::mini_app::play(&message)) }
+                }
+            }
+        }
+    }
+}
+
 /// A card with an icon, two lines and perhaps an action: places, contacts, invoices.
 #[component(rerender)]
 pub fn InfoPart(
@@ -1162,7 +1263,25 @@ pub fn MediaPart(message: MessageRef, most: f64, corners: Corners) -> Element {
         Some(Media::Document(document)) => match &document.kind {
             DocumentKind::Video { round: true } => {
                 let size = most.min(220.0);
-                rsx! { VisualPart { message: message.clone(), width: size, height: size, corners: Corners::uniform(size / 2.0) } }
+                let p = theme().palette();
+                let (peer, id) = (message.peer, message.id);
+                let side = if outgoing { HorizontalAlignment::Right } else { HorizontalAlignment::Left };
+                let written = client().read(Part::TRANSLATIONS, |store| store.spoken.get(&(peer, id)).is_some_and(|spoken| spoken.shown));
+                rsx! {
+                    StackPanel {
+                        spacing: 6.0,
+                        Decorator { horizontal_alignment: side, VisualPart { message: message.clone(), width: size, height: size, corners: Corners::uniform(size / 2.0) } }
+                        Border {
+                            is_visible: written,
+                            horizontal_alignment: side,
+                            max_width: most.min(320.0),
+                            padding: (9.0, 3.0, 9.0, 5.0),
+                            corner_radius: 14.0,
+                            background: color(if outgoing { p.bubble_out_bg } else { p.bubble_in_bg }),
+                            SpokenText { message: message.clone(), ink: p.text_primary, quiet: p.text_secondary }
+                        }
+                    }
+                }
             }
             DocumentKind::Video { .. } | DocumentKind::Gif => {
                 let (width, height) = match (document.width, document.height) {
@@ -1232,12 +1351,12 @@ pub fn MediaPart(message: MessageRef, most: f64, corners: Corners) -> Element {
             let text = format!("{description}\n{amount}").trim().to_string();
             rsx! { InfoPart { icon: icons::GIFT, title, text, outgoing, most } }
         }
-        Some(Media::Game { title, description, .. }) => {
-            rsx! { InfoPart { icon: icons::PLAY, title, text: description, outgoing, most } }
+        Some(Media::Game { title, description, photo }) => {
+            rsx! { GamePart { message: message.clone(), title, text: description, photo, outgoing, most } }
         }
-        Some(Media::Story { peer, .. }) => {
+        Some(Media::Story { peer, id }) => {
             let name = client().chat_title(peer);
-            let action = Some(("View stories".to_string(), act(move || ui().open_story(peer, ""))));
+            let action = Some(("View story".to_string(), act(move || ui().open_shared_story(peer, id))));
             rsx! { InfoPart { icon: icons::EYE, title: "Story", text: name, outgoing, most, action } }
         }
         Some(Media::Passing { lasts, .. }) => rsx! { PassingPart { message: message.clone(), lasts, most } },

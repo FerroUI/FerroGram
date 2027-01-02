@@ -53,7 +53,7 @@ fn find(tag: &str) {
 /// Sends a command to the bot of the chat.
 fn command(text: &str) {
     let Some(key) = ui().current() else { return };
-    let can_send = client().store.borrow().chats.get(&key.peer).is_some_and(|chat| chat.can_send_in(key.topic));
+    let can_send = client().store.borrow().chats.get(&key.peer).is_some_and(|chat| chat.can_send_in(key));
     if can_send {
         client().send_text(key, text, SendOptions::default());
     }

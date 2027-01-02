@@ -306,8 +306,8 @@ mod tests {
         let store = store();
         let forum = store.chats.values().find(|chat| chat.forum).expect("a forum");
         let topic = &forum.topics[1];
-        assert_eq!(place_name(&store, ThreadKey { peer: forum.id, topic: Some(topic.id) }), format!("{} ({})", topic.title, forum.title));
-        assert_eq!(place_name(&store, ThreadKey { peer: forum.id, topic: Some(-4) }), forum.title);
+        assert_eq!(place_name(&store, ThreadKey::part(forum.id, Some(topic.id))), format!("{} ({})", topic.title, forum.title));
+        assert_eq!(place_name(&store, ThreadKey::part(forum.id, Some(-4))), forum.title);
     }
 
     #[test]

@@ -6,13 +6,13 @@ use crate::media::{save_document, video_kind, TransferMark};
 use crate::passing::PassingClock;
 use crate::player::{can_play, VideoLook, VideoView};
 use crate::sponsored::VideoSponsored;
-use crate::ui::LoosePhoto;
+use crate::ui::{LoosePhoto, StoryAt};
 use crate::web::{FileAddress, PageSource, WebPlace};
 use ferrogram_client::host::is_only_shown;
 use ferrogram_client::FileState;
 use ferrogram_code::CodeView;
 use ferrogram_controls::reading::room;
-use ferrogram_core::{code_language, FileSource, PreviewKind, Story};
+use ferrogram_core::{code_language, FileSource, PreviewKind, Shelf, Story};
 use ferrogram_markdown::MarkdownView;
 use ferroui_base::ferro_thread_local;
 use ferroui_base::input::gesture_recognizers::PinchGestureRecognizer;
@@ -525,8 +525,25 @@ pub fn VideoPage(document: Document, origin: Option<(PeerId, MessageId)>, #[prop
 const STORY_SECONDS: f64 = 6.0;
 
 fn story_step(by: isize) {
-    let Some((peer, at)) = ui().story.get_untracked() else { return };
+    let Some(story) = ui().story.get_untracked() else { return };
     let client = client();
+    if story.shelf != Shelf::News {
+        let count = client.store.borrow().stories_on(story.peer, story.shelf).len();
+        let to = story.at.checked_add_signed(by).filter(|to| *to < count);
+        if story.shelf != Shelf::Shared && story.at + 5 > count {
+            client.load_shelf(story.peer, story.shelf, true);
+        }
+        // Before the first one there is nothing, and after the last one it closes.
+        return match to {
+            Some(at) => {
+                STEP.set(by);
+                ui().story.set(Some(StoryAt { at, ..story }));
+            }
+            None if by > 0 => ui().close_story(),
+            None => {}
+        };
+    }
+    let (peer, at) = (story.peer, story.at);
     let next = {
         let store = client.store.borrow();
         let whose = store.stories.iter().position(|entry| entry.peer == peer);
@@ -542,7 +559,7 @@ fn story_step(by: isize) {
         })
     };
     STEP.set(by);
-    ui().story.set(next);
+    ui().story.set(next.map(|(peer, at)| StoryAt { peer, shelf: Shelf::News, at }));
 }
 
 #[component(rerender)]
@@ -551,12 +568,13 @@ pub fn Stories() -> Element {
     if opened.as_ref().is_none_or(|opened| opened.leaving) {
         STEP.set(0);
     }
-    let Some(Opened { what: (peer, at), leaving, turn }) = opened else {
+    let Some(Opened { what: StoryAt { peer, shelf, at }, leaving, turn }) = opened else {
         return border().is_visible(false).into_element();
     };
     let found = client().read(Part::ACCOUNT, |store| {
-        let entry = store.stories.iter().find(|entry| entry.peer == peer)?;
-        entry.stories.get(at).cloned().map(|story| (story, entry.stories.len()))
+        let stories = store.stories_on(peer, shelf);
+        let count = store.shelves.get(&(peer, shelf)).map_or(stories.len(), |shelf| shelf.count.max(0) as usize);
+        stories.get(at).cloned().map(|story| (story, count))
     });
     let Some((story, count)) = found else {
         if !leaving {
@@ -567,17 +585,20 @@ pub fn Stories() -> Element {
     if !story.loaded {
         client().complete_stories(peer);
     }
-    rsx! { StoryPage { key: format!("{turn}:{}:{}:{}", peer.0, story.id, story.loaded), peer, story, at, count, leaving } }
+    rsx! { StoryPage { key: format!("{turn}:{}:{}:{}", peer.0, story.id, story.loaded), peer, shelf, story, at, count, leaving } }
 }
 
 #[component(rerender)]
-fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize, leaving: bool) -> Element {
+fn StoryPage(peer: PeerId, shelf: Shelf, story: Story, at: usize, count: usize, leaving: bool) -> Element {
     let (width, height) = ui().size.get();
     let phone = ui().is_phone();
     let part = use_signal(|| 0.0_f64);
     let held = use_signal(|| false);
     let id = story.id;
-    use_hook(move || client().saw_story(peer, id));
+    use_hook(move || match shelf {
+        Shelf::News => client().saw_story(peer, id),
+        _ => client().saw_kept_story(peer, id),
+    });
     let document = match &story.media {
         Some(Media::Document(document)) => Some(document.clone()),
         _ => None,
@@ -627,14 +648,16 @@ fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize, leaving: bool)
         _ if !story.loaded => rsx! { Spinner {} },
         _ => rsx! { Empty { icon: icons::PICTURE, title: "This story is not available" } },
     };
-    let bars: Vec<Element> = (0..count)
+    // A profile may have hundreds of stories: there a number tells which one it is.
+    let (bar_at, bar_count) = if shelf == Shelf::News { (at, count) } else { (0, 1) };
+    let bars: Vec<Element> = (0..bar_count)
         .map(|index| {
-            let done = match index.cmp(&at) {
+            let done = match index.cmp(&bar_at) {
                 std::cmp::Ordering::Less => 1.0,
                 std::cmp::Ordering::Equal => part.get().clamp(0.0, 1.0),
                 std::cmp::Ordering::Greater => 0.0,
             };
-            let each = ((card_width - 24.0) / count as f64 - 4.0).max(2.0);
+            let each = ((card_width - 24.0) / bar_count as f64 - 4.0).max(2.0);
             rsx! {
                 Border {
                     key: index as i64,
@@ -648,7 +671,11 @@ fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize, leaving: bool)
         })
         .collect();
     let (name, mine) = client().read(Part::CHATS, |store| (store.peer_name(peer), peer.bare() == store.me && peer.is_user()));
-    let date = time::list_time(story.date, client().minute.get());
+    let mut date = time::list_time(story.date, client().minute.get());
+    if shelf != Shelf::News && count > 1 {
+        date = format!("{date} \u{b7} {} of {}", at + 1, time::grouped(count as i32));
+    }
+    let kept = story.kept;
     let caption = Some(story.caption.clone()).filter(|caption| !caption.is_empty());
     let can_write = peer.is_user() && !mine;
     let seen_by = match (story.views, story.reactions) {
@@ -755,7 +782,7 @@ fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize, leaving: bool)
                             }
                             if mine {
                                 Grid {
-                                    column_definitions: "*,Auto,Auto",
+                                    column_definitions: "*,Auto,Auto,Auto",
                                     Button {
                                         class: "veil",
                                         horizontal_alignment: HorizontalAlignment::Left,
@@ -774,11 +801,16 @@ fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize, leaving: bool)
                                     Decorator {
                                         Grid.column: 2,
                                         margin: (8.0, 0.0, 0.0, 0.0),
+                                        VeilButton { icon: if kept { icons::CLOSE } else { icons::PIN }, tip: if kept { "Take off my profile" } else { "Keep on my profile" }, size: 36.0, press: act(move || client().keep_story(id, !kept)) }
+                                    }
+                                    Decorator {
+                                        Grid.column: 3,
+                                        margin: (8.0, 0.0, 0.0, 0.0),
                                         VeilButton {
                                             icon: icons::TRASH,
                                             tip: "Delete",
                                             size: 36.0,
-                                            press: act(move || ui().ask("Delete this story?", "It will disappear for everyone.", "Delete", true, move || client().delete_story(id))),
+                                            press: act(move || crate::kept_stories::ask_delete(id)),
                                         }
                                     }
                                 }
