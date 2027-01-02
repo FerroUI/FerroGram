@@ -742,38 +742,44 @@ impl Ui {
         self.dialog.set(Some(dialog));
     }
 
+    fn question(&self, question: Question) {
+        if !crate::system::asks(&question) {
+            self.show(Dialog::Ask(question));
+        }
+    }
+
     pub fn ask(&self, title: &str, text: &str, yes: &str, danger: bool, run: impl Fn() + 'static) {
-        self.show(Dialog::Ask(Question {
+        self.question(Question {
             title: title.into(),
             text: text.into(),
             yes: yes.into(),
             danger,
             option: None,
             run: Rc::new(move |_| run()),
-        }));
+        });
     }
 
     pub fn ask_with(&self, title: &str, text: &str, yes: &str, option: Option<String>, run: impl Fn(bool) + 'static) {
-        self.show(Dialog::Ask(Question {
+        self.question(Question {
             title: title.into(),
             text: text.into(),
             yes: yes.into(),
             danger: true,
             option,
             run: Rc::new(run),
-        }));
+        });
     }
 
     /// Asks before something that takes nothing away.
     pub fn ask_first(&self, title: &str, text: &str, yes: &str, option: Option<String>, run: impl Fn(bool) + 'static) {
-        self.show(Dialog::Ask(Question {
+        self.question(Question {
             title: title.into(),
             text: text.into(),
             yes: yes.into(),
             danger: false,
             option,
             run: Rc::new(run),
-        }));
+        });
     }
 
     /// Runs `make` so that the signals it makes live as long as this.

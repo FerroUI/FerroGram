@@ -919,8 +919,8 @@ fn AppearancePage() -> Element {
                 Card { title: "Animations", StackPanel { { in_order(amounts) } } }
                 if cfg!(any(target_os = "macos", target_os = "ios", target_os = "android")) {
                     Card {
-                        title: "Menus",
-                        { device_switch("Menus of the system", "The ones with pictures in them stay drawn by the app", |settings| settings.system_menus, |settings, on| settings.system_menus = on) }
+                        title: "Menus and questions",
+                        { device_switch("Of the system", "What has pictures or choices in it stays drawn by the app", |settings| settings.system_menus, |settings, on| settings.system_menus = on) }
                     }
                 }
                 Card {

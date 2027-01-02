@@ -73,13 +73,13 @@ stories arrive, so that all of this can be tried without an account.
 | :--- | :--- | :--- | :--- |
 | Voice messages, music and the tones of notifications | Yes | Yes | With GStreamer |
 | Recording a voice message | Opus | AAC | Opus, with GStreamer |
-| Menus | Of the system | Drawn | Drawn |
+| Menus, and questions such as before deleting | Of the system | Drawn | Drawn |
 
 On Linux sound and video need GStreamer 1.24 or later with its base and good plugins. Without them everything
 else works. Recording on Windows and Linux has not been tried with a real microphone yet.
 
 The menu of a message is drawn on every system, because it begins with the row of reactions, and
-*Settings, Appearance* can turn the menus of macOS off.
+*Settings, Appearance* can turn the menus and questions of macOS off. A question with an option to tick is drawn too.
 
 ### For every eye
 

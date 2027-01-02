@@ -1,13 +1,15 @@
 //! What the system around the window offers: its way back, its share sheet and what the hand feels.
 
 use crate::common::*;
+use crate::ui::Question;
 use ferroui_base::ferro_thread_local;
 use ferroui_base::input::text_input::{TextInputContentType, TextInputOptions, TextInputReturnKeyType};
 use ferroui_base::media::imaging::Bitmap;
-use ferroui_base::platform::ShareUIOptions;
+use ferroui_base::platform::{IOptionalFeatureProvider, ShareUIOptions};
 use ferroui_base::threading::Dispatcher;
 use ferroui_base::{Ref, WeakRef};
-use ferroui_controls::{Autofill, DataTransferManager, HapticFeedback, HapticFeedbackType, TextBox, TopLevel};
+use ferroui_controls::platform::{IPlatformDialogImpl, PlatformAlertRequest};
+use ferroui_controls::{Autofill, ContentDialogButton, ContentDialogResult, DataTransferManager, HapticFeedback, HapticFeedbackType, TextBox, TopLevel};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use url::Url;
@@ -43,6 +45,40 @@ pub fn uses_command() -> bool {
     ferroui_controls::Application::current()
         .and_then(|application| application.platform_settings())
         .is_some_and(|settings| settings.hotkey_configuration().command_modifiers.contains(ferroui_base::input::KeyModifiers::META))
+}
+
+// ---- Questions ------------------------------------------------------------------------------
+
+/// Asks with the alert of the system, where it has one. It holds text alone, so a question with an
+/// option to tick is not asked here. It tells whether the system asks.
+pub fn asks(question: &Question) -> bool {
+    if question.option.is_some() || !client().settings.with_untracked(|settings| settings.system_menus) {
+        return false;
+    }
+    let alerts = window().and_then(|window| window.platform_impl()).and_then(|platform| {
+        let features: &dyn IOptionalFeatureProvider = &*platform;
+        features.try_get::<dyn IPlatformDialogImpl>()
+    });
+    let yes = ContentDialogButton::Primary;
+    let request = PlatformAlertRequest {
+        title: Some(question.title.clone()),
+        message: Some(question.text.clone()),
+        primary_button_text: Some(question.yes.clone()),
+        close_button_text: Some("Cancel".into()),
+        is_primary_button_enabled: true,
+        // Return takes nothing away.
+        default_button: if question.danger { ContentDialogButton::Close } else { yes },
+        destructive_button: if question.danger { yes } else { ContentDialogButton::None },
+        ..PlatformAlertRequest::default()
+    };
+    let Some(answer) = alerts.and_then(|alerts| alerts.show_alert(request)) else { return false };
+    let run = question.run.clone();
+    answer.on_completed(move |chosen| {
+        if chosen == ContentDialogResult::Primary {
+            run(false);
+        }
+    });
+    true
 }
 
 // ---- What the hand feels --------------------------------------------------------------------
