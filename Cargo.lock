@@ -598,7 +598,6 @@ name = "ferrogram-core"
 version = "0.1.0"
 dependencies = [
  "ferroui-base",
- "serde",
  "serde_json",
 ]
 
