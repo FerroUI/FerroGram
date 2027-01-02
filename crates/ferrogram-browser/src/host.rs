@@ -56,6 +56,8 @@ extern "C" {
     fn has_documents() -> bool;
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = showsOnePage)]
     fn shows_one_page() -> bool;
+    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = playsClearVideos)]
+    fn plays_clear_videos() -> bool;
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = fileAddress)]
     fn file_address(mime: &str, bytes: &[u8]) -> String;
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = releaseAddress)]
@@ -306,6 +308,9 @@ impl Host for Page {
     }
     fn shows_one_page(&self) -> bool {
         shows_one_page()
+    }
+    fn plays_clear_videos(&self) -> bool {
+        plays_clear_videos()
     }
 
     fn address_of(&self, _name: &str, mime: &str, bytes: Rc<[u8]>) -> Option<String> {

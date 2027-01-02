@@ -128,6 +128,11 @@ pub trait Host {
         false
     }
 
+    /// Whether a video with an alpha channel lets the scene through, as stickers made of video need it.
+    fn plays_clear_videos(&self) -> bool {
+        false
+    }
+
     /// Whether the host can play and record.
     fn has_audio(&self) -> bool {
         false

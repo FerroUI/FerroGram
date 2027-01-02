@@ -23,6 +23,40 @@ const say = (error) => String(error?.message || error);
 /** Bytes of the application are a view of its memory, which moves. */
 const own = (bytes) => bytes.slice();
 
+// ---- What this browser can do -----------------------------------------------------------------
+
+/** Two pictures of 16 by 16 points, VP9 with an alpha channel: what stickers made of video are. */
+const ASKED =
+    "GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQRChYECGFOAZwEAAAAAAAGXEU2bdLlNu4tTq4QVSalmU6yBbk27i1OrhBZUrmtTrIGT" +
+    "TbuLU6uEH0O2dVOsgdRNu4xTq4QcU7trU6yCAYXsrgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalm" +
+    "oCrXsYMPQkBEiYRCGmZmTYCGQ2hyb21lV0GGQ2hyb21lFlSua7yuuteBAXPFhxpK74TrKQyDgQFV7oEBhoVWX1ZQOeCdsIEQuoEQU8CBAVWw" +
+    "kFWxgQFVuYECVbqBDVW7gQEfQ7Z1AQAAAAAAAKXngQCg4aGrgQAAAIJJg0JQAPAA9gY4JBwYOgAAIEAAexx///5hqG3///7hIFQ0sOxsgHWh" +
+    "saav7oEBpaqCSYNCAADwAPYGOCQcGEYAACBAAHscf//+CTht///+qaEMz/dvL9gLwACgvaGTgQAmAIYAQJKcKEggAANwAABCQHWhoqag7oEB" +
+    "pZuGAECSnChIYAADcAAAeLAYOIFomuzqq7VZrQD7gQAcU7trjbuLs4EAt4b3gQHxgdQ=";
+
+/** Whether the pictures of such a video come with their alpha channel. Without it they have a black ground. */
+let clearVideos = false;
+const askForClearVideos = async () => {
+    const video = document.createElement("video");
+    if (typeof VideoFrame !== "function" || !video.requestVideoFrameCallback) { return; }
+    const address = URL.createObjectURL(new Blob([Uint8Array.from(atob(ASKED), (c) => c.charCodeAt(0))], { type: "video/webm" }));
+    try {
+        video.muted = true;
+        // A video that never played has no picture to ask.
+        await new Promise((done, fail) => {
+            video.requestVideoFrameCallback(done);
+            video.src = address;
+            video.play().catch(fail);
+        });
+        const frame = new VideoFrame(video, { timestamp: 0 });
+        clearVideos = (frame.format ?? "").includes("A");
+        frame.close();
+    } catch { /* It does not play them at all. */ }
+    video.removeAttribute("src");
+    URL.revokeObjectURL(address);
+};
+void askForClearVideos();
+
 // ---- Connections ---------------------------------------------------------------------------
 
 const sockets = new Map();
@@ -595,6 +629,7 @@ globalThis.ferrogramHost = {
 
     hasDocuments: () => navigator.pdfViewerEnabled === true,
     showsOnePage: () => ON_IOS,
+    playsClearVideos: () => clearVideos,
     fileAddress(mime, bytes) {
         const address = addressOf(bytes, mime);
         if (mime !== "application/pdf") {

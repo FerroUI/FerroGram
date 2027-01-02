@@ -322,11 +322,14 @@ try {
     // The page inside the window that can be seen: a document, a mini app or a video.
     const embedded = `[...document.querySelectorAll(".ferroui-native-host iframe")].find((page) => page.checkVisibility() && page.getBoundingClientRect().width > 1)`;
 
+    /** Whether the frames of a video reach the renderer here. */
+    let framesArrive = false;
     await check("a video, a voice message and a document", async () => {
         await go("chat:Maya Chen", 400);
         await go("view:video");
         // A renderer that takes no frames leaves the video to the player of the browser, in a page of its own.
         await page.waitFor(`JSON.parse(ferrogram.ferrogramState()).video > 0.2 || ${embedded}`, 20000);
+        framesArrive = (await state()).video > 0.2;
         await shoot("02-video");
         await sleep(600);
         await shoot("02-video-later");
@@ -356,6 +359,32 @@ try {
         assert.ok(Math.abs((await place()).width - whole.width) < 2, "one group again");
         await go("chat:0", 300);
         await page.waitFor(`!${embedded}`, 5000);
+    });
+
+    await check("a sticker made of video moves over the chat", async () => {
+        await go("chat:Maya Chen", 600);
+        // Just outside of the corner of the sticker and just within it.
+        const [corner, size] = [{ x: 1239, y: 640 }, 176];
+        const grounds = async () => page.evaluate(`(async () => {
+            const picture = await createImageBitmap(await (await fetch("data:image/png;base64,${await look(corner.x - 8, corner.y - 8, 16, 16)}")).blob());
+            const pen = new OffscreenCanvas(16, 16).getContext("2d");
+            pen.drawImage(picture, 0, 0);
+            return [[2, 2], [13, 13]].map(([x, y]) => [...pen.getImageData(x, y, 1, 1).data]);
+        })()`);
+        const looks = new Set();
+        for (let at = 0; at < 4; at += 1) {
+            await sleep(300);
+            looks.add(await look(corner.x, corner.y, size, size));
+        }
+        await shoot("02-sticker-of-video");
+        const [outside, within] = await grounds();
+        assert(outside.every((part, index) => Math.abs(part - within[index]) <= 8), `the chat behind the sticker: ${outside} and ${within}`);
+        if (framesArrive && await page.evaluate("ferrogramHost.playsClearVideos()")) {
+            assert(looks.size > 1, "the sticker stands still");
+        } else {
+            console.log("      its still picture is shown here");
+        }
+        await go("chat:0", 300);
     });
 
     await check("a page of a bot", async () => {

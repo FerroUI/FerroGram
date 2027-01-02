@@ -570,6 +570,8 @@ fn site_file(url: &str) -> Option<&'static [u8]> {
         "media/sintel-sample.mp4" => Some(include_bytes!("../../ferrogram-browser/wwwroot/media/sintel-sample.mp4")),
         "media/sintel-round.mp4" => Some(include_bytes!("../../ferrogram-browser/wwwroot/media/sintel-round.mp4")),
         "media/sintel-loop.mp4" => Some(include_bytes!("../../ferrogram-browser/wwwroot/media/sintel-loop.mp4")),
+        "media/planet.webm" => Some(include_bytes!("../../ferrogram-browser/wwwroot/media/planet.webm")),
+        "media/planet.webp" => Some(include_bytes!("../../ferrogram-browser/wwwroot/media/planet.webp")),
         _ => None,
     }
 }
@@ -600,7 +602,8 @@ mod tests {
         let mut films = 0;
         for message in store.threads.values().flat_map(|thread| thread.messages.values()) {
             if let Some(ferrogram_core::FileSource::Url(url)) = message.document().map(|document| &document.file.source) {
-                assert!(site_file(url).is_some_and(|bytes| bytes.len() > 1000), "{url}");
+                let size = message.document().map_or(0, |document| document.file.size);
+                assert_eq!(site_file(url).map(|bytes| bytes.len() as i64), Some(size), "{url}");
                 films += 1;
             }
         }

@@ -1,7 +1,7 @@
 //! What a message carries besides text: pictures, videos, files, sound, polls and the rest.
 
 use crate::common::*;
-use crate::player::{can_play, VideoLook, VideoView};
+use crate::player::{can_play, can_play_clear, VideoLook, VideoView};
 use crate::ui::is_sound;
 use crate::web::FileAddress;
 use ferrogram_client::host::{after, host};
@@ -365,6 +365,13 @@ pub fn AlbumPart(messages: Vec<MessageRef>, width: f64, radius: f64) -> Element 
     stack_panel().spacing(2.0).children(in_order(out)).into_element()
 }
 
+/// What makes a sticker move.
+#[derive(Clone)]
+enum Motion {
+    Drawn(Rc<Animation>),
+    Film(FileAddress),
+}
+
 /// How long a sticker stays before it moves: those that are scrolled past do not.
 const STICKER_WAIT: Duration = Duration::from_millis(120);
 
@@ -374,20 +381,28 @@ const STICKER_WAIT: Duration = Duration::from_millis(120);
 pub fn StickerPart(document: Document, #[prop(default = 176.0)] size: f64, #[prop(default = false)] moving: bool) -> Element {
     let client = client();
     let p = theme().palette();
-    let ready = use_signal(|| None::<Rc<Animation>>);
-    let moves = moving
-        && matches!(document.kind, DocumentKind::Sticker { format: StickerFormat::Animated, .. })
-        && client.settings.with(|settings| settings.move_stickers);
-    let animation = moves.then(|| {
+    let ready = use_signal(|| None::<Motion>);
+    let can_move = match document.kind {
+        DocumentKind::Sticker { format: StickerFormat::Animated, .. } => true,
+        DocumentKind::Sticker { format: StickerFormat::Video, .. } => can_play_clear(),
+        _ => false,
+    };
+    let moves = moving && can_move && client.settings.with(|settings| settings.move_stickers);
+    let motion = moves.then(|| {
         client.load_file(&document.file, None);
         client.file(&document.file).with(|state| state.blob().cloned())
     });
-    use_effect_with(animation.flatten(), move |file: &Option<Blob>| {
+    let film = matches!(document.kind, DocumentKind::Sticker { format: StickerFormat::Video, .. }).then(|| document.clone());
+    use_effect_with(motion.flatten(), move |file: &Option<Blob>| {
         ready.set(None);
         let Some(file) = file.clone() else { return };
+        let film = film.clone();
         after(STICKER_WAIT, move || {
             if ready.is_alive() {
-                ready.set(ferrogram_controls::moving::animation(&file));
+                ready.set(match &film {
+                    Some(film) => FileAddress::of_document(film, video_kind(film)).map(Motion::Film),
+                    None => ferrogram_controls::moving::animation(&file).map(Motion::Drawn),
+                });
             }
         });
     });
@@ -418,8 +433,10 @@ pub fn StickerPart(document: Document, #[prop(default = 176.0)] size: f64, #[pro
             height: h,
             horizontal_alignment: HorizontalAlignment::Center,
             vertical_alignment: VerticalAlignment::Center,
-            if let Some(animation) = ready.get() {
+            if let Some(Motion::Drawn(animation)) = ready.get() {
                 Moving { animation }
+            } else if let Some(Motion::Film(address)) = ready.get() {
+                VideoView { address, look: VideoLook::Loop, small: source.or(tiny.clone()) }
             } else if empty {
                 { line(emoji, size * 0.3, with_alpha(p.text_primary, 0x80)).horizontal_alignment(HorizontalAlignment::Center) }
             } else {

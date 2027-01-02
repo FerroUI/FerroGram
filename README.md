@@ -93,7 +93,8 @@ nothing flies or grows.
 - Calls, group calls and live streams.
 - Secret chats, which exist only between two devices.
 - Games and payments of bots. They are shown, and open in Telegram.
-- Stickers made of video are shown as their still picture.
+- Stickers made of video move in browsers that play them with their alpha channel. Elsewhere they are shown as
+  their still picture.
 - In the browser, files above 500 MB, and notifications while no tab is open.
 
 ## Build

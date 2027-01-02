@@ -92,6 +92,22 @@ pub fn sticker(mood: Mood) -> Document {
     document
 }
 
+/// A file that lies beside the application.
+fn beside(name: &str, size: i64) -> FileRef {
+    FileRef { key: format!("demo/{name}").into(), source: FileSource::Url(format!("media/{name}").into()), dc: 0, size }
+}
+
+/// A sticker made of video, with an alpha channel.
+pub fn planet() -> Document {
+    let mut planet = document(7100, "sticker.webm", "video/webm", Vec::new());
+    planet.file = beside("planet.webm", 60_556);
+    (planet.width, planet.height) = (320, 320);
+    planet.duration = 2.0;
+    planet.thumb = Some(Picture { width: 320, height: 320, file: beside("planet.webp", 8_066), tiny: None });
+    planet.kind = DocumentKind::Sticker { emoji: "🪐".into(), set_id: 2, set_hash: 0, format: StickerFormat::Video };
+    planet
+}
+
 fn voice(id: i64, notes: &[u32], seconds: f32) -> Media {
     let (wav, waveform) = art::melody(notes, seconds);
     let mut document = document(id, "voice.wav", "audio/wav", wav);
@@ -733,12 +749,7 @@ fn add_forum(store: &mut Store, now: i64) {
 /// A scene of the sample film.
 fn film(id: i64, name: &str, size: i64, (width, height): (i32, i32), duration: f64, kind: DocumentKind) -> Document {
     let mut film = document(id, name, "video/mp4", Vec::new());
-    film.file = FileRef {
-        key: format!("demo/{name}").into(),
-        source: FileSource::Url(format!("media/{name}").into()),
-        dc: 0,
-        size,
-    };
+    film.file = beside(name, size);
     (film.width, film.height) = (width, height);
     film.duration = duration;
     film.thumb = Some(picture("film-thumb", art::landscape(2, 480, 270)));
@@ -774,6 +785,7 @@ fn add_private_talks(store: &mut Store, now: i64) {
     )));
     talk.say(DEMO_ME, 70 * MINUTE, "Watching it tonight!");
     talk.say(MAYA, 66 * MINUTE, "").media = Some(Media::Document(sticker(Mood::Love)));
+    talk.say(DEMO_ME, 64 * MINUTE, "").media = Some(Media::Document(planet()));
     talk.finish(store, 0);
 
     let mut talk = Talk::new(PeerId::user(NOAH), now);
@@ -1024,15 +1036,16 @@ fn add_account_data(store: &mut Store, now: i64) {
     }
     let stickers: Vec<Document> = Mood::ALL.into_iter().map(|(mood, _)| sticker(mood)).collect();
     store.recent_stickers = stickers.iter().take(3).cloned().collect();
-    store.sticker_sets = vec![StickerSet {
-        id: 1,
+    let set = |id: i64, title: &str, stickers: Vec<Document>| StickerSet {
+        id,
         access_hash: 0,
-        title: "Small Robots".into(),
-        short_name: "SmallRobots".into(),
+        title: title.into(),
+        short_name: title.replace(' ', ""),
         count: stickers.len() as i32,
         stickers,
         loaded: true,
-    }];
+    };
+    store.sticker_sets = vec![set(1, "Small Robots", stickers), set(2, "Small Planets", vec![planet()])];
     let mine = PeerStories {
         peer: PeerId::user(DEMO_ME),
         stories: vec![Story {

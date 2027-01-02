@@ -13,6 +13,7 @@ use ferroui_media::{MediaError, MediaErrorKind, MediaSubscription};
 use ferroui_media_controls::TextureFrameImporter;
 use ferroui_media_video::{MediaPlayer, MediaPlayerEvent, MediaPlayerProvider, MediaSource};
 use ferroui_media_video_controls::MediaPlayerElement;
+use ferroui_view::ComponentHost;
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
@@ -33,6 +34,11 @@ pub fn set_decoders(decoders: impl Fn(&dyn ICompositionGpuInterop, FrameBudget) 
 /// Whether videos can play inside the window.
 pub fn can_play() -> bool {
     DECODERS.with(|slot| slot.borrow().is_some())
+}
+
+/// Whether stickers made of video move.
+pub fn can_play_clear() -> bool {
+    can_play() && ferrogram_client::host::host().plays_clear_videos()
 }
 
 /// How many seconds of the open video were shown. Nothing plays when it stays at zero.
@@ -200,8 +206,13 @@ pub fn VideoView(
     let fit = if look == VideoLook::Loop { Fit::Cover } else { Fit::Contain };
     view.set_stretch(if look == VideoLook::Loop { ferroui_base::media::Stretch::UniformToFill } else { ferroui_base::media::Stretch::Uniform });
     view.set_autoplay(true);
-    // The picture below is what waits.
-    view.set_placeholder(Some(Plate::new().upcast()));
+    // What moves again and again may let the scene through, so its still picture leaves with the
+    // first frame. Below the others it stays.
+    let (small, before) = if look == VideoLook::Loop { (None, small) } else { (small, None) };
+    view.set_placeholder(Some(match before.clone() {
+        Some(still) => ComponentHost::with_view(move || rsx! { Picture { source: Some(still.clone()), fit } }).upcast(),
+        None => Plate::new().upcast(),
+    }));
     if look == VideoLook::Player {
         let controls = view.transport_controls();
         controls.set_is_stop_button_visible(false);
@@ -279,7 +290,7 @@ pub fn VideoView(
                         let access = if address.is_own() { WebViewFrameAccess::Document } else { WebViewFrameAccess::OwnOrigin };
                         rsx! { WebPlace { source, access } }
                     }
-                    Some(_) if look == VideoLook::Loop => border().into_element(),
+                    Some(_) if look == VideoLook::Loop => rsx! { Picture { source: before.clone(), fit } },
                     Some(_) => rsx! {
                         Border {
                             horizontal_alignment: HorizontalAlignment::Center,
