@@ -39,6 +39,11 @@ fn ask_number(peer: PeerId, name: &str) {
     });
 }
 
+fn ask_dismiss(peer: PeerId, title: &str) {
+    let text = format!("{title} can no longer read this chat or answer in it. Your other chats stay as they are.");
+    ui().ask("Remove the bot?", &text, "Remove from this chat", true, move || client().dismiss_helper(peer));
+}
+
 /// A suggestion about a chat, until it is followed or hidden.
 #[component(rerender)]
 pub fn SuggestionBar(peer: PeerId) -> Element {
@@ -59,6 +64,21 @@ pub fn SuggestionBar(peer: PeerId) -> Element {
     let mut actions: Vec<(&'static str, String, u32, Act)> = Vec::new();
     let mut text = None;
     match what {
+        BarKind::Helper => {
+            let helper = bar.helper.clone().unwrap_or_default();
+            let (paused, title) = (helper.paused, client().chat_title(PeerId::user(helper.bot)));
+            text = Some(match (paused, helper.answers) {
+                (true, _) => format!("{title} is paused in this chat."),
+                (false, true) => format!("{title} answers here for you."),
+                (false, false) => format!("{title} reads this chat for you."),
+            });
+            let (icon, word) = if paused { (icons::PLAY, "Go on") } else { (icons::PAUSE, "Pause") };
+            actions.push((icon, word.into(), p.accent_light, act(move || client().pause_helper(peer, !paused))));
+            if !helper.manage.is_empty() {
+                actions.push((icons::SETTINGS, "Set up".into(), p.accent_light, act(move || ui().follow(&helper.manage))));
+            }
+            actions.push((icons::CLOSE, "Remove".into(), p.danger, act(move || ask_dismiss(peer, &title))));
+        }
         BarKind::Stranger | BarKind::Add => {
             let add = act(move || ui().show(Dialog::EditContact(peer.bare())));
             let title = if what == BarKind::Add { format!("Add {name} to contacts") } else { "Add contact".into() };
@@ -88,7 +108,7 @@ pub fn SuggestionBar(peer: PeerId) -> Element {
             text = Some(format!("{name} manages the {what} \u{201c}{}\u{201d}, which you asked to join{when}.", request.title));
         }
     }
-    if bar.auto_archived {
+    if bar.auto_archived && what != BarKind::Helper {
         actions.push((icons::ARCHIVE, "Unarchive".into(), p.accent_light, act(move || client().keep_stranger(peer))));
     }
     if let Some(metres) = bar.distance.filter(|_| text.is_none()) {
@@ -140,11 +160,13 @@ pub fn SuggestionBar(peer: PeerId) -> Element {
                         }
                     }
                 }
-                Decorator {
-                    Grid.column: 1,
-                    margin: (4.0, 0.0, 8.0, 0.0),
-                    vertical_alignment: VerticalAlignment::Center,
-                    IconButton { icon: icons::CLOSE, tip: "Hide", size: 32.0, glyph_size: 16.0, press: act(move || client().hide_bar(peer)) }
+                if what != BarKind::Helper {
+                    Decorator {
+                        Grid.column: 1,
+                        margin: (4.0, 0.0, 8.0, 0.0),
+                        vertical_alignment: VerticalAlignment::Center,
+                        IconButton { icon: icons::CLOSE, tip: "Hide", size: 32.0, glyph_size: 16.0, press: act(move || client().hide_bar(peer)) }
+                    }
                 }
             }
         }

@@ -20,11 +20,11 @@ The demo workspace needs no account: its people and messages are invented, and n
 
 | | |
 | :--- | :--- |
-| **Chats** | Folders, also ones shared by a link, archive, pinned and muted chats, unread marks, drafts kept on all devices, search in all chats and in one, a background and a theme for a single chat, what is known about a stranger who writes, the export of a whole chat |
+| **Chats** | Folders, also ones shared by a link, archive, pinned and muted chats, unread marks, drafts kept on all devices, search in all chats and in one, a background and a theme for a single chat, what is known about a stranger who writes, the bot that answers for a business, the export of a whole chat |
 | **Saved Messages** | By the chats they came from, and by tags with names |
 | **Messages** | Text with formatting and custom emoji, replies with quotes, edits, forwards, reactions, pins, links between messages, scheduled and silent messages, effects that play over a message, translation, who has read a message, checks of links that hide their address |
 | **Media** | Photos and albums, video, voice messages with waveform and recording, music, files, GIFs, stickers that move, favorites, a search for stickers and sets. Photos can be cropped, turned and drawn on, voice messages shown as text, video messages made with the camera, and photos, videos and both kinds of messages sent to be seen once or for a few seconds. Files are pasted and dropped |
-| **Stories** | Watching, reactions, posting and deleting, who has seen them, the ones that stay on a profile, and the archive |
+| **Stories** | Watching, reactions, posting and deleting, who has seen them, the ones that stay on a profile, with their albums and the ones that stand first, and the archive |
 | **More content** | Polls and quizzes with who voted, checklists to finish together, contacts, places, dice, previews of links, also while writing, articles to read in place (Instant View) |
 | **Bots** | Commands, keyboards and buttons, results in the input with `@name`, mini apps and games in a card over the chats, apps of bots in the menus |
 | **Groups and channels** | Topics, comments, members, administrators, permissions, slow mode, invite links with their own rules, requests to join, allowed reactions, signatures, discussion groups, writing in the name of a channel, recent actions, creation and editing, similar channels, statistics with graphs, also of a post and of a story, sponsored messages |
@@ -38,6 +38,14 @@ Two panels stand beside the chats: the list on the left, the details on the righ
 the edge of the window or is hidden. Chats and documents open as tabs that can be moved, split and floated. On a
 phone the same views are shown one at a time. What is typed goes into the chat in front, wherever the focus is,
 and the keys are listed in Settings, under Shortcuts.
+
+### Links
+
+Links to Telegram open in the application, whether they begin with `https://t.me/` or with `tg://`: chats, messages,
+topics, comments, stories and their albums, profiles, invitations, shared folders, sticker sets, the pages, apps and
+games of bots, contacts and the chats of businesses. A link may bring words along. They are put where the user writes,
+and the user sends them. A link that adds a bot to a group or a channel first says what the bot may do there. Links to
+what this application does not have, such as payments and calls, open in the browser.
 
 ### Notifications
 

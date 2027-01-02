@@ -1026,6 +1026,8 @@ pub struct User {
     pub has_page: bool,
     /// The bot has an app for the menus.
     pub has_menu_app: bool,
+    /// The bot cannot be added to groups.
+    pub stays_out: bool,
     /// What an inline bot expects after its name. Bots without inline answers have none.
     pub inline_hint: Option<String>,
     /// The index of the colour of the name.
@@ -1681,6 +1683,8 @@ pub struct Story {
     pub views: i32,
     pub reactions: i32,
     pub shares: i32,
+    /// The albums on the profile it is in.
+    pub albums: Vec<i32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

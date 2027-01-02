@@ -177,7 +177,7 @@ impl Client {
     }
 
     /// Loads one topic, whose settings are needed.
-    pub(super) fn learn_topic(&self, peer: PeerId, topic: i32, then: impl FnOnce(&Client) + 'static) {
+    pub(crate) fn learn_topic(&self, peer: PeerId, topic: i32, then: impl FnOnce(&Client) + 'static) {
         let query = call("messages.getForumTopicsByID").arg("peer", self.input_peer(peer)).arg("topics", vec![topic]);
         self.try_ask(query, move |client, answer| {
             let found = answer.ok().and_then(|value| {

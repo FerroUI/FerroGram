@@ -3,7 +3,7 @@
 use crate::convert;
 use crate::{explain, Client, SendOptions};
 use ferrogram_core::*;
-use ferrogram_mtproto::{call, random_i64};
+use ferrogram_mtproto::call;
 
 impl Client {
     /// The bot a text starts with, when it offers something for the words after its name.
@@ -82,19 +82,6 @@ impl Client {
             .arg("id", &result.id)
             .arg("schedule_date", options.schedule.map(|date| date as i32));
         self.post(query, vec![message.random_id], options.schedule.is_some());
-    }
-
-    /// Starts a bot in a group, as its links do.
-    pub fn add_bot_to(&self, bot: i64, peer: PeerId, parameter: &str) {
-        if !self.is_live() {
-            return self.add_members(peer, &[bot]);
-        }
-        let query = call("messages.startBot")
-            .arg("bot", self.input_user(bot))
-            .arg("peer", self.input_peer(peer))
-            .arg("random_id", random_i64())
-            .arg("start_param", parameter);
-        self.act(query);
     }
 }
 

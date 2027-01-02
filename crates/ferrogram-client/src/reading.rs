@@ -269,7 +269,7 @@ impl Client {
             ChatKind::Group | ChatKind::Supergroup => (1..=SMALL_GROUP).contains(&chat.member_count),
             _ => false,
         };
-        let read = message.id.server_id().is_some_and(|id| id <= chat.read_outbox_max);
+        let read = message.id.server_id().is_some_and(|id| id <= store.read_by_others(message.peer, message.topic));
         small && message.outgoing && (read || !message.peer.is_user()) && time::now() - message.date < REMEMBERED
     }
 
@@ -279,7 +279,7 @@ impl Client {
             let store = self.store.borrow();
             let Some(message) = store.message(peer, id) else { return done(Vec::new()) };
             let chat = store.chats.get(&peer);
-            let read = id.server_id().is_some_and(|id| chat.is_some_and(|chat| id <= chat.read_outbox_max));
+            let read = id.server_id().is_some_and(|id| id <= store.read_by_others(peer, message.topic));
             let people: Vec<i64> = match peer.is_user() {
                 true => vec![peer.bare()],
                 false => chat.map(|chat| chat.members.iter().map(|member| member.user).collect()).unwrap_or_default(),

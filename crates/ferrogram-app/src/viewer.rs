@@ -677,6 +677,7 @@ fn StoryPage(peer: PeerId, shelf: Shelf, story: Story, at: usize, count: usize, 
         date = format!("{date} \u{b7} {} of {}", at + 1, time::grouped(count as i32));
     }
     let counted = client().read(Part::CHATS, |store| store.chats.get(&peer).is_some_and(|chat| chat.has_stats));
+    let link = crate::kept_stories::story_link(peer, id);
     let kept = story.kept;
     let caption = Some(story.caption.clone()).filter(|caption| !caption.is_empty());
     let can_write = peer.is_user() && !mine;
@@ -781,6 +782,9 @@ fn StoryPage(peer: PeerId, shelf: Shelf, story: Story, at: usize, count: usize, 
                                     orientation: Orientation::Horizontal,
                                     if counted {
                                         VeilButton { icon: icons::POLL, tip: "Statistics", size: 36.0, press: act(move || count_story(peer, id)) }
+                                    }
+                                    if let Some(link) = link {
+                                        VeilButton { icon: icons::LINK, tip: "Copy link", size: 36.0, press: act(move || client().copy(&link, "The link")) }
                                     }
                                     VeilButton { icon: icons::CLOSE, tip: "Close", size: 36.0, press: act(|| ui().close_story()) }
                                 }

@@ -2,9 +2,9 @@
 
 use crate::convert::{peer_of, text};
 use crate::{Client, Part};
-use ferrogram_core::bar::{AnsweredRequest, PeerBar, Stranger};
+use ferrogram_core::bar::{AnsweredRequest, HelperBot, PeerBar, Stranger};
 use ferrogram_core::{ChatKind, PeerId};
-use ferrogram_mtproto::{call, tl, TlObject};
+use ferrogram_mtproto::{call, tl, Tl, TlObject};
 
 pub(crate) fn bar_of(settings: &TlObject) -> PeerBar {
     let about = Stranger {
@@ -18,7 +18,14 @@ pub(crate) fn bar_of(settings: &TlObject) -> PeerBar {
         date: settings.int("request_chat_date").unwrap_or(0) as i64,
         channel: settings.flag("request_chat_broadcast"),
     });
+    let helper = settings.long("business_bot_id").map(|bot| HelperBot {
+        bot,
+        manage: text(settings, "business_bot_manage_url"),
+        paused: settings.flag("business_bot_paused"),
+        answers: settings.flag("business_bot_can_reply"),
+    });
     PeerBar {
+        helper,
         report: settings.flag("report_spam"),
         add: settings.flag("add_contact"),
         block: settings.flag("block_contact"),
@@ -140,6 +147,35 @@ impl Client {
         self.ask(query, |client, _| client.say("Thank you. Your report was sent."));
     }
 
+    /// Stops the bot that answers for the user in a chat, or lets it go on.
+    pub fn pause_helper(&self, peer: PeerId, paused: bool) {
+        self.change_helper(peer, call("account.toggleConnectedBotPaused").arg("paused", paused), |helper| {
+            if let Some(helper) = helper {
+                helper.paused = paused;
+            }
+        });
+    }
+
+    /// Takes a chat away from the bot that answers for the user.
+    pub fn dismiss_helper(&self, peer: PeerId) {
+        self.change_helper(peer, call("account.disablePeerConnectedBot"), |helper| *helper = None);
+    }
+
+    fn change_helper(&self, peer: PeerId, query: Tl, change: impl FnOnce(&mut Option<HelperBot>)) {
+        let Some(before) = self.store.borrow().chats.get(&peer).map(|chat| chat.bar.clone()) else { return };
+        let mut bar = before.clone();
+        change(&mut bar.helper);
+        self.set_bar(peer, bar);
+        if self.is_live() {
+            self.try_ask(query.arg("peer", self.input_peer(peer)), move |client, answer| {
+                if let Err(error) = answer {
+                    client.set_bar(peer, before);
+                    client.complain(crate::explain(&error));
+                }
+            });
+        }
+    }
+
     /// Takes a chat out of the archive that Telegram put there by itself.
     pub fn keep_stranger(&self, peer: PeerId) {
         self.hide_bar(peer);
@@ -216,6 +252,22 @@ mod tests {
         bench.answer("messages.reportSpam", refused(400, "PEER_ID_INVALID"));
         assert_eq!(kind(&bench, PEER), Some(BarKind::Report));
         assert!(bench.client.store.borrow().chats.contains_key(&PEER));
+    }
+
+    #[test]
+    fn a_bot_of_the_business_is_paused_and_sent_away() {
+        let bench = opened(settings().arg("business_bot_id", 77i64).arg("business_bot_manage_url", "https://t.me/helper").flag("business_bot_can_reply", true));
+        let helper = || bench.client.store.borrow().chats[&PEER].bar.helper.clone();
+        assert_eq!(kind(&bench, PEER), Some(BarKind::Helper));
+        assert!(helper().is_some_and(|helper| helper.answers && !helper.paused && helper.manage == "https://t.me/helper"));
+        bench.client.pause_helper(PEER, true);
+        assert!(helper().is_some_and(|helper| helper.paused));
+        bench.answer("account.toggleConnectedBotPaused", refused(400, "PEER_ID_INVALID"));
+        assert!(helper().is_some_and(|helper| !helper.paused));
+        bench.client.dismiss_helper(PEER);
+        bench.answer("account.disablePeerConnectedBot", ok(tl("boolTrue")));
+        // What Telegram suggests about the person is there again.
+        assert_eq!(kind(&bench, PEER), Some(BarKind::Stranger));
     }
 
     #[test]

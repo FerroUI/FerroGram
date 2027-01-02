@@ -7,7 +7,7 @@ use crate::backdrop::{Backdrop, ChatStyle};
 use crate::model::*;
 use crate::notify::{NotifyBook, NotifyScope};
 use crate::saved::{SavedChat, SavedTag};
-use crate::shelf::{Shelf, StoryShelf};
+use crate::shelf::{Shelf, StoryAlbum, StoryShelf};
 use crate::sponsored::{Sponsored, SponsoredList};
 use crate::stats::{Stats, StatsOf};
 use crate::time;
@@ -75,6 +75,8 @@ pub struct Store {
     pub just_joined: Option<PeerId>,
     /// Stories that stay, by whose they are and where they are shown.
     pub shelves: HashMap<(PeerId, Shelf), StoryShelf>,
+    /// The albums of stories on a profile.
+    pub story_albums: HashMap<PeerId, Vec<StoryAlbum>>,
     pub global_privacy: GlobalPrivacy,
     /// The links to the folders of the user, and the new chats of folders that others shared.
     pub folder_links: HashMap<i32, Vec<FolderLink>>,
@@ -716,6 +718,21 @@ impl Store {
             chat.unread = still_unread.or(rest).filter(|_| !at_end || still_unread.is_some()).unwrap_or(0);
             chat.unread_mark = false;
         }
+    }
+
+    /// Somebody has read what the user wrote in a topic.
+    pub fn read_topic_outbox(&mut self, peer: PeerId, topic: i32, max_id: i32) {
+        let topic = self.chats.get_mut(&peer).and_then(|chat| chat.topics.iter_mut().find(|known| known.id == topic));
+        if let Some(topic) = topic {
+            topic.read_outbox_max = topic.read_outbox_max.max(max_id);
+        }
+    }
+
+    /// The last message of a chat or a topic that somebody else has read.
+    pub fn read_by_others(&self, peer: PeerId, topic: Option<i32>) -> i32 {
+        let Some(chat) = self.chats.get(&peer) else { return 0 };
+        let topic = topic.filter(|_| chat.forum).and_then(|topic| chat.topics.iter().find(|known| known.id == topic));
+        topic.map_or(chat.read_outbox_max, |topic| topic.read_outbox_max)
     }
 
     pub fn read_outbox(&mut self, peer: PeerId, max_id: i32) {

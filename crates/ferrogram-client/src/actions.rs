@@ -898,6 +898,16 @@ impl Client {
         self.send_media(key, media, tl("inputMediaDice").arg("emoticon", emoji), options);
     }
 
+    /// Sends the game of a bot.
+    pub fn send_game(&self, key: ThreadKey, bot: i64, name: &str) {
+        if !self.is_live() {
+            return self.say("The demo cannot send the games of bots.");
+        }
+        let media = Media::Game { title: name.to_string(), description: String::new(), photo: None };
+        let game = tl("inputGameShortName").arg("bot_id", self.input_user(bot)).arg("short_name", name);
+        self.send_media(key, media, tl("inputMediaGame").arg("id", game), SendOptions::default());
+    }
+
     pub fn send_poll(&self, key: ThreadKey, poll: Poll, options: SendOptions) {
         let words = |text: &str| tl("textWithEntities").arg("text", text).arg("entities", Vec::<Tl>::new());
         let answers: Vec<Tl> = poll
@@ -1590,9 +1600,11 @@ impl Client {
         }
         let store = self.store.borrow();
         let chat = store.chats.get(&peer)?;
+        let topic = store.message(peer, MessageId::server(id)).and_then(|message| message.topic).filter(|_| chat.forum);
+        let place = topic.map_or_else(|| id.to_string(), |topic| format!("{topic}/{id}"));
         Some(match chat.username.is_empty() {
-            true => format!("https://t.me/c/{}/{id}", peer.bare()),
-            false => format!("https://t.me/{}/{id}", chat.username),
+            true => format!("https://t.me/c/{}/{place}", peer.bare()),
+            false => format!("https://t.me/{}/{place}", chat.username),
         })
     }
 }

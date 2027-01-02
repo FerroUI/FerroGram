@@ -36,6 +36,7 @@ pub fn InfoPanel() -> Element {
         RightPage::Reactions(peer) => rsx! { ReactionsPage { key: format!("h{}", peer.0), peer } },
         RightPage::Links(peer) => rsx! { LinksPage { key: format!("l{}", peer.0), peer } },
         RightPage::Stories(peer) => rsx! { crate::kept_stories::StoriesPage { key: format!("k{}", peer.0), peer } },
+        RightPage::Album(peer, album) => rsx! { crate::kept_stories::StoriesPage { key: format!("k{}:{album}", peer.0), peer, album: Some(album) } },
         RightPage::Similar(peer) => rsx! { crate::similar::SimilarPage { key: format!("v{}", peer.0), peer } },
         RightPage::Statistics(of) => rsx! { crate::statistics::StatisticsPage { key: format!("t{of:?}"), of } },
         RightPage::Requests(peer) => rsx! { RequestsPage { key: format!("r{}", peer.0), peer } },
@@ -91,6 +92,10 @@ struct Profile {
     has_stats: bool,
     /// A bot with an app for the menus.
     menu_app: bool,
+    /// A bot that can be added to groups.
+    joins: bool,
+    /// The user may appoint the administrators of a channel.
+    posts: bool,
 }
 
 fn profile(store: &Store, peer: PeerId, now: i64) -> Profile {
@@ -108,6 +113,9 @@ fn profile(store: &Store, peer: PeerId, now: i64) -> Profile {
             profile.bot = user.is_bot;
             profile.page = user.has_page;
             profile.menu_app = user.has_menu_app;
+            profile.joins = user.is_bot && !user.stays_out && !user.is_support;
+            let appoints = |chat: &Chat| chat.creator || chat.admin.is_some_and(|rights| rights.add_admins);
+            profile.posts = profile.joins && store.chats.values().any(|chat| chat.is_broadcast() && !chat.left && appoints(chat));
             profile.contact = user.is_contact || store.contacts.contains(&user.id);
             profile.blocked = user.is_blocked || store.blocked.contains(&peer.bare());
             profile.verified = user.is_verified;
@@ -410,6 +418,16 @@ fn InfoPage(peer: PeerId, depth: usize) -> Element {
                 if shown.menu_app {
                     crate::menu_apps::MenuAppRow { peer }
                 }
+                if shown.joins {
+                    Card {
+                        StackPanel {
+                            LinkRow { icon: icons::GROUP, title: "Add to a group", leads: true, press: act(move || bring_bot(peer, false)) }
+                            if shown.posts {
+                                LinkRow { icon: icons::CHANNEL, title: "Add to a channel", leads: true, press: act(move || bring_bot(peer, true)) }
+                            }
+                        }
+                    }
+                }
                 SharedRows { peer, stories: shown.stories }
                 if shown.broadcast || shown.bot {
                     crate::similar::SimilarRow { peer, bot: shown.bot }
@@ -496,6 +514,12 @@ pub fn period(seconds: i32) -> String {
         seconds if seconds >= 3600 => format!("After {} hours", seconds / 3600),
         seconds => format!("After {} minutes", seconds / 60),
     }
+}
+
+/// Adds a bot to a group or a channel that is chosen. In a channel it is always an administrator.
+fn bring_bot(bot: PeerId, channel: bool) {
+    let rights = channel.then(|| AdminRights { post_messages: true, edit_messages: true, delete_messages: true, ..AdminRights::default() });
+    crate::choose::add_bot(ferrogram_client::BotGuest { bot, start: String::new(), rights, channel });
 }
 
 fn more_entries(peer: PeerId) -> Vec<Entry> {

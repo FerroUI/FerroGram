@@ -2,7 +2,7 @@
 
 use crate::mini_app::MiniApp;
 use ferrogram_client::host::{after, host, PickedFile, PlayState};
-use ferrogram_client::{client, Contrast, Invite, LinkTarget, MediaKind, Mode, PanelPlace, Part, ThemeChoice};
+use ferrogram_client::{client, Contrast, Invite, LinkTarget, MediaKind, Mode, PanelPlace, Part, ThemeChoice, Within};
 use ferrogram_controls::motion;
 use ferrogram_core::stats::StatsOf;
 use ferrogram_core::*;
@@ -109,8 +109,9 @@ pub enum RightPage {
     /// Channels or bots that are like this one.
     Similar(PeerId),
     Statistics(StatsOf),
-    /// The stories on a profile.
+    /// The stories on a profile, or those of one album.
     Stories(PeerId),
+    Album(PeerId, i32),
     /// The notifications of a chat or of one of its topics.
     Notify(PeerId, Option<i32>),
 }
@@ -129,6 +130,7 @@ impl RightPage {
             | Self::Requests(peer)
             | Self::Similar(peer)
             | Self::Stories(peer)
+            | Self::Album(peer, _)
             | Self::Notify(peer, _)
             | Self::Member(peer, _) => peer,
             Self::Statistics(of) => of.peer(),
@@ -204,8 +206,10 @@ pub enum Dialog {
     /// A picture or a video to post as a story.
     Story(PickedFile),
     StoryViewers(i32),
-    /// The chat that the app of a bot opens in.
-    AppPlace { app: MenuApp, start: String, choose: AppPlaces },
+    /// A chat to choose for something.
+    Choose(crate::choose::Choice),
+    /// The name of an album of stories, or of a new one and the story that goes into it.
+    Album { album: Option<i32>, story: Option<i32> },
     /// Writes a chat down.
     Export(PeerId),
     /// Who pays for a sponsored message.
@@ -886,25 +890,71 @@ impl Ui {
         client().follow(&text::with_scheme(link), |target| {
             let ui = ui();
             match target {
-                LinkTarget::Chat { peer, message, start } => {
-                    ui.open_peer(peer);
-                    if let Some(id) = message {
-                        ui.open_message(ThreadKey::chat(peer), id);
-                    }
-                    // Nothing is sent before the user starts the bot.
-                    if !start.is_empty() && peer.is_user() {
-                        ui.starts.update(|starts| {
-                            starts.insert(peer, start);
-                        });
-                    }
-                }
+                LinkTarget::Chat { peer, within } => ui.open_within(peer, within),
                 LinkTarget::Page { bot, name, start } => crate::mini_app::open_link(bot, name, start),
                 LinkTarget::MenuApp { bot, chat, start, choose } => crate::menu_apps::open_link(bot, chat, start, choose),
+                LinkTarget::AddBot(guest) => crate::choose::add_bot(guest),
+                LinkTarget::Game { bot, name } => crate::choose::send_game(bot, name),
+                LinkTarget::Share(words) => crate::choose::share(words),
+                LinkTarget::App(page) => crate::links::open_page(page),
                 LinkTarget::Invite(invite) => ui.show(Dialog::Invite(invite)),
                 LinkTarget::Folder(invite) => ui.show(Dialog::FolderInvite(invite)),
                 LinkTarget::Outside(url) => host().open_url(&url),
             }
         });
+    }
+
+    /// Opens a chat where a link leads: at a message, a comment, a topic or a story, or with words
+    /// to send.
+    fn open_within(&self, peer: PeerId, within: Within) {
+        if let Some(id) = within.story {
+            return self.open_shared_story(peer, id);
+        }
+        if let Some(album) = within.album {
+            self.open_peer(peer);
+            return self.show_right(vec![RightPage::Info(peer), RightPage::Album(peer, album)]);
+        }
+        if let (Some(post), Some(comment)) = (within.message, within.comment) {
+            self.open_peer(peer);
+            return client().open_comments(peer, MessageId::server(post), move |key| ui().open_message(key, MessageId::server(comment)));
+        }
+        client().find_part(peer, &within.clone(), move |key, message| {
+            let ui = ui();
+            if peer.is_user() {
+                ui.open_peer(peer);
+            }
+            match message {
+                Some(id) => ui.open_message(key, id),
+                None => ui.open_chat(key),
+            }
+            if within.profile {
+                ui.show_right(vec![RightPage::Info(peer)]);
+            }
+            if !within.text.is_empty() {
+                ui.put_words(key, &within.text);
+            }
+            // Nothing is sent before the user starts the bot.
+            if !within.start.is_empty() && peer.is_user() {
+                ui.starts.update(|starts| {
+                    starts.insert(peer, within.start);
+                });
+            }
+        });
+    }
+
+    /// Puts words where the user writes. What is there already is not replaced without a question.
+    pub fn put_words(&self, key: ThreadKey, words: &str) {
+        let (writing, words) = (self.writing(key), words.to_string());
+        let put = move || {
+            writing.update(|writing| {
+                writing.text = words.clone();
+                writing.version += 1;
+            });
+        };
+        match writing.with_untracked(|writing| writing.text.trim().is_empty()) {
+            true => put(),
+            false => self.ask_first("Replace your text?", "You have written something in this chat that is not sent yet.", "Replace", None, move |_| put()),
+        }
     }
 
     // ---- Files ------------------------------------------------------------------------------

@@ -33,6 +33,6 @@ pub use notify::{
 };
 pub use saved::{SavedChat, SavedTag, HIDDEN_AUTHOR};
 pub use menu_apps::{AppPlaces, MenuApp};
-pub use shelf::{Shelf, StoryShelf};
+pub use shelf::{Shelf, StoryAlbum, StoryShelf, MOST_PINS};
 pub use sponsored::{SponsorInfo, Sponsored, SponsoredId, SponsoredList, SponsoredPeer};
 pub use store::{presence_text, thread_rows, LoadedPart, Row, Store};

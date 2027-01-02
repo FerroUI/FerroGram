@@ -2,12 +2,12 @@
 
 use crate::art::{self, Art, Mood};
 use crate::backdrop::Backdrop;
-use crate::bar::{PeerBar, Stranger};
+use crate::bar::{HelperBot, PeerBar, Stranger};
 use crate::model::*;
 use crate::saved::{SavedTag, HIDDEN_AUTHOR};
 use crate::notify::{NotifyPlace, NotifySettings};
 use crate::sample_pdfs;
-use crate::shelf::{Shelf, StoryShelf};
+use crate::shelf::{Shelf, StoryAlbum, StoryShelf};
 use crate::sponsored::{SponsorInfo, Sponsored, SponsoredList};
 use crate::store::{LoadedPart, Store};
 use crate::text::parse_markup;
@@ -35,6 +35,8 @@ const YUKI: i64 = 1008;
 const ASKS_FIRST: i64 = 1009;
 const ASKS_SECOND: i64 = 1010;
 pub const DEMO_BOT: i64 = 1020;
+/// The bot that answers in a chat for the user.
+const DEMO_HELPER: i64 = 1012;
 const SERVICE: i64 = 777_000;
 
 pub const DEMO_TEAM: PeerId = PeerId::channel(2001);
@@ -377,6 +379,10 @@ pub fn fill(store: &mut Store, now: i64) {
     .map(|(command, description)| BotCommand { command: command.into(), description: description.into() })
     .to_vec();
     store.upsert_user(bot);
+    let mut helper = user(DEMO_HELPER, "Order Desk", "order_desk_bot", Presence::Hidden);
+    (helper.is_bot, helper.is_contact) = (true, false);
+    helper.bio = "Answers questions about orders while you are away.".into();
+    store.upsert_user(helper);
     let mut service = user(SERVICE, "Telegram", "", Presence::Hidden);
     service.is_contact = false;
     service.is_verified = true;
@@ -1053,6 +1059,11 @@ fn add_small_talks(store: &mut Store, now: i64) {
     talk.say(LEO, 5 * DAY, "Did the parcel arrive?");
     talk.say(DEMO_ME, 5 * DAY - 900, "Yesterday, thanks a lot.");
     talk.finish(store, 0);
+    // A bot answers in this chat for the user.
+    if let Some(chat) = store.chats.get_mut(&PeerId::user(LEO)) {
+        let helper = HelperBot { bot: DEMO_HELPER, manage: "https://t.me/order_desk_bot".into(), paused: false, answers: true };
+        chat.bar.helper = Some(helper);
+    }
 
     let mut talk = Talk::new(PeerId::user(SARA), now);
     talk.say(DEMO_ME, 12 * DAY, "How was the climb?");
@@ -1195,6 +1206,7 @@ fn add_account_data(store: &mut Store, now: i64) {
             views: 5,
             reactions: 2,
             shares: 0,
+            albums: Vec::new(),
         }],
     };
     let others = [(ADA, 0u32, "Morning light"), (SARA, 1, "Almost there"), (INES, 3, "Colours of today")]
@@ -1213,6 +1225,7 @@ fn add_account_data(store: &mut Store, now: i64) {
                 views: 24,
                 reactions: 0,
                 shares: 0,
+                albums: Vec::new(),
             }],
         });
     // A channel has stories as well, and counts them.
@@ -1230,6 +1243,7 @@ fn add_account_data(store: &mut Store, now: i64) {
             views: 1840,
             reactions: 96,
             shares: 21,
+            albums: Vec::new(),
         }],
     };
     store.stories = std::iter::once(mine).chain(others).chain([told]).collect();
@@ -1245,8 +1259,15 @@ fn add_account_data(store: &mut Store, now: i64) {
         views,
         reactions: views / 4,
         shares: views / 20,
+        albums: Vec::new(),
     };
-    let shelf = |stories: Vec<Story>| StoryShelf { count: stories.len() as i32, stories, complete: true };
+    let shelf = |stories: Vec<Story>| StoryShelf { count: stories.len() as i32, stories, complete: true, pins: Vec::new() };
+    // Some of them, as an album on the profile.
+    let album = |store: &mut Store, peer: PeerId, id: i32, title: &str, which: &[i32]| {
+        store.story_albums.entry(peer).or_default().push(StoryAlbum { id, title: title.into() });
+        store.shelves.insert((peer, Shelf::Album(id)), StoryShelf { complete: true, ..StoryShelf::default() });
+        which.iter().rev().for_each(|story| store.put_in_album(peer, id, *story, true));
+    };
     let me = PeerId::user(DEMO_ME);
     let archive: Vec<Story> = store.stories_on(me, Shelf::News).iter().rev().cloned().chain([
         kept(-1, 6, 5, "The first snow", 31, true),
@@ -1259,6 +1280,9 @@ fn add_account_data(store: &mut Store, now: i64) {
     let of_ada = [(0, 9, "Morning light"), (4, 21, "Above the clouds"), (8, 36, "The harbour at six"), (10, 52, "Blue hour"), (13, 80, "")];
     let of_ada = of_ada.into_iter().enumerate().map(|(at, (seed, days, caption))| kept(-1 - at as i32, days, seed, caption, 0, true)).collect();
     store.shelves.insert((PeerId::user(ADA), Shelf::Profile), shelf(of_ada));
+    album(store, me, 1, "Winter", &[-1, -3]);
+    album(store, PeerId::user(ADA), 1, "At the sea", &[-3, -1]);
+    album(store, PeerId::user(ADA), 2, "From above", &[-2, -4]);
     if let Some(chat) = store.chats.get_mut(&PeerId::user(ADA)) {
         chat.kept_stories = true;
     }
@@ -1436,6 +1460,7 @@ pub fn new_story(store: &Store, now: i64) -> (PeerId, Story) {
         views: 0,
         reactions: 0,
         shares: 0,
+        albums: Vec::new(),
     };
     (peer, story)
 }

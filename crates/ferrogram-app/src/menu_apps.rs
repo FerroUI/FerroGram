@@ -1,11 +1,9 @@
 //! The apps of bots in the menus: how they get there, and how they are opened.
 
 use crate::common::*;
-use crate::dialogs::{close, Sheet};
+use crate::choose::{can_write, choose};
 use crate::mini_app;
-use crate::people::{PeerAction, PeerRow};
 use ferrogram_client::WebAppDoor;
-use ferrogram_controls::reading::room;
 use ferrogram_core::{AppPlaces, MenuApp};
 
 /// Where the terms of such apps are.
@@ -87,13 +85,21 @@ fn ask(app: MenuApp, then: Act) {
 
 /// Follows a link to the app of a bot: into the chat in front, into another one, or into one that
 /// is chosen first.
-pub fn open_link(bot: PeerId, chat: Option<PeerId>, start: String, choose: Option<AppPlaces>) {
+pub fn open_link(bot: PeerId, chat: Option<PeerId>, start: String, places: Option<AppPlaces>) {
     client().look_at_menu_app(bot.bare(), move |app| {
         let (added, title) = (app.added, client().chat_title(bot));
         let known = app.clone();
         let go = act(move || {
-            if let Some(choose) = choose {
-                return ui().show(Dialog::AppPlace { app: known.clone(), start: start.clone(), choose });
+            if let Some(places) = places {
+                let (app, start, bot) = (known.clone(), start.clone(), known.bot);
+                let may = {
+                    let app = app.clone();
+                    move |store: &Store, peer: PeerId| can_write(store, peer) && app.fits(store, peer) && places.hold(store, peer, bot)
+                };
+                return choose(format!("Open {} in", app.name), "No chat for this app", may, move |peer| {
+                    ui().open_peer(peer);
+                    open(peer, &app, start.clone());
+                });
             }
             let here = chat.or_else(|| untrack(|| ui().current()).map(|key| key.peer));
             let fits = |peer: &PeerId| known.fits(&client().store.borrow(), *peer);
@@ -139,55 +145,6 @@ pub fn MenuAppRow(peer: PeerId) -> Element {
     rsx! {
         Card {
             SwitchRow { title: "App in the menu", icon: icons::DEVICES, on, change }
-        }
-    }
-}
-
-/// The chats an app can be opened in.
-#[component(rerender)]
-pub fn AppPlaceDialog(app: MenuApp, start: String, choose: AppPlaces) -> Element {
-    let query = use_signal(String::new);
-    let now = client().minute.get();
-    let found = query.get();
-    let list: Vec<PeerId> = client().read(Part::CHATS, |store| {
-        let may = |peer: &PeerId| {
-            let open = store.chats.get(peer).is_none_or(|chat| chat.can_send() && !chat.left);
-            open && app.fits(store, *peer) && choose.hold(store, *peer, app.bot)
-        };
-        match found.trim().is_empty() {
-            true => store.chat_list(0, now).into_iter().filter(may).collect(),
-            false => store.search_peers(&found).into_iter().filter(may).take(60).collect(),
-        }
-    });
-    let (count, empty) = (list.len(), list.is_empty());
-    let title = format!("Open {} in", app.name);
-    let row = RowMaker(Rc::new(move |index| {
-        let (app, start) = (app.clone(), start.clone());
-        let press = PeerAction(Rc::new(move |peer| {
-            let (app, start) = (app.clone(), start.clone());
-            close();
-            ui().open_peer(peer);
-            open(peer, &app, start);
-        }));
-        (Key::from(list[index].0), rsx! { Border { padding: (10.0, 1.0), PeerRow { peer: list[index], press } } })
-    }));
-    rsx! {
-        Sheet {
-            title,
-            full: true,
-            Grid {
-                row_definitions: "Auto,*",
-                height: 430.0,
-                Decorator { margin: (16.0, 0.0, 16.0, 8.0), SearchField { value: query, hint: "Search chats", focus: !ui().is_phone() } }
-                Decorator {
-                    Grid.row: 1,
-                    if empty {
-                        Empty { icon: icons::SEARCH, title: "No chat for this app" }
-                    } else {
-                        Rows { count, row_height: room(56.0, &[Font::BODY, Font::CAPTION]), row }
-                    }
-                }
-            }
         }
     }
 }

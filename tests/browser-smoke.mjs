@@ -1387,6 +1387,106 @@ try {
         await shoot("16-archive");
     });
 
+    await check("the albums of a profile", async () => {
+        await go("chat:Ada Lovett", 400);
+        await go("stories", 700);
+        await pressOn("At the sea");
+        await sleep(500);
+        await shoot("16-album");
+        // A link leads to an album as well.
+        await go("chat:0", 300);
+        await go("follow:https://t.me/ada_lovett/a/2", 700);
+        await until("the album of the link", ({ chat, right }) => chat === "Ada Lovett" && right.startsWith("Album("));
+        // The user makes one, gives it another name and removes it.
+        await go("settings:Stories", 600);
+        await pressOn("On my profile");
+        await untilSeen("Winter");
+        await go("dialog:album", 400);
+        await page.type("Summer");
+        await pressOn("Create");
+        await pressOn("Summer");
+        await untilSeen("Nothing in this album");
+        await shoot("16-own-album");
+        await pressOn("Summer");
+        await pressOn("Delete album");
+        await until("the question", ({ dialog }) => dialog);
+        await pressOn("Delete");
+        await until("it is gone", ({ albums }) => albums === 1);
+        await untilSeen("All");
+        await go("chats");
+    });
+
+    await check("a link leads to what it names", async () => {
+        await go("chat:0", 300);
+        // A topic, by its number and as the one that holds a message.
+        await go("follow:https://t.me/rust_graphics/20", 400);
+        await until("the topic", ({ chat, topic }) => chat === "Rust Graphics" && topic === 20);
+        await go("follow:https://t.me/rust_graphics/2", 400);
+        await until("the topic of the message", ({ topic, aim }) => topic === 1 && aim.startsWith("Middle("));
+        // A comment on a post, in the group where it was written.
+        await go("follow:https://t.me/ferroui/1?comment=1003", 600);
+        await until("the comment", ({ chat, aim }) => chat === "FerroUI Talk" && aim.startsWith("Middle("));
+        await shoot("19-comment-link");
+        await go("follow:https://t.me/maya_chen?text=See+you+at+10%3A30", 400);
+        await until("the words", ({ chat, writing }) => chat === "Maya Chen" && writing === "See you at 10:30");
+        // What was written is not thrown away without a question.
+        await go("follow:https://t.me/maya_chen?text=Hello", 400);
+        await until("the question", ({ dialog, writing }) => dialog && writing === "See you at 10:30");
+        await pressOn("Replace");
+        await until("the other words", ({ writing }) => writing === "Hello");
+        await go("write:", 200);
+        await go("follow:https://t.me/maya_chen?profile", 400);
+        await until("the profile", ({ right }) => right.startsWith("Info("));
+        await go("follow:https://t.me/share/url?url=https%3A%2F%2Fferroui.com&text=Have%20a%20look", 400);
+        await untilSeen("Share with");
+        await shoot("19-share-link");
+        await page.type("Tatra");
+        await sleep(400);
+        await pressOn("Tatra weekend");
+        await until("the link in the input", ({ chat, writing }) => chat === "Tatra weekend" && writing === "https://ferroui.com\nHave a look");
+        await go("write:", 200);
+        await go("follow:https://t.me/ada_lovett/s/-2", 900);
+        await until("the story", ({ story }) => story);
+        await go("back", 500);
+        await go("follow:tg://settings/privacy/2sv", 500);
+        await until("the page of the settings", ({ left }) => left === "Settings(Password)");
+        await go("follow:tg://new/group", 400);
+        await until("a new group", ({ left }) => left === "NewGroup");
+        await go("chats");
+    });
+
+    await check("a bot is added to a group by its link", async () => {
+        await go("follow:https://t.me/ferro_build_bot?startgroup=main&admin=delete_messages+pin_messages", 500);
+        await untilSeen("Add Build Bot to a group");
+        await shoot("19-bot-group");
+        await pressOn("Tatra weekend");
+        await untilSeen("Add Build Bot?");
+        await shoot("19-bot-question");
+        await pressOn("Add");
+        await until("its group", ({ chat }) => chat === "Tatra weekend");
+        await go("members", 500);
+        await untilSeen("Build Bot");
+    });
+
+    await check("a bot that answers for the user", async () => {
+        await go("chat:Leo Novak", 400);
+        // A press beside the open panel would only close that.
+        await go("close", 400);
+        await untilSeen("Order Desk answers here for you.");
+        await shoot("19-helper-bot");
+        await pressOn("Pause");
+        await untilSeen("Order Desk is paused in this chat.");
+        await pressOn("Go on");
+        await untilSeen("Order Desk answers here for you.");
+        await pressOn("Remove");
+        await until("the question", ({ dialog }) => dialog);
+        await shoot("19-helper-question");
+        await pressOn("Remove from this chat");
+        await until("the answer", ({ dialog }) => !dialog);
+        await sleep(600);
+        await shoot("19-helper-gone");
+    });
+
     await check("a folder that is shared by a link", async () => {
         await go("edit-folder:2", 500);
         await pressOn("New link");

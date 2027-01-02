@@ -458,6 +458,14 @@ impl Client {
                     self.change(Part::CHATS.and(Part::MESSAGES), |store| store.read_outbox(peer, max));
                 }
             }
+            "updateReadChannelDiscussionOutbox" => {
+                if let (Some(peer), Some(topic)) = (channel, update.int("top_msg_id")) {
+                    let max = update.int("read_max_id").unwrap_or(0);
+                    self.change(Part::CHATS.and(Part::MESSAGES), |store| store.read_topic_outbox(peer, topic, max));
+                }
+            }
+            // Something changed that no update tells.
+            "updatePtsChanged" => self.fetch_difference(),
             "updateReadChannelDiscussionInbox" => {
                 if let Some(peer) = channel {
                     let (topic, max) = (update.int("top_msg_id"), update.int("read_max_id").unwrap_or(0));

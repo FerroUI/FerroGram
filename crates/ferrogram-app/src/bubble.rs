@@ -628,10 +628,8 @@ fn BubbleBody(
     let in_translation = translated.is_some();
     let body: RichText = translated.unwrap_or_else(|| speaker.body.clone());
     let i = inks(theme, outgoing);
-    let peer = look.key.peer;
-    let read = use_memo(move || {
-        client().read(Part::CHATS, |store| store.chats.get(&peer).map_or(0, |chat| chat.read_outbox_max))
-    });
+    let (peer, topic) = (look.key.peer, head.topic);
+    let read = use_memo(move || client().read(Part::CHATS, |store| store.read_by_others(peer, topic)));
     let read = end.id.server_id().is_some_and(|id| id <= read.get());
     let meta = Meta::of(&end, read, look.broadcast);
 

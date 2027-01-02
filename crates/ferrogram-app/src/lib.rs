@@ -9,6 +9,7 @@ mod backdrop;
 mod bubble;
 mod chat_list;
 mod chat_view;
+mod choose;
 mod common;
 mod composer;
 mod dialogs;

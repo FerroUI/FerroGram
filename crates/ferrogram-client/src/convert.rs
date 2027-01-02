@@ -141,6 +141,7 @@ pub fn user(object: &TlObject) -> Option<User> {
         menu: None,
         has_page: object.flag("bot_has_main_app"),
         has_menu_app: object.flag("bot_attach_menu"),
+        stays_out: object.flag("bot_nochats"),
         inline_hint: object.str("bot_inline_placeholder").map(str::to_string),
         color: color(object, id),
         min: object.flag("min"),
@@ -1299,6 +1300,7 @@ pub fn story(object: &TlObject, read_up_to: i32) -> Option<Story> {
         views: object.obj("views").and_then(|views| views.int("views_count")).unwrap_or(0),
         reactions: object.obj("views").and_then(|views| views.int("reactions_count")).unwrap_or(0),
         shares: object.obj("views").and_then(|views| views.int("forwards_count")).unwrap_or(0),
+        albums: object.vec("albums").iter().filter_map(TlValue::as_int).collect(),
     })
 }
 

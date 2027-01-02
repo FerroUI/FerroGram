@@ -23,6 +23,19 @@ pub struct PeerBar {
     /// How many metres away somebody is who was found nearby.
     pub distance: Option<i32>,
     pub about: Option<Stranger>,
+    /// The bot that answers in this chat for the user.
+    pub helper: Option<HelperBot>,
+}
+
+/// A bot that manages chats for the user, as a business lets one do.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HelperBot {
+    pub bot: i64,
+    /// Where it is set up.
+    pub manage: String,
+    pub paused: bool,
+    /// It answers, and does not only read.
+    pub answers: bool,
 }
 
 /// The chat somebody asked to join.
@@ -48,6 +61,7 @@ pub struct Stranger {
 /// The one suggestion that is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BarKind {
+    Helper,
     Request,
     /// Add, block or report somebody unknown.
     Stranger,
@@ -61,6 +75,7 @@ pub enum BarKind {
 impl PeerBar {
     pub fn kind(&self) -> Option<BarKind> {
         Some(match self {
+            Self { helper: Some(_), .. } => BarKind::Helper,
             Self { request: Some(_), .. } => BarKind::Request,
             Self { add: true, block: true, .. } => BarKind::Stranger,
             Self { report: true, .. } => BarKind::Report,
@@ -72,9 +87,9 @@ impl PeerBar {
         })
     }
 
-    /// Takes the suggestions away. What is known about a stranger stays true.
+    /// Takes the suggestions away. What is known about a stranger stays true, and a bot goes on.
     pub fn hide(&mut self) {
-        *self = Self { about: self.about.take(), ..Self::default() };
+        *self = Self { about: self.about.take(), helper: self.helper.take(), ..Self::default() };
     }
 }
 
@@ -183,8 +198,12 @@ mod tests {
         assert_eq!(PeerBar { report: true, ..PeerBar::default() }.kind(), Some(BarKind::Report));
         assert_eq!(PeerBar { add: true, ..PeerBar::default() }.kind(), Some(BarKind::Add));
         let request = Some(AnsweredRequest { title: "Team".into(), ..AnsweredRequest::default() });
-        assert_eq!(PeerBar { request, ..all }.kind(), Some(BarKind::Request));
+        assert_eq!(PeerBar { request, ..all.clone() }.kind(), Some(BarKind::Request));
         assert_eq!(PeerBar::default().kind(), None);
+        let mut helped = PeerBar { helper: Some(HelperBot { bot: 7, ..HelperBot::default() }), ..all };
+        assert_eq!(helped.kind(), Some(BarKind::Helper));
+        helped.hide();
+        assert_eq!(helped.kind(), Some(BarKind::Helper), "hiding a suggestion does not stop a bot");
     }
 
     #[test]

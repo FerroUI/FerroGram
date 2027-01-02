@@ -1,6 +1,7 @@
 //! What a press on a link, a name, a command or a piece of code in a text does.
 
 use crate::common::*;
+use ferrogram_client::AppPage;
 use ferrogram_controls::{link_under_pointer, shows};
 use ferrogram_core::sponsored::is_of_telegram;
 use ferrogram_core::text::with_scheme;
@@ -28,6 +29,49 @@ fn press(kind: &EntityKind, text: &str) {
         EntityKind::Code => client().copy(text, "The code"),
         EntityKind::Pre(language) => open_code(language, text),
         _ => {}
+    }
+}
+
+/// Opens the part of the application that a link names.
+pub fn open_page(page: AppPage) {
+    let ui = ui();
+    match page {
+        AppPage::Settings(path) if path == "saved-messages" => ui.open_peer(PeerId::user(client().me())),
+        AppPage::Settings(path) => {
+            ui.push_left(LeftPage::Settings(Section::Main));
+            let section = section_of(&path);
+            if section != Section::Main {
+                ui.push_left(LeftPage::Settings(section));
+            }
+        }
+        AppPage::Contacts => ui.push_left(LeftPage::Contacts),
+        AppPage::NewGroup => ui.push_left(LeftPage::NewGroup),
+        AppPage::NewChannel => ui.push_left(LeftPage::NewChannel { broadcast: true }),
+        AppPage::Search => crate::shell::search_everywhere(),
+    }
+}
+
+/// The page of the settings that a link names, or the one it is nearest to.
+fn section_of(path: &str) -> Section {
+    let (first, second) = path.split_once('/').unwrap_or((path, ""));
+    let second = second.split('/').next().unwrap_or_default();
+    match (first, second) {
+        ("edit", "log-out" | "add-account") => Section::Main,
+        ("edit" | "edit_profile" | "change_number" | "profile-photo" | "profile-color", _) => Section::Profile,
+        ("notifications", _) => Section::Notifications,
+        ("password", _) | ("privacy", "2sv") => Section::Password,
+        ("privacy", "passcode") => Section::Passcode,
+        ("privacy", "blocked") => Section::Blocked,
+        ("privacy", "active-websites") => Section::Sites,
+        ("privacy" | "auto_delete" | "phone_privacy" | "login_email", _) => Section::Privacy,
+        ("devices", _) => Section::Sessions,
+        ("data" | "chat", _) => Section::Data,
+        ("appearance", "stickers-and-emoji") => Section::Stickers,
+        ("appearance" | "theme" | "themes" | "power-saving", _) => Section::Appearance,
+        ("folders", _) => Section::Folders,
+        ("language", _) => Section::Language,
+        ("faq" | "features" | "ask-question" | "privacy-policy", _) => Section::About,
+        _ => Section::Main,
     }
 }
 
@@ -129,5 +173,14 @@ mod tests {
         assert_eq!(ending("go"), "go");
         assert_eq!(ending("../x"), "x");
         assert_eq!(ending(""), "txt");
+    }
+
+    #[test]
+    fn a_link_to_the_settings_opens_the_nearest_page() {
+        assert_eq!(Section::Main, section_of(""));
+        assert_eq!(Section::Password, section_of("privacy/2sv/change"));
+        assert_eq!(Section::Privacy, section_of("privacy/last-seen"));
+        assert_eq!(Section::Stickers, section_of("appearance/stickers-and-emoji/archived"));
+        assert_eq!(Section::Main, section_of("stars/top-up"));
     }
 }

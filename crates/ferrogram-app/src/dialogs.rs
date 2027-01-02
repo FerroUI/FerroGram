@@ -5,7 +5,6 @@ use crate::bubble::{ChatLook, MessageRow, NotePart};
 use crate::common::*;
 use crate::invites::{CodeDialog, LinkDialog};
 use crate::media::{ReactionFace, StickerPart};
-use crate::menu_apps::AppPlaceDialog;
 use crate::notifications::{MuteDialog, ToneDialog};
 use crate::passing::{can_pass, LastsChoice};
 use crate::people::{PeerAction, PeerRow};
@@ -32,7 +31,8 @@ pub fn Dialogs() -> Element {
         Dialog::Forward { from, messages } => rsx! { ForwardDialog { from: Some(from), messages, text: String::new() } },
         Dialog::Share(text) => rsx! { ForwardDialog { from: None, messages: Vec::new(), text } },
         Dialog::Export(peer) => rsx! { crate::export::ExportDialog { peer } },
-        Dialog::AppPlace { app, start, choose } => rsx! { AppPlaceDialog { app, start, choose } },
+        Dialog::Choose(choice) => rsx! { crate::choose::ChooseDialog { choice } },
+        Dialog::Album { album, story } => rsx! { crate::kept_stories::AlbumDialog { album, story } },
         Dialog::Files { key, files, as_files } => rsx! { FilesDialog { thread: key, files, as_files } },
         Dialog::Poll(thread) => rsx! { PollDialog { thread } },
         Dialog::Checklist(thread) => rsx! { ChecklistDialog { thread: Some(thread), list: None } },

@@ -711,10 +711,7 @@ impl MiniApp {
         let asks = data.get("chat_types").and_then(Value::as_array).is_some_and(|types| !types.is_empty());
         self.close();
         match untrack(|| ui().current()).filter(|_| !asks) {
-            Some(key) => ui().writing(key).update(|writing| {
-                writing.text = text;
-                writing.version += 1;
-            }),
+            Some(key) => ui().put_words(key, &text),
             None => ui().show(Dialog::Share(text)),
         }
     }
