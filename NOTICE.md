@@ -17,4 +17,5 @@ trailer of **Sintel** by the Durian Open Movie Team, (c) copyright Blender Found
 https://durian.blender.org/, under the
 [Creative Commons Attribution 3.0 Unported](https://creativecommons.org/licenses/by/3.0/) license. The text of the
 license is beside the file. Changes: cut to 00:02-00:14, scaled to 320 x 180, converted to Rec. 709 and encoded
-again as H.264 and AAC.
+again as H.264 and AAC. `sintel-round.mp4` and `sintel-loop.mp4` beside it are two scenes of this file, cut and
+scaled to 240 x 240 and to 320 x 134, the second without its sound.

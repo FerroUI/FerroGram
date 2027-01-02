@@ -514,6 +514,8 @@ fn offset_of_the_system() -> Option<i64> {
 fn site_file(url: &str) -> Option<&'static [u8]> {
     match url {
         "media/sintel-sample.mp4" => Some(include_bytes!("../../ferrogram-browser/wwwroot/media/sintel-sample.mp4")),
+        "media/sintel-round.mp4" => Some(include_bytes!("../../ferrogram-browser/wwwroot/media/sintel-round.mp4")),
+        "media/sintel-loop.mp4" => Some(include_bytes!("../../ferrogram-browser/wwwroot/media/sintel-loop.mp4")),
         _ => None,
     }
 }

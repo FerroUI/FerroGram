@@ -730,6 +730,22 @@ fn add_forum(store: &mut Store, now: i64) {
     store.set_notify(NotifyPlace::Chat(FORUM), NotifySettings { muted_until: Some(now + 30 * DAY), ..NotifySettings::default() });
 }
 
+/// A scene of the sample film.
+fn film(id: i64, name: &str, size: i64, (width, height): (i32, i32), duration: f64, kind: DocumentKind) -> Document {
+    let mut film = document(id, name, "video/mp4", Vec::new());
+    film.file = FileRef {
+        key: format!("demo/{name}").into(),
+        source: FileSource::Url(format!("media/{name}").into()),
+        dc: 0,
+        size,
+    };
+    (film.width, film.height) = (width, height);
+    film.duration = duration;
+    film.thumb = Some(picture("film-thumb", art::landscape(2, 480, 270)));
+    film.kind = kind;
+    film
+}
+
 fn add_private_talks(store: &mut Store, now: i64) {
     let mut talk = Talk::new(PeerId::user(ADA), now);
     talk.say(ADA, 2 * DAY, "Hi! Do you have the numbers from the last run?");
@@ -748,19 +764,14 @@ fn add_private_talks(store: &mut Store, now: i64) {
     talk.say(DEMO_ME, DAY + 2 * HOUR, "Done, two small changes. The rest reads well.");
     talk.say(MAYA, DAY + HOUR, "").media = Some(voice(6030, &[523, 494, 440, 392, 440, 523], 3.6));
     let trailer = talk.say(MAYA, 80 * MINUTE, "This is the film I told you about: Sintel, © Blender Foundation, CC BY 3.0. https://durian.blender.org/");
-    let mut film = document(6031, "sintel-sample.mp4", "video/mp4", Vec::new());
-    film.file = FileRef {
-        key: "demo/sintel-sample.mp4".into(),
-        source: FileSource::Url("media/sintel-sample.mp4".into()),
-        dc: 0,
-        size: 423_728,
-    };
-    film.width = 640;
-    film.height = 360;
-    film.duration = 12.0;
-    film.thumb = Some(picture("film-thumb", art::landscape(2, 480, 270)));
-    film.kind = DocumentKind::Video { round: false };
-    trailer.media = Some(Media::Document(film));
+    trailer.media = Some(Media::Document(film(
+        6031,
+        "sintel-sample.mp4",
+        423_728,
+        (640, 360),
+        12.0,
+        DocumentKind::Video { round: false },
+    )));
     talk.say(DEMO_ME, 70 * MINUTE, "Watching it tonight!");
     talk.say(MAYA, 66 * MINUTE, "").media = Some(Media::Document(sticker(Mood::Love)));
     talk.finish(store, 0);
@@ -796,6 +807,22 @@ fn add_private_talks(store: &mut Store, now: i64) {
     talk.say(INES, 2 * DAY + HOUR, "").media = Some(Media::Photo(photo(1, 560, 380)));
     talk.say(INES, 2 * DAY + HOUR - 30, "From last year. Same place?");
     talk.say(SARA, 2 * DAY, "Same place, better weather ☀️");
+    talk.say(INES, DAY + 4 * HOUR, "").media = Some(Media::Document(film(
+        6032,
+        "sintel-round.mp4",
+        106_461,
+        (240, 240),
+        2.5,
+        DocumentKind::Video { round: true },
+    )));
+    talk.say(LEO, DAY + 3 * HOUR, "Me before the first coffee").media = Some(Media::Document(film(
+        6033,
+        "sintel-loop.mp4",
+        61_259,
+        (320, 134),
+        1.5,
+        DocumentKind::Gif,
+    )));
     talk.say(SARA, 10 * HOUR, "").media = Some(Media::Contact {
         first_name: "Mountain".into(),
         last_name: "Hut".into(),
