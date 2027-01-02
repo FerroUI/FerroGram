@@ -374,7 +374,7 @@ impl Client {
     /// The file of a message that was sent from here is known under the name the server gave it.
     fn keep_sent_file(&self, message: &Message) {
         let old = self.store.borrow().message(message.peer, message.id);
-        let Some(old) = old else { return };
+        let Some(old) = old.filter(|old| !matches!(old.media, Some(Media::Passing { .. }))) else { return };
         let (Some(had), Some(has)) = (sent_blob(&old), crate::files::files_of(message).into_iter().next()) else {
             return;
         };
@@ -518,6 +518,19 @@ impl Client {
                             });
                         }
                     });
+                }
+            }
+            "updateReadMessagesContents" => self.contents_read(None, &ids()),
+            "updateChannelReadMessagesContents" => self.contents_read(channel, &ids()),
+            "updateChannelAvailableMessages" => {
+                if let (Some(peer), Some(least)) = (channel, update.int("available_min_id")) {
+                    self.change(Part::ALL, |store| store.forget_before(peer, MessageId::server(least)));
+                }
+            }
+            "updateWebPage" | "updateChannelWebPage" => {
+                let page = update.obj("webpage");
+                if let Some(id) = page.and_then(|page| page.long("id")) {
+                    self.page_arrived(id, page.and_then(convert::web_page));
                 }
             }
             "updateChannelMessageViews" | "updateChannelMessageForwards" => {

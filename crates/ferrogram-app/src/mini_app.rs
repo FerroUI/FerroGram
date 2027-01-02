@@ -998,23 +998,29 @@ fn FootPress(look: FootButton, first: bool, press: Act) -> Element {
     let active = look.active && !look.busy;
     rsx! {
         Button {
-            class: "plain",
+            // The page chooses the surface, so the pointer only darkens it.
+            class: "veil",
             height: room(46.0, &[Font::BODY]),
             margin: 4.0,
             corner_radius: Radius::CONTROL + 2.0,
             horizontal_alignment: HorizontalAlignment::Stretch,
-            horizontal_content_alignment: HorizontalAlignment::Center,
-            background: color(fill),
+            horizontal_content_alignment: HorizontalAlignment::Stretch,
+            vertical_content_alignment: VerticalAlignment::Stretch,
             opacity: if active { 1.0 } else { 0.6 },
             is_enabled: active,
             on_click: move |_| press(),
-            StackPanel {
-                orientation: Orientation::Horizontal,
-                spacing: 10.0,
-                if look.busy {
-                    ProgressRing { width: 18.0, height: 18.0, foreground: color(ink) }
+            Border {
+                background: color(fill),
+                corner_radius: Radius::CONTROL + 2.0,
+                StackPanel {
+                    orientation: Orientation::Horizontal,
+                    horizontal_alignment: HorizontalAlignment::Center,
+                    spacing: 10.0,
+                    if look.busy {
+                        ProgressRing { width: 18.0, height: 18.0, foreground: color(ink) }
+                    }
+                    { strong(look.text, Font::BODY + 0.5, ink) }
                 }
-                { strong(look.text, Font::BODY + 0.5, ink) }
             }
         }
     }
@@ -1124,11 +1130,11 @@ pub fn MenuPageButton(peer: PeerId, menu: BotMenu, #[prop(default = false)] narr
     let url = menu.url.clone();
     rsx! {
         Button {
-            class: "plain",
+            class: "main",
+            min_height: 0.0,
             height: room(32.0, &[Font::CAPTION]),
             padding: (10.0, 0.0),
             corner_radius: 16.0,
-            background: color(p.accent_fill),
             vertical_alignment: VerticalAlignment::Center,
             ToolTip.tip: menu.text.clone(),
             on_click: move |_| open_button(peer, peer.bare(), WebAppDoor::Menu { url: url.clone() }),

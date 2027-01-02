@@ -322,7 +322,7 @@ impl Client {
             if bytes.is_empty() {
                 self.file(&job.file).set(FileState::Failed("The file is empty.".into()));
             } else {
-                self.file_ready(&job.file, bytes, true);
+                self.file_ready(&job.file, bytes, !self.is_passing(job.origin));
             }
             self.next_files();
             return;
@@ -513,7 +513,11 @@ pub fn files_of(message: &Message) -> Vec<FileRef> {
         files.extend(document.thumb.iter().map(|thumb| thumb.file.clone()));
     }
     let mut files = Vec::new();
-    match &message.media {
+    let media = match &message.media {
+        Some(Media::Passing { media, .. }) => Some(&**media),
+        media => media.as_ref(),
+    };
+    match media {
         Some(Media::Photo(photo)) => files.extend([photo.preview.file.clone(), photo.full.file.clone()]),
         Some(Media::Document(document)) => of_document(document, &mut files),
         Some(Media::WebPage(page)) => {

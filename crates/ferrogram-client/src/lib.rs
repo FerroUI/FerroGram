@@ -21,10 +21,12 @@ mod invites;
 mod login;
 pub mod net;
 mod notify;
+mod passing;
 mod password;
 mod peer_actions;
 mod reading;
 mod settings;
+mod sponsored;
 mod stories;
 mod tasks;
 #[cfg(test)]
@@ -44,6 +46,7 @@ pub use password::PasswordState;
 pub use peer_actions::{Invite, LinkTarget};
 pub use reading::{Unseen, LANGUAGES};
 pub use settings::{Contrast, Motion, PanelPlace, Settings, ThemeChoice};
+pub use sponsored::ReportStep;
 pub use stories::StoryViewer;
 pub use tasks::{MOST_TASKS, TASK_LENGTH};
 pub use web_apps::{WebApp, WebAppDoor, WebAppPage};
@@ -131,6 +134,8 @@ pub struct Client {
     typing_sent: Cell<i64>,
     /// The page of a bot whose answer the server took last.
     answered: Signal<Option<i64>>,
+    /// What passes and was opened here, with the time when it is gone. What is opened once has none.
+    opened: RefCell<std::collections::HashMap<(PeerId, MessageId), i64>>,
 }
 
 ferro_thread_local! {
@@ -180,6 +185,7 @@ impl Client {
                 asked: RefCell::default(),
                 typing_sent: Cell::new(0),
                 answered: signal(None),
+                opened: RefCell::default(),
             })
         });
         let weak = client.weak.clone();
@@ -433,6 +439,7 @@ impl Client {
         self.change(Part::ALL, Store::clear);
         *self.position.borrow_mut() = Default::default();
         self.asked.borrow_mut().clear();
+        self.opened.borrow_mut().clear();
         self.files.clear();
         self.emoji.clear();
         self.active.set(None);

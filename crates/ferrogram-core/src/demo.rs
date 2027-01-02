@@ -4,6 +4,7 @@ use crate::art::{self, Art, Mood};
 use crate::model::*;
 use crate::notify::{NotifyPlace, NotifySettings};
 use crate::sample_pdfs;
+use crate::sponsored::{SponsorInfo, Sponsored, SponsoredList};
 use crate::store::{LoadedPart, Store};
 use crate::text::parse_markup;
 
@@ -47,6 +48,45 @@ pub fn picture(key: &str, art: Art) -> Picture {
 fn photo(seed: u32, width: usize, height: usize) -> Photo {
     let preview = picture(&format!("photo-{seed}-{width}x{height}"), art::landscape(seed, width, height));
     Photo { id: 5000 + seed as i64, full: preview.clone(), preview, spoiler: false }
+}
+
+/// A photo with the small picture that is shown before it is opened.
+fn covered(mut photo: Photo, seed: u32) -> Photo {
+    photo.preview.tiny = Some(Blob(art::landscape(seed, 24, 18).png.into()));
+    photo
+}
+
+/// A sponsored message as a channel could have one. Nobody pays for it: it leads to the site of the
+/// library this application is made with.
+pub fn advert() -> Sponsored {
+    Sponsored {
+        id: std::rc::Rc::from(*b"demo"),
+        url: "https://ferroui.com".into(),
+        title: "FerroUI".into(),
+        body: parse_markup("One interface in Rust for the desktop, the phone and the browser. This is how a **sponsored message** looks in the demo."),
+        button: "Open the site".into(),
+        recommended: false,
+        can_report: true,
+        sponsor: SponsorInfo { who: "The demo of FerroGram.".into(), more: "Nobody paid for this message. https://ferroui.com".into() },
+        photo: Some(photo(3, 120, 120)),
+        media: None,
+        color: None,
+        seconds: (4, 20),
+    }
+}
+
+/// The sponsored messages of the demo: one in its channel.
+pub fn sponsored(peer: PeerId, now: i64) -> Option<SponsoredList> {
+    (peer == NEWS).then(|| SponsoredList { loaded: now, delays: (2, 10), messages: vec![std::rc::Rc::new(advert())], ..SponsoredList::default() })
+}
+
+/// The same with a picture or with a video.
+pub fn advert_with(video: bool) -> Sponsored {
+    let media = match video {
+        false => Media::Photo(photo(4, 640, 320)),
+        true => Media::Document(film(6031, "sintel-sample.mp4", 423_728, (640, 360), 12.0, DocumentKind::Video { round: false })),
+    };
+    Sponsored { id: std::rc::Rc::from([video as u8, 1]), media: Some(media), ..advert() }
 }
 
 fn document(id: i64, name: &str, mime: &str, bytes: impl Into<std::rc::Rc<[u8]>>) -> Document {
@@ -806,6 +846,12 @@ fn add_private_talks(store: &mut Store, now: i64) {
     });
     talk.say(NOAH, 2 * HOUR + 40 * MINUTE, "").media = Some(Media::Dice { emoji: "🎲".into(), value: 5 });
     talk.say(NOAH, 2 * HOUR + 39 * MINUTE, "You pay for the coffee");
+    for (ago, seed, lasts) in [(70 * MINUTE, 7, Lasts::Once), (69 * MINUTE, 8, Lasts::Seconds(10))] {
+        let passing = talk.say(NOAH, ago, "");
+        passing.media = Some(Media::Passing { media: Box::new(Media::Photo(covered(photo(seed, 480, 360), seed))), lasts });
+        passing.protected = true;
+        passing.unheard = true;
+    }
     talk.finish(store, 0);
     if let Some(chat) = store.chats.get_mut(&PeerId::user(NOAH)) {
         chat.draft = Some(Draft { body: RichText::plain("Only if you bring the"), reply_to: None, date: now - 2 * HOUR });

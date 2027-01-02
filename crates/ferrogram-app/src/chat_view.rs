@@ -7,6 +7,7 @@ use crate::composer::Composer;
 use crate::invites::RequestsBar;
 use crate::message_list::MessageList;
 use crate::notifications::{mute_entry, open_beside, place_of};
+use crate::sponsored::SponsoredBar;
 use crate::swipe::SwipeArea;
 use ferrogram_client::SearchResult;
 use ferrogram_controls::reading::room;
@@ -65,6 +66,7 @@ pub fn ChatView(thread: ThreadKey) -> Element {
                     Grid.row: 2,
                     PinnedBar { peer, thread }
                     RequestsBar { peer }
+                    SponsoredBar { peer }
                 }
             }
             Grid {

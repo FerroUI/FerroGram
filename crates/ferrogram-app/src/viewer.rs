@@ -3,7 +3,9 @@
 use crate::activity::new_story;
 use crate::common::*;
 use crate::media::{save_document, video_kind, TransferMark};
+use crate::passing::PassingClock;
 use crate::player::{can_play, VideoLook, VideoView};
+use crate::sponsored::VideoSponsored;
 use crate::ui::LoosePhoto;
 use crate::web::{FileAddress, PageSource, WebPlace};
 use ferrogram_client::host::is_only_shown;
@@ -122,7 +124,13 @@ pub fn Viewer() -> Element {
         }
     };
     let phone = ui().is_phone();
-    let show = message.clone();
+    // What passes and what is sponsored has no message to go to.
+    let alone = viewing.lasts.is_some() || viewing.sponsored.is_some();
+    let show = message.clone().filter(|_| !alone);
+    let clock = message.clone().zip(viewing.lasts);
+    let sponsored = viewing.sponsored.clone();
+    let over_video = message.as_ref().filter(|message| !alone && message.document().is_some()).map(|message| (message.peer, message.id));
+    let over_video = over_video.filter(|(peer, _)| client().store.borrow().chats.get(peer).is_some_and(|chat| chat.is_broadcast()));
     let forwarded = message.clone();
     let saved = document.clone();
     rsx! {
@@ -167,6 +175,9 @@ pub fn Viewer() -> Element {
                     orientation: Orientation::Horizontal,
                     vertical_alignment: VerticalAlignment::Center,
                     spacing: 6.0,
+                    if let Some((message, lasts)) = clock {
+                        PassingClock { message, lasts }
+                    }
                     if let Some(message) = show {
                         VeilButton {
                             icon: icons::CHAT,
@@ -195,6 +206,30 @@ pub fn Viewer() -> Element {
                         }
                     }
                     VeilButton { icon: icons::CLOSE, tip: "Close", size: 40.0, press: act(|| ui().close_viewer()) }
+                }
+            }
+            if let Some((peer, video)) = over_video {
+                Decorator {
+                    key: "sponsored",
+                    Grid.row: 1,
+                    horizontal_alignment: HorizontalAlignment::Left,
+                    vertical_alignment: VerticalAlignment::Bottom,
+                    margin: (16.0, 0.0, 16.0, 92.0),
+                    VideoSponsored { peer, video }
+                }
+            }
+            if let Some(sponsored) = sponsored {
+                Decorator {
+                    Grid.row: 2,
+                    max_width: 360.0,
+                    margin: (20.0, 0.0, 20.0, 18.0),
+                    WordButton {
+                        text: if sponsored.button.is_empty() { "Open".to_string() } else { sponsored.button.clone() },
+                        press: act(move || {
+                            ui().close_viewer();
+                            crate::sponsored::follow(&sponsored, true, true);
+                        }),
+                    }
                 }
             }
             if at > 0 {

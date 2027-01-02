@@ -7,11 +7,12 @@ use crate::media::StickerPart;
 use crate::message_list::show_end;
 use crate::mini_app::MenuPageButton;
 use crate::offers::{BotOffers, LinkOffer};
+use crate::passing::{can_pass, OnceSwitch};
 use crate::ui::Writing;
 use ferrogram_client::host::{after, Recording};
 use ferrogram_controls::reading::room;
 use ferrogram_core::text::{byte_offset, utf16_len};
-use ferrogram_core::{emoji, BotCommand, Keyboard, StickerSet};
+use ferrogram_core::{emoji, BotCommand, Keyboard, Lasts, StickerSet};
 use ferroui_base::input::KeyModifiers;
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
@@ -173,6 +174,8 @@ struct Pen {
     /// The place in the offers.
     at: Signal<usize>,
     recording: Signal<Option<(f64, f64)>>,
+    /// What is recorded can be heard only once.
+    once: Signal<bool>,
     picker: Signal<bool>,
     /// What the picker shows, and what is looked for in it.
     tab: Signal<PickerTab>,
@@ -424,6 +427,7 @@ fn Writer(thread: ThreadKey, hint: String) -> Element {
             caret: signal(0),
             at: signal(0),
             recording: signal(None),
+            once: signal(false),
             picker: signal(false),
             tab: signal(PickerTab::Emoji),
             query: signal(String::new()),
@@ -921,6 +925,7 @@ fn key_down(pen: Pen, e: &ferroui_base::input::KeyEventArgs) {
 fn record(pen: Pen) {
     ui().stop_playing();
     RECORDING.set(Some(pen.thread));
+    pen.once.set_if_changed(false);
     pen.recording.set(Some((0.0, 0.0)));
     host().record_start(
         Box::new(move |seconds, level| {
@@ -939,7 +944,7 @@ fn record(pen: Pen) {
 }
 
 fn finish_recording(pen: Pen, keep: bool) {
-    let options = pen.options();
+    let options = SendOptions { lasts: pen.once.get_untracked().then_some(Lasts::Once), ..pen.options() };
     let sent = Rc::new(Cell::new(false));
     RECORDING.set(None);
     host().record_stop(keep, Box::new(move |recording: Option<Recording>| {
@@ -968,7 +973,7 @@ fn RecordingBar(pen: Pen) -> Element {
     rsx! {
         Grid {
             with(|bar| motion::arrives(bar, Way::Fade)),
-            column_definitions: "Auto,Auto,*,Auto,Auto",
+            column_definitions: "Auto,Auto,*,Auto,Auto,Auto",
             margin: (8.0, 5.0),
             height: room(40.0, &[Font::BODY]),
             Border {
@@ -977,12 +982,15 @@ fn RecordingBar(pen: Pen) -> Element {
             }
             { strong(time::duration(seconds), Font::BODY, p.text_primary).grid_column(1).margin((6.0, 0.0)) }
             { line("Recording voice message", Font::CAPTION + 0.5, p.text_secondary).grid_column(2).margin((8.0, 0.0)) }
-            Decorator {
-                Grid.column: 3,
-                WordButton { text: "Cancel", look: "link", press: act(move || finish_recording(pen, false)) }
+            if can_pass(pen.thread.peer) {
+                Decorator { Grid.column: 3, vertical_alignment: VerticalAlignment::Center, OnceSwitch { on: pen.once } }
             }
             Decorator {
                 Grid.column: 4,
+                WordButton { text: "Cancel", look: "link", press: act(move || finish_recording(pen, false)) }
+            }
+            Decorator {
+                Grid.column: 5,
                 margin: (6.0, 0.0, 0.0, 0.0),
                 IconButton { icon: icons::SEND, tip: "Send", size: 38.0, glyph_size: 22.0, active: true, press: act(move || finish_recording(pen, true)) }
             }

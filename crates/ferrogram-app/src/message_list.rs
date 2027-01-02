@@ -2,8 +2,10 @@
 
 use crate::bubble::{ChatLook, MessageRow, NotePart, ServiceRow, UnreadRow};
 use crate::common::*;
+use crate::sponsored::SponsoredRow;
 use ferrogram_client::host::{after, host};
 use ferrogram_controls::reading::room;
+use ferrogram_core::sponsored::{number_of, with_sponsored};
 use ferrogram_core::{thread_rows, Row};
 use ferroui_base::reactive::Subscription;
 use ferroui_base::{Point, Vector, Visual};
@@ -24,6 +26,7 @@ enum RowId {
     Day(i64),
     Unread,
     Message(MessageId),
+    Sponsored(u32),
 }
 
 /// The last message of a row that the server knows. One that is just being sent has no number yet,
@@ -42,6 +45,7 @@ fn row_id(row: &Row) -> RowId {
         Row::Unread => RowId::Unread,
         Row::Service(message) => RowId::Message(message.id),
         Row::Bubble { messages, .. } => RowId::Message(messages[0].id),
+        Row::Sponsored(ad) => RowId::Sponsored(number_of(&ad.id)),
     }
 }
 
@@ -55,6 +59,7 @@ fn row_key(row: &Row) -> Key {
             0 => Key::from(messages[0].id.0),
             random => Key::from(format!("r{random}")),
         },
+        Row::Sponsored(ad) => Key::from(format!("ad{}", number_of(&ad.id))),
     }
 }
 
@@ -91,6 +96,11 @@ impl Span {
         }
         (start.min(end), end)
     }
+}
+
+/// The last row that is not an advertisement.
+fn last_of_chat(rows: &[Row]) -> Option<&Row> {
+    rows.iter().rev().find(|row| !matches!(row, Row::Sponsored(_)))
 }
 
 fn message_at(rows: &[Row], from: usize, step: isize) -> Option<MessageId> {
@@ -249,6 +259,14 @@ impl ListState {
         (at < children.count()).then(|| children.get(at))
     }
 
+    /// The height of what lies below the newest message. It comes into view when the user goes there.
+    fn tail(&self) -> f64 {
+        let shown = self.shown.borrow();
+        let Some(panel) = self.panel.get().filter(|_| matches!(shown.last(), Some(Row::Sponsored(_)))) else { return 0.0 };
+        let children = panel.children();
+        if children.count() == shown.len() { children.get(shown.len() - 1).bounds().height } else { 0.0 }
+    }
+
     /// The place of the panel in what scrolls.
     fn top(&self) -> f64 {
         self.panel.get().map_or(0.0, |panel| panel.bounds().y)
@@ -282,7 +300,7 @@ impl ListState {
             return;
         }
         match self.aim.get() {
-            Aim::End => self.move_to(extent),
+            Aim::End => self.move_to(extent - self.tail() - viewport),
             Aim::Row(id, above) => {
                 if let Some(child) = self.child_of(|row| row_id(row) == id) {
                     self.move_to(child.bounds().y + self.top() - above);
@@ -321,10 +339,11 @@ impl ListState {
             store.thread(self.thread).map_or((false, false), |thread| (thread.has_older, thread.has_newer))
         };
         let newest_shown = end == rows.len() && !has_newer;
-        let at_end = newest_shown && offset + viewport >= extent - 24.0;
+        let below = offset + viewport - (extent - self.tail());
+        let at_end = newest_shown && below >= -24.0;
         self.at_end.set_if_changed(at_end);
         if by_user {
-            self.aim.set(if at_end { Aim::End } else { Aim::Free });
+            self.aim.set(if at_end && below <= 24.0 { Aim::End } else { Aim::Free });
         }
 
         if offset < NEAR {
@@ -410,8 +429,9 @@ impl ListState {
         let shown = self.shown.borrow();
         let first = (0..children.count().min(shown.len())).find(|at| children.get(*at).bounds().bottom() + top > offset + 30.0);
         let title = first.and_then(|first| {
-            // Above the first day the row itself shows it.
-            if matches!(shown[first], Row::Day { .. }) {
+            // Above the first day the row itself shows it, and below it until it has left.
+            let leaves = |at: usize| matches!(shown[at], Row::Day { .. }) && children.get(at).bounds().bottom() + top > offset + 2.0;
+            if matches!(shown[first], Row::Day { .. }) || first > 0 && leaves(first - 1) {
                 return None;
             }
             shown[..first].iter().rev().find_map(|row| match row {
@@ -543,7 +563,13 @@ pub fn MessageList(look: ChatLook) -> Element {
             let client = crate::common::client();
             let now = client.minute.get();
             client.read(Part::MESSAGES, |store| {
-                Rc::new(store.thread(thread).map(|known| thread_rows(known, unread_after, now)).unwrap_or_default())
+                let Some(known) = store.thread(thread) else { return Rc::default() };
+                let rows = thread_rows(known, unread_after, now);
+                let of_channel = thread.topic.is_none() && store.chats.get(&thread.peer).is_some_and(|chat| chat.is_broadcast());
+                Rc::new(match store.sponsored.get(&thread.peer).filter(|_| of_channel && !known.has_newer) {
+                    Some(list) => with_sponsored(rows, list),
+                    None => rows,
+                })
             })
         });
         let place = ui().places.borrow_mut().remove(&thread);
@@ -641,8 +667,8 @@ pub fn MessageList(look: ChatLook) -> Element {
         }
     }
     // The own messages are always shown, those of others when the newest one was in view.
-    let more = state.shown.borrow().last().map(row_id).zip(shown.last().map(row_id)).is_some_and(|(before, now)| before != now);
-    let own = matches!(shown.last(), Some(Row::Bubble { messages, .. }) if messages.iter().any(|m| m.outgoing && m.id.server_id().is_none()));
+    let more = last_of_chat(&state.shown.borrow()).map(row_id).zip(last_of_chat(&shown).map(row_id)).is_some_and(|(before, now)| before != now);
+    let own = matches!(last_of_chat(&shown), Some(Row::Bubble { messages, .. }) if messages.iter().any(|m| m.outgoing && m.id.server_id().is_none()));
     if more && (own || span.end.is_none() && state.at_end.get_untracked()) {
         state.aim.set(Aim::End);
     }
@@ -662,6 +688,7 @@ pub fn MessageList(look: ChatLook) -> Element {
                 Row::Unread => rsx! { UnreadRow { key } },
                 Row::Service(message) => rsx! { ServiceRow { key, message, look } },
                 Row::Bubble { messages, first, last } => rsx! { MessageRow { key, messages, first, last, look } },
+                Row::Sponsored(ad) => rsx! { SponsoredRow { key, ad, look } },
             }
         })
         .collect();

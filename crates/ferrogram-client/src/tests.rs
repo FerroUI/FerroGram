@@ -89,7 +89,7 @@ fn team_without_me() -> Tl {
     team().flag("left", true)
 }
 
-fn message(id: i32, peer: Tl, from: i64, text: &str) -> Tl {
+pub(crate) fn message(id: i32, peer: Tl, from: i64, text: &str) -> Tl {
     tl("message")
         .flag("out", from == ME)
         .arg("id", id)

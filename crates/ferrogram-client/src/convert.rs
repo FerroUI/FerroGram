@@ -652,33 +652,50 @@ pub fn money(amount: i64, currency: &str) -> String {
     }
 }
 
+/// What a link leads to, once the server has looked at it.
+pub fn web_page(page: &TlObject) -> Option<WebPage> {
+    (page.name == "webPage").then(|| WebPage {
+        url: text(page, "url"),
+        display_url: text(page, "display_url"),
+        site_name: text(page, "site_name"),
+        title: text(page, "title"),
+        description: text(page, "description"),
+        photo: page.obj("photo").and_then(|value| photo(value, false)),
+        document: page.obj("document").and_then(|value| document(value, false)).map(Box::new),
+        small: !page.flag("has_large_media"),
+    })
+}
+
 pub fn media(object: &TlObject, date: i64) -> Option<Media> {
     let unsupported = |words: &str| Some(Media::Unsupported(words.to_string()));
+    let lasts = object.int("ttl_seconds").and_then(Lasts::from_seconds);
+    let whole = |media: Media| match lasts {
+        Some(lasts) => Media::Passing { media: Box::new(media), lasts },
+        None => media,
+    };
+    // Without what it was it can no longer be seen.
+    let gone = |what: &str| Media::Gone(format!("{what} {}", if lasts.is_some() { "has expired" } else { "is no longer available" }));
     match object.name {
         "messageMediaEmpty" => None,
         "messageMediaPhoto" => match object.obj("photo").and_then(|value| photo(value, object.flag("spoiler"))) {
-            Some(photo) => Some(Media::Photo(photo)),
-            None => unsupported("Photo that is no longer available"),
+            Some(photo) => Some(whole(Media::Photo(photo))),
+            None => Some(gone("Photo")),
         },
         "messageMediaDocument" => {
             match object.obj("document").and_then(|value| document(value, object.flag("spoiler"))) {
-                Some(document) => Some(Media::Document(document)),
-                None => unsupported("File that is no longer available"),
+                Some(document) => Some(whole(Media::Document(document))),
+                None => Some(gone(match () {
+                    () if object.flag("voice") => "Voice message",
+                    () if object.flag("round") => "Video message",
+                    () if object.flag("video") => "Video",
+                    () => "File",
+                })),
             }
         }
         "messageMediaWebPage" => {
-            let page = object.obj("webpage").filter(|page| page.name == "webPage")?;
-            Some(Media::WebPage(WebPage {
-                url: text(page, "url"),
-                display_url: text(page, "display_url"),
-                site_name: text(page, "site_name"),
-                title: text(page, "title"),
-                description: text(page, "description"),
-                photo: page.obj("photo").and_then(|value| photo(value, false)),
-                document: page.obj("document").and_then(|value| document(value, false)).map(Box::new),
-                small: object.flag("force_small_media")
-                    || !object.flag("force_large_media") && !page.flag("has_large_media"),
-            }))
+            let page = web_page(object.obj("webpage")?)?;
+            let small = object.flag("force_small_media") || !object.flag("force_large_media") && page.small;
+            Some(Media::WebPage(WebPage { small, ..page }))
         }
         "messageMediaContact" => Some(Media::Contact {
             first_name: text(object, "first_name"),
@@ -931,6 +948,10 @@ pub fn message(object: &TlObject, store: &Store) -> Option<Message> {
     }
     out.body = rich_text(object.str("message").unwrap_or_default(), object.vec("entities"));
     out.media = object.obj("media").and_then(|value| media(value, date));
+    let passes = matches!(out.media, Some(Media::Passing { .. }));
+    out.protected |= passes;
+    let page = object.obj("media").and_then(|media| media.obj("webpage")).filter(|page| page.name == "webPagePending");
+    out.page_to_come = page.and_then(|page| page.long("id")).unwrap_or(0);
     out.edited = object.int("edit_date").filter(|_| !object.flag("edit_hide")).map(|date| date as i64);
     out.signature = text(object, "post_author");
     out.forward = object.obj("fwd_from").map(|header| forward_info(header, store));
@@ -939,7 +960,7 @@ pub fn message(object: &TlObject, store: &Store) -> Option<Message> {
         .and_then(|id| store.users.get(&id))
         .map(|user| user.username.clone())
         .unwrap_or_default();
-    out.album = object.long("grouped_id");
+    out.album = object.long("grouped_id").filter(|_| !passes);
     out.news = (out.outgoing && object.flag("from_scheduled")).then_some(News::Scheduled);
     out.reactions = object.obj("reactions").map(reactions).unwrap_or_default();
     out.new_reaction = out.outgoing && object.obj("reactions").is_some_and(has_new_reaction);

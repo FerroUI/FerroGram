@@ -5,8 +5,10 @@
 
 use crate::model::*;
 use crate::notify::{NotifyBook, NotifyScope};
+use crate::sponsored::{Sponsored, SponsoredList};
 use crate::time;
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
 /// Where loaded messages lie relative to what a thread holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +50,8 @@ pub struct Store {
     pub favorite_stickers: Vec<Document>,
     pub saved_gifs: Vec<Document>,
     pub stories: Vec<PeerStories>,
+    /// What advertisers show in channels and in the chats of bots.
+    pub sponsored: HashMap<PeerId, SponsoredList>,
     /// The texts that are shown in the language of the user.
     pub translations: HashMap<(PeerId, MessageId), RichText>,
     /// Every chat of the list is loaded.
@@ -607,6 +611,19 @@ impl Store {
         }
     }
 
+    /// Everything up to a message was deleted for this account.
+    pub fn forget_before(&mut self, peer: PeerId, last: MessageId) {
+        let known = self.threads.iter().filter(|(key, _)| key.peer == peer);
+        let ids: Vec<MessageId> = known.flat_map(|(_, thread)| thread.messages.range(..=last).map(|(id, _)| *id)).collect();
+        self.remove_messages(peer, &ids);
+    }
+
+    /// The chat that holds a message, when only its number is known. Channels count on their own, all
+    /// others together.
+    pub fn holder_of(&self, id: MessageId) -> Option<PeerId> {
+        self.chats.keys().copied().filter(|peer| !peer.is_channel()).find(|&peer| self.message(peer, id).is_some())
+    }
+
     pub fn clear_history(&mut self, peer: PeerId) {
         for (key, thread) in &mut self.threads {
             if key.peer == peer {
@@ -876,6 +893,8 @@ pub enum Row {
     /// A message, or the messages of an album. The first and the last one of a run of messages of
     /// one sender carry the name and the picture.
     Bubble { messages: Vec<MessageRef>, first: bool, last: bool },
+    /// Not a message of the chat, but one that an advertiser shows there.
+    Sponsored(Rc<Sponsored>),
 }
 
 /// How long after a message another one still belongs to the same run.
@@ -1073,6 +1092,7 @@ mod tests {
                 Row::Day { .. } => "day".into(),
                 Row::Unread => "unread".into(),
                 Row::Service(_) => "service".into(),
+                Row::Sponsored(_) => "sponsored".into(),
                 Row::Bubble { messages, first, last } => format!("{}{first}{last}", messages.len()),
             })
             .collect();

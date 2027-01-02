@@ -469,6 +469,67 @@ try {
         await shoot("03-comments");
     });
 
+    await check("what is there for a short time", async () => {
+        await resize(1280, 820);
+        const opened = await go("chat:Noah Berg", 600);
+        assert.deepEqual([opened.covered, opened.gone], [2, 0]);
+        await shoot("03-covered");
+        await go("view:once");
+        // Opened once it has no time that runs: it goes when it is closed.
+        await until("the photo", ({ viewing, passing }) => viewing && passing === 0);
+        await sleep(600);
+        await shoot("03-once");
+        await go("close");
+        await until("it is gone after it was closed", ({ viewing, gone }) => !viewing && gone === 1);
+        await go("view:seconds");
+        await until("its time runs", ({ viewing, passing }) => viewing && passing > 0 && passing < 10);
+        await shoot("03-seconds");
+        await until("it closes by itself", ({ viewing, gone }) => !viewing && gone === 2);
+        await shoot("03-gone");
+        // One is sent that the other can open once.
+        await go("dialog:picture", 600);
+        await page.click(562, 513);
+        await shoot("03-send-once");
+        await page.click(806, 567);
+        await until("the sent one", ({ dialog, covered, messages }) => !dialog && covered === 1 && messages === opened.messages + 1);
+        await sleep(600);
+        await shoot("03-sent-once");
+    });
+
+    await check("what advertisers show", async () => {
+        const before = (await state()).adverts;
+        await inFront(false);
+        await go("chat:FerroUI News", 600);
+        await page.wheel(900, 500, 0, 4000);
+        await sleep(600);
+        assert.equal((await state()).adverts, before, "nobody saw it: the window is behind another one");
+        await inFront(true);
+        await until("it was seen", ({ adverts }) => adverts === before + 1);
+        await shoot("03-advert");
+        // Its button leads out of Telegram, which is asked first.
+        const { dialog } = await state();
+        assert.equal(dialog, false);
+        await page.click(560, 733);
+        await until("the question", ({ dialog }) => dialog);
+        await shoot("03-advert-open");
+        await go("close");
+        for (const [type, buttons] of [["mousePressed", 2], ["mouseReleased", 0]]) {
+            await page.send("Input.dispatchMouseEvent", { type, x: 560, y: 680, button: "right", buttons, clickCount: 1 });
+        }
+        await until("the menu", ({ menuOpen }) => menuOpen);
+        await shoot("03-advert-menu");
+        await page.press("Escape");
+        await until("the menu is closed", ({ menuOpen }) => !menuOpen);
+        // Above the chat of a bot, and with a video.
+        await go("chat:Build Bot", 400);
+        await go("advert");
+        await until("it was seen there", ({ adverts }) => adverts === before + 2);
+        await shoot("03-advert-bot");
+        await go("chat:FerroUI News", 400);
+        await go("advert:video", 400);
+        await go("chat:0");
+    });
+
     await check("the panels: pinned, at the edge and hidden", async () => {
         await go("chat:0");
         await go("info");

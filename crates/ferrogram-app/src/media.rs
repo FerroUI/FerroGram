@@ -1,6 +1,7 @@
 //! What a message carries besides text: pictures, videos, files, sound, polls and the rest.
 
 use crate::common::*;
+use crate::passing::PassingPart;
 use crate::player::{can_play, can_play_clear, VideoLook, VideoView};
 use crate::ui::is_sound;
 use crate::web::FileAddress;
@@ -1072,7 +1073,9 @@ pub fn InfoPart(
                     margin: (12.0, 0.0, 4.0, 0.0),
                     vertical_alignment: VerticalAlignment::Center,
                     { words(title, Font::BODY, i.text).font_weight(FontWeight::SemiBold) }
-                    { words(text, Font::CAPTION, i.second) }
+                    if !text.is_empty() {
+                        { words(text, Font::CAPTION, i.second) }
+                    }
                 }
             }
             if let Some(press) = press {
@@ -1212,6 +1215,8 @@ pub fn MediaPart(message: MessageRef, most: f64, corners: Corners) -> Element {
             let action = Some(("View stories".to_string(), act(move || ui().open_story(peer, ""))));
             rsx! { InfoPart { icon: icons::EYE, title: "Story", text: name, outgoing, most, action } }
         }
+        Some(Media::Passing { lasts, .. }) => rsx! { PassingPart { message: message.clone(), lasts, most } },
+        Some(Media::Gone(what)) => rsx! { InfoPart { icon: icons::CLOCK, title: what, text: String::new(), outgoing, most } },
         Some(Media::Unsupported(what)) => {
             rsx! { InfoPart { icon: icons::INFO, title: what, text: "This message is not supported yet.", outgoing, most } }
         }

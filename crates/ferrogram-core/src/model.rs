@@ -423,8 +423,109 @@ pub enum Media {
     Invoice { title: String, description: String, amount: String },
     Game { title: String, description: String, photo: Option<Photo> },
     Story { peer: PeerId, id: i32 },
+    /// A photo, a video or a voice message that is there for a short time only. It is a kind of its
+    /// own, so that whatever shows, saves, copies or forwards photos and files leaves it out.
+    Passing { media: Box<Media>, lasts: Lasts },
+    /// What was here and is no longer, with the words that say so.
+    Gone(String),
     /// Something this version cannot show, with the words that say what it is.
     Unsupported(String),
+}
+
+/// How long something is there after it was opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Lasts {
+    /// It is opened once, and gone when it is closed.
+    Once,
+    Seconds(i32),
+}
+
+impl Lasts {
+    /// The times the sender can choose.
+    pub const CHOICES: [Lasts; 4] = [Self::Once, Self::Seconds(3), Self::Seconds(10), Self::Seconds(30)];
+
+    /// What the server calls it.
+    pub fn from_seconds(seconds: i32) -> Option<Self> {
+        match seconds {
+            i32::MAX => Some(Self::Once),
+            1.. => Some(Self::Seconds(seconds)),
+            _ => None,
+        }
+    }
+
+    pub fn seconds(self) -> i32 {
+        match self {
+            Self::Once => i32::MAX,
+            Self::Seconds(seconds) => seconds,
+        }
+    }
+
+    /// As short as it stands on the cover.
+    pub fn mark(self) -> String {
+        match self {
+            Self::Once => "1".into(),
+            Self::Seconds(seconds) => format!("{seconds}s"),
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Once => "View once".into(),
+            Self::Seconds(1) => "1 second".into(),
+            Self::Seconds(seconds) => format!("{seconds} seconds"),
+        }
+    }
+}
+
+impl Media {
+    /// The name of what it is, or empty.
+    pub fn label(&self) -> String {
+        match self {
+            Media::WebPage(_) => String::new(),
+            Media::Photo(_) => "Photo".into(),
+            Media::Document(document) => match &document.kind {
+                DocumentKind::File => document.name.clone(),
+                DocumentKind::Video { round: true } => "Video message".into(),
+                DocumentKind::Video { .. } => "Video".into(),
+                DocumentKind::Gif => "GIF".into(),
+                DocumentKind::Sticker { emoji, .. } => format!("{emoji} Sticker").trim().to_string(),
+                DocumentKind::Voice { .. } => "Voice message".into(),
+                DocumentKind::Audio { title, performer } => match (title.is_empty(), performer.is_empty()) {
+                    (false, false) => format!("{performer} – {title}"),
+                    (false, true) => title.clone(),
+                    _ => document.name.clone(),
+                },
+            },
+            Media::Poll(poll) => format!("Poll: {}", poll.question),
+            Media::Checklist(list) => format!("Checklist: {}", list.title),
+            Media::Contact { first_name, last_name, .. } => {
+                format!("Contact: {}", format!("{first_name} {last_name}").trim())
+            }
+            Media::Location { live_until, .. } if *live_until > 0 => "Live location".into(),
+            Media::Location { title, .. } if !title.is_empty() => title.clone(),
+            Media::Location { .. } => "Location".into(),
+            Media::Dice { emoji, .. } => emoji.clone(),
+            Media::Invoice { title, .. } => format!("Invoice: {title}"),
+            Media::Game { title, .. } => format!("Game: {title}"),
+            Media::Story { .. } => "Story".into(),
+            Media::Passing { media, lasts } => {
+                let what = media.label();
+                let small = what.chars().take(1).flat_map(char::to_lowercase).chain(what.chars().skip(1));
+                let first = if *lasts == Lasts::Once { "View-once" } else { "Disappearing" };
+                format!("{first} {}", small.collect::<String>())
+            }
+            Media::Gone(what) | Media::Unsupported(what) => what.clone(),
+        }
+    }
+
+    /// The words that stay when something passed.
+    pub fn gone(&self) -> Media {
+        let what = match self.label() {
+            what if what.is_empty() => "File".to_string(),
+            what => what,
+        };
+        Media::Gone(format!("{what} has expired"))
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -650,6 +751,8 @@ pub struct Message {
     pub scheduled: bool,
     /// Whether the chat forbids to copy and forward.
     pub protected: bool,
+    /// The number of the page that a link leads to and that the server is still looking at, or 0.
+    pub page_to_come: i64,
 }
 
 impl Message {
@@ -687,6 +790,7 @@ impl Message {
             random_id: 0,
             scheduled: false,
             protected: false,
+            page_to_come: 0,
         }
     }
 
@@ -718,36 +822,14 @@ impl Message {
 
     /// The name of what the message carries, or empty.
     pub fn media_label(&self) -> String {
-        match &self.media {
-            None | Some(Media::WebPage(_)) => String::new(),
-            Some(Media::Photo(_)) => "Photo".into(),
-            Some(Media::Document(document)) => match &document.kind {
-                DocumentKind::File => document.name.clone(),
-                DocumentKind::Video { round: true } => "Video message".into(),
-                DocumentKind::Video { .. } => "Video".into(),
-                DocumentKind::Gif => "GIF".into(),
-                DocumentKind::Sticker { emoji, .. } => format!("{emoji} Sticker").trim().to_string(),
-                DocumentKind::Voice { .. } => "Voice message".into(),
-                DocumentKind::Audio { title, performer } => match (title.is_empty(), performer.is_empty()) {
-                    (false, false) => format!("{performer} – {title}"),
-                    (false, true) => title.clone(),
-                    _ => document.name.clone(),
-                },
-            },
-            Some(Media::Poll(poll)) => format!("Poll: {}", poll.question),
-            Some(Media::Checklist(list)) => format!("Checklist: {}", list.title),
-            Some(Media::Contact { first_name, last_name, .. }) => {
-                format!("Contact: {}", format!("{first_name} {last_name}").trim())
-            }
-            Some(Media::Location { live_until, .. }) if *live_until > 0 => "Live location".into(),
-            Some(Media::Location { title, .. }) if !title.is_empty() => title.clone(),
-            Some(Media::Location { .. }) => "Location".into(),
-            Some(Media::Dice { emoji, .. }) => emoji.clone(),
-            Some(Media::Invoice { title, .. }) => format!("Invoice: {title}"),
-            Some(Media::Game { title, .. }) => format!("Game: {title}"),
-            Some(Media::Story { .. }) => "Story".into(),
-            Some(Media::Unsupported(what)) => what.clone(),
-        }
+        self.media.as_ref().map(Media::label).unwrap_or_default()
+    }
+
+    /// The message with what it lets be seen for a short time, for the place that shows it, and how
+    /// long that is. It is not to be kept, copied or passed on.
+    pub fn looked_into(&self) -> Option<(Message, Lasts)> {
+        let Some(Media::Passing { media, lasts }) = &self.media else { return None };
+        Some((Message { media: Some((**media).clone()), protected: true, ..self.clone() }, *lasts))
     }
 
     /// The message in one line, for the chat list, replies and notifications.

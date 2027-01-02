@@ -9,6 +9,7 @@ pub mod notice;
 pub mod notify;
 pub mod robot;
 pub mod sample_pdfs;
+pub mod sponsored;
 pub mod store;
 pub mod text;
 pub mod time;
@@ -18,4 +19,5 @@ pub use model::*;
 pub use notify::{
     Alert, NotifyBook, NotifyPlace, NotifyScope, NotifySettings, Quiet, ReactionSettings, ReactionsFrom, Tone, Wishes, FOREVER,
 };
+pub use sponsored::{SponsorInfo, Sponsored, SponsoredId, SponsoredList, SponsoredPeer};
 pub use store::{presence_text, thread_rows, LoadedPart, Row, Store};

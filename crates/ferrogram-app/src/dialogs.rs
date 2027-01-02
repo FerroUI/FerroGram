@@ -6,12 +6,14 @@ use crate::common::*;
 use crate::invites::{CodeDialog, LinkDialog};
 use crate::media::{ReactionFace, StickerPart};
 use crate::notifications::{MuteDialog, ToneDialog};
+use crate::passing::{can_pass, LastsChoice};
 use crate::people::{PeerAction, PeerRow};
+use crate::sponsored::{ReportSponsoredDialog, SponsorDialog};
 use crate::ui::Question;
 use ferrogram_client::host::PickedFile;
 use ferrogram_client::SendOptions;
 use ferrogram_controls::reading::room;
-use ferrogram_core::{Poll, PollOption, ReactionKind, StickerSet};
+use ferrogram_core::{Lasts, Poll, PollOption, ReactionKind, StickerSet};
 use ferroui_base::utilities::DateTime;
 
 /// The dialog in front, above a veil that closes it.
@@ -56,6 +58,8 @@ pub fn Dialogs() -> Element {
         Dialog::Actions(peer) => rsx! { ActionsDialog { peer } },
         Dialog::Story(file) => rsx! { StoryDialog { file } },
         Dialog::StoryViewers(id) => rsx! { StoryViewersDialog { id } },
+        Dialog::Sponsor(sponsor) => rsx! { SponsorDialog { sponsor } },
+        Dialog::ReportSponsored(id) => rsx! { ReportSponsoredDialog { id } },
     };
     let most = (width - 24.0).clamp(260.0, 440.0);
     rsx! {
@@ -325,6 +329,7 @@ fn FilesDialog(thread: ThreadKey, files: Vec<PickedFile>) -> Element {
     let list = use_signal(|| files.clone());
     let caption = use_signal(|| ui().writing(thread).with_untracked(|writing| if writing.edit.is_none() { writing.text.clone() } else { String::new() }));
     let as_files = use_signal(|| false);
+    let lasts = use_signal(|| None::<Lasts>);
     let now = list.get();
     let visual = now.iter().any(|file| file.mime.starts_with("image/") || file.mime.starts_with("video/"));
     let total: usize = now.iter().map(|file| file.bytes.len()).sum();
@@ -335,7 +340,8 @@ fn FilesDialog(thread: ThreadKey, files: Vec<PickedFile>) -> Element {
         }
         let writing = ui().writing(thread);
         let (reply_to, quote) = writing.with_untracked(|writing| (writing.reply.as_ref().map(|message| message.id), writing.quote.clone()));
-        let options = SendOptions { reply_to, quote, ..SendOptions::default() };
+        let alone = files.len() == 1 && !as_files.get_untracked();
+        let options = SendOptions { reply_to, quote, lasts: lasts.get_untracked().filter(|_| alone), ..SendOptions::default() };
         client().send_files(thread, files, caption.get_untracked().trim(), as_files.get_untracked(), options);
         writing.update(|writing| {
             writing.text.clear();
@@ -347,6 +353,7 @@ fn FilesDialog(thread: ThreadKey, files: Vec<PickedFile>) -> Element {
         crate::message_list::show_end(thread);
     });
     let plain = as_files.get();
+    let to_one = can_pass(thread.peer);
     let rows: Vec<Element> = now
         .iter()
         .enumerate()
@@ -432,6 +439,9 @@ fn FilesDialog(thread: ThreadKey, files: Vec<PickedFile>) -> Element {
                         on_is_checked_changed: move |_| as_files.update(|plain| *plain = !*plain),
                         { line("Send without compression", Font::BODY, p.text_primary) }
                     }
+                }
+                if visual && count == 1 && !plain && to_one {
+                    LastsChoice { chosen: lasts }
                 }
             }
         }

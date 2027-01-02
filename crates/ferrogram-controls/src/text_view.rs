@@ -92,6 +92,22 @@ impl TextLook {
 }
 
 type Action = Rc<dyn Fn(&EntityKind, &str)>;
+
+/// What a press on a link does in one text, in place of what it does everywhere.
+#[derive(Clone)]
+pub struct TextPress(Action);
+
+impl TextPress {
+    pub fn new(press: impl Fn(&EntityKind, &str) + 'static) -> Self {
+        Self(Rc::new(press))
+    }
+}
+
+impl PartialEq for TextPress {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
 type PictureSource = Rc<dyn Fn(i64) -> Option<PictureKey>>;
 
 ferro_thread_local! {
@@ -180,6 +196,7 @@ pub struct TextView {
     /// The press that may become a selection or a click.
     press: Cell<Option<(Place, bool)>>,
     over: Cell<u8>,
+    action: RefCell<Option<TextPress>>,
 }
 
 ferro_class!(TextView: Control);
@@ -301,7 +318,11 @@ impl InputElementImpl for TextView {
                     this.invalidate_measure();
                     this.invalidate_visual();
                 } else {
-                    run_action(&kind, &text);
+                    let own = this.action.borrow().clone();
+                    match own {
+                        Some(TextPress(action)) => action(&kind, &text),
+                        None => run_action(&kind, &text),
+                    }
                 }
             }
         }
@@ -322,6 +343,7 @@ impl TextView {
             selection: Cell::new(None),
             press: Cell::new(None),
             over: Cell::new(0),
+            action: RefCell::new(None),
         }
     }
 
@@ -881,8 +903,14 @@ fn is_right_to_left(text: &str) -> bool {
 
 /// A formatted text that can be read, selected and clicked.
 #[component(rerender)]
-pub fn FormattedText(body: RichText, look: TextLook, #[prop(default = String::new())] find: String) -> Element {
+pub fn FormattedText(
+    body: RichText,
+    look: TextLook,
+    #[prop(default = String::new())] find: String,
+    #[prop(default = None)] press: Option<TextPress>,
+) -> Element {
     let view = use_hook(TextView::new);
+    *view.action.borrow_mut() = press;
     let look = TextLook { size: crate::reading::scaled(look.size), ..look };
     let pictures = pictures_of(&body);
     view.show(&body, &look, &find);

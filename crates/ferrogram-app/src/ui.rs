@@ -157,10 +157,13 @@ pub enum Dialog {
     /// A picture or a video to post as a story.
     Story(PickedFile),
     StoryViewers(i32),
+    /// Who pays for a sponsored message.
+    Sponsor(SponsorInfo),
+    ReportSponsored(SponsoredId),
 }
 
 /// What the viewer over the whole window shows.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Viewing {
     /// The pictures and videos to step through, oldest first.
     pub items: Vec<MessageRef>,
@@ -169,6 +172,10 @@ pub struct Viewing {
     pub photos: Vec<LoosePhoto>,
     /// Where the first of these is to be seen outside the viewer.
     pub home: String,
+    /// How long the only item is there, when it passes.
+    pub lasts: Option<Lasts>,
+    /// The sponsored message whose video this is.
+    pub sponsored: Option<Rc<Sponsored>>,
 }
 
 /// Where the picture of a message is, for what opens from it.
@@ -188,6 +195,11 @@ impl Viewing {
 
     pub fn count(&self) -> usize {
         self.items.len().max(self.photos.len())
+    }
+
+    /// The message that is shown, when it passes.
+    pub fn passes(&self) -> Option<(PeerId, MessageId)> {
+        self.lasts.and(self.items.first()).map(|message| (message.peer, message.id))
     }
 }
 
@@ -816,6 +828,9 @@ impl Ui {
     /// Opens a picture or a video with the others of its chat around it.
     pub fn view(&self, message: &MessageRef) {
         let client = client();
+        if let Some((inside, lasts)) = message.looked_into() {
+            return self.view_passing(message, inside, lasts);
+        }
         let items: Vec<MessageRef> = {
             let store = client.store.borrow();
             store
@@ -833,12 +848,32 @@ impl Ui {
             client.heard(message.peer, &[message.id]);
         }
         motion::departs("photo", &home_of(message));
-        self.viewing.set(Some(Viewing { items, at, photos: Vec::new(), home: String::new() }));
+        self.viewing.set(Some(Viewing { items, at, ..Viewing::default() }));
+    }
+
+    /// Opens what is there for a short time. It stands alone, and its time starts when it is here.
+    fn view_passing(&self, message: &MessageRef, inside: Message, lasts: Lasts) {
+        if message.outgoing {
+            return client().say("Only the person it was sent to can open it.");
+        }
+        if inside.document().is_some() && !crate::player::can_play() {
+            return client().complain("Videos cannot be played here, and this one cannot be saved.");
+        }
+        self.stop_playing();
+        motion::departs("photo", &home_of(message));
+        self.viewing.set(Some(Viewing { items: vec![MessageRef::new(inside)], lasts: Some(lasts), ..Viewing::default() }));
+    }
+
+    /// Opens the video of a sponsored message.
+    pub fn view_sponsored(&self, sponsored: Rc<Sponsored>, message: MessageRef) {
+        self.stop_playing();
+        motion::departs("photo", &home_of(&message));
+        self.viewing.set(Some(Viewing { items: vec![message], sponsored: Some(sponsored), ..Viewing::default() }));
     }
 
     pub fn view_photo(&self, file: FileRef, title: String, home: String) {
         motion::departs("photo", &home);
-        self.viewing.set(Some(Viewing { items: Vec::new(), at: 0, photos: vec![LoosePhoto { file, title, date: 0 }], home }));
+        self.viewing.set(Some(Viewing { photos: vec![LoosePhoto { file, title, date: 0 }], home, ..Viewing::default() }));
     }
 
     /// The picture goes back to where it was opened, or to the message it belongs to.
@@ -846,7 +881,12 @@ impl Ui {
         let home = self.viewing.with_untracked(|viewing| viewing.as_ref().map(Viewing::current_home));
         if let Some(home) = home {
             motion::returns("photo", "viewer", &home);
+            let passes = self.viewing.with_untracked(|viewing| viewing.as_ref().and_then(Viewing::passes));
             self.viewing.set(None);
+            if let Some((peer, id)) = passes {
+                // When the picture is back in its place.
+                after(Duration::from_millis(420), move || client().closed(peer, id));
+            }
         }
     }
 
@@ -921,7 +961,10 @@ impl Ui {
     /// Plays a voice message or music, or pauses it when it plays.
     pub fn play(&self, message: &MessageRef) {
         let Some(document) = message.document() else { return };
-        client().heard(message.peer, &[message.id]);
+        // What can be heard once counts as heard when it is here.
+        if !client().is_passing(Some((message.peer, message.id))) {
+            client().heard(message.peer, &[message.id]);
+        }
         self.sounding.set_if_changed(None);
         if let Some(playing) = self.playing.get_untracked() {
             if playing.message.is_same(message) && !playing.state.ended {
@@ -932,6 +975,7 @@ impl Ui {
         if !host().has_audio() {
             return client().complain("Playback is not available here. Save the file to play it.");
         }
+        self.end_playing();
         let client = client();
         let file = client.file(&document.file);
         client.load_file(&document.file, Some((message.peer, message.id)));
@@ -948,6 +992,7 @@ impl Ui {
         let Some(document) = message.document() else { return };
         match file.get_untracked() {
             ferrogram_client::FileState::Ready(blob) => {
+                client().opened(message.peer, message.id);
                 let rate = client().settings.with_untracked(|settings| settings.voice_rate);
                 let rate = if matches!(document.kind, DocumentKind::Voice { .. }) { rate } else { 1.0 };
                 let mine = message.clone();
@@ -979,7 +1024,7 @@ impl Ui {
 
     /// A voice message is followed by the next one of the chat.
     fn played(&self, message: &MessageRef) {
-        self.playing.set(None);
+        self.end_playing();
         let next = {
             let client = client();
             let store = client.store.borrow();
@@ -1007,7 +1052,15 @@ impl Ui {
     pub fn stop_playing(&self) {
         if self.playing.with_untracked(Option::is_some) {
             host().audio_stop();
+            self.end_playing();
+        }
+    }
+
+    /// Nothing plays any more. What could be heard once is gone.
+    fn end_playing(&self) {
+        if let Some(Playing { message, .. }) = self.playing.get_untracked() {
             self.playing.set(None);
+            client().closed(message.peer, message.id);
         }
     }
 

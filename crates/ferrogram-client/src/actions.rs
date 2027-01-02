@@ -26,6 +26,8 @@ pub struct SendOptions {
     /// When the message is sent later.
     pub schedule: Option<i64>,
     pub no_link_preview: bool,
+    /// How long a photo, a video or a voice message is there after it was opened.
+    pub lasts: Option<Lasts>,
 }
 
 /// The kinds of shared content a profile lists.
@@ -89,6 +91,8 @@ impl MediaKind {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SearchResult {
     pub peers: Vec<PeerId>,
+    /// Chats that somebody pays for to be found.
+    pub sponsored: Vec<SponsoredPeer>,
     /// Public chats and people that are not in the list.
     pub global: Vec<PeerId>,
     pub messages: Vec<MessageRef>,
@@ -148,6 +152,7 @@ impl Client {
             let (unread, read) = store.reading(key);
             (thread.is_some_and(|thread| thread.loaded), thread.is_some_and(|thread| thread.loading), unread, read)
         };
+        self.load_sponsored(key.peer);
         if !self.is_live() {
             if !loaded {
                 self.change(Part::MESSAGES, |store| store.load(key, Vec::new(), LoadedPart::Latest { complete: true }));
@@ -638,12 +643,13 @@ impl Client {
         };
         let media = |file: &PickedFile| !as_files && (is_photo(file) || file.mime.starts_with("video/"));
         for (number, group) in files.chunks(10).enumerate() {
-            let album = (group.len() > 1 && (group.iter().all(media) || !group.iter().any(media))).then(random_i64);
+            let alike = group.iter().all(media) || !group.iter().any(media);
+            let album = (group.len() > 1 && alike && options.lasts.is_none()).then(random_i64);
             let mut messages = Vec::new();
             for (index, file) in group.iter().enumerate() {
                 let mut message = self.outgoing(key, &options);
                 message.album = album;
-                message.media = Some(media_of(file, as_files, message.random_id));
+                message.media = Some(for_a_while(media_of(file, as_files, message.random_id), options.lasts));
                 if index == 0 && number == 0 {
                     message.body = caption.clone();
                 }
@@ -776,10 +782,11 @@ impl Client {
             height: 0,
             duration: recording.duration,
         };
-        message.media = Some(Media::Document(Document {
+        let voice = Document {
             kind: DocumentKind::Voice { waveform: recording.waveform.into() },
             ..plain_document(&file, message.random_id)
-        }));
+        };
+        message.media = Some(for_a_while(Media::Document(voice), options.lasts));
         self.show_outgoing(message.clone(), &options);
         if self.is_live() {
             self.post_file(message, file, options);
@@ -1453,6 +1460,7 @@ impl Client {
         let first = SearchResult {
             total: local.len() as i32,
             peers,
+            sponsored: Vec::new(),
             global: Vec::new(),
             messages: local,
             loading: live,
@@ -1462,7 +1470,7 @@ impl Client {
             return;
         }
         let done = Rc::new(done);
-        let state = Rc::new(std::cell::RefCell::new((first, 2)));
+        let state = Rc::new(std::cell::RefCell::new((first, 3)));
         let finish = {
             let (state, done) = (state.clone(), done.clone());
             Rc::new(move || {
@@ -1474,6 +1482,13 @@ impl Client {
                 done(result);
             })
         };
+        let (found, finished) = (state.clone(), finish.clone());
+        self.try_ask(call("contacts.getSponsoredPeers").arg("q", &text), move |client, answer| {
+            if let Some(object) = answer.as_ref().ok().and_then(TlValue::as_obj) {
+                found.borrow_mut().0.sponsored = client.take_sponsored_peers(object);
+            }
+            finished();
+        });
         let (found, finished) = (state.clone(), finish.clone());
         self.try_ask(call("contacts.search").arg("q", &text).arg("limit", 20), move |client, answer| {
             if let Some(object) = answer.as_ref().ok().and_then(TlValue::as_obj) {
@@ -1599,10 +1614,27 @@ pub(crate) fn media_of(file: &PickedFile, as_file: bool, random: i64) -> Media {
     Media::Document(Document { kind, ..plain_document(file, random) })
 }
 
+/// Media that is gone after a while, when it is of a kind that can be.
+fn for_a_while(media: Media, lasts: Option<Lasts>) -> Media {
+    let passes = match &media {
+        Media::Photo(_) => true,
+        Media::Document(document) => matches!(document.kind, DocumentKind::Video { .. } | DocumentKind::Voice { .. }),
+        _ => false,
+    };
+    match lasts.filter(|_| passes) {
+        Some(lasts) => Media::Passing { media: Box::new(media), lasts },
+        None => media,
+    }
+}
+
 /// Names an uploaded file for the server, with what it is.
 pub(crate) fn uploaded_media(message: &Message, file: &PickedFile, uploaded: Tl) -> Tl {
-    let Some(Media::Document(document)) = &message.media else {
-        return tl("inputMediaUploadedPhoto").arg("file", uploaded);
+    let (media, seconds) = match &message.media {
+        Some(Media::Passing { media, lasts }) => (Some(&**media), Some(lasts.seconds())),
+        media => (media.as_ref(), None),
+    };
+    let Some(Media::Document(document)) = media else {
+        return tl("inputMediaUploadedPhoto").arg("file", uploaded).arg("ttl_seconds", seconds);
     };
     let mut attributes = vec![tl("documentAttributeFilename").arg("file_name", &file.name)];
     match &document.kind {
@@ -1634,6 +1666,7 @@ pub(crate) fn uploaded_media(message: &Message, file: &PickedFile, uploaded: Tl)
         .arg("file", uploaded)
         .arg("mime_type", mime)
         .arg("attributes", attributes)
+        .arg("ttl_seconds", seconds)
 }
 
 /// The reactions after one was pressed: an account has one reaction on a message.

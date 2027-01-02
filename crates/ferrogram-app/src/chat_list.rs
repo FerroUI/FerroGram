@@ -5,6 +5,7 @@ use crate::common::*;
 use crate::notifications::mute_entry;
 use crate::people::{PeerAction, PeerRow};
 use crate::shell::FolderTabs;
+use crate::sponsored::SponsoredPeerRow;
 use ferrogram_client::SearchResult;
 use ferrogram_controls::reading::{room, scaled};
 use ferrogram_core::{NotifyPlace, Presence, SendState, FOLDER_ALL, FOLDER_ARCHIVE};
@@ -698,7 +699,7 @@ fn SearchPage(query: Signal<String>) -> Element {
     });
     let p = theme().palette();
     let Some(result) = found.get() else { return rsx! { Spinner {} } };
-    let nothing = result.peers.is_empty() && result.global.is_empty() && result.messages.is_empty();
+    let nothing = result.peers.is_empty() && result.sponsored.is_empty() && result.global.is_empty() && result.messages.is_empty();
     if nothing {
         return if result.loading {
             rsx! { Spinner {} }
@@ -719,6 +720,9 @@ fn SearchPage(query: Signal<String>) -> Element {
                     for peer in result.peers.iter().take(30).copied() {
                         PeerRow { key: peer.0, peer, press: PeerAction(Rc::new(|peer| ui().open_peer(peer))) }
                     }
+                }
+                for found in result.sponsored.iter().cloned() {
+                    SponsoredPeerRow { key: format!("ad{}", found.peer.0), found }
                 }
                 if !result.global.is_empty() {
                     { strong("Global search", Font::CAPTION, p.accent_light).margin((10.0, 10.0, 10.0, 6.0)) }

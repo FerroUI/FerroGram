@@ -172,6 +172,9 @@ pub fn go(place: &str) -> bool {
                 client.store.borrow().thread(key).map(|thread| thread.messages.values().cloned().collect()).unwrap_or_default();
             let video = rest == "video";
             let wanted = |message: &&MessageRef| match name {
+                "view" if rest == "once" || rest == "seconds" => {
+                    message.looked_into().is_some_and(|(_, lasts)| (lasts == ferrogram_core::Lasts::Once) == (rest == "once"))
+                }
                 "view" => is_visual(message) && message.document().is_some() == video,
                 "play" => crate::ui::is_sound(message),
                 _ => message.document().is_some_and(|document| document.extension() == rest && document.preview_kind() != PreviewKind::None),
@@ -229,6 +232,18 @@ pub fn go(place: &str) -> bool {
                         duration: 0.0,
                     };
                     Dialog::Files { key, files: vec![file("notes.txt", "text/plain", 1800), file("report.pdf", "application/pdf", 240_000)] }
+                }
+                ("picture", _) => {
+                    let art = ferrogram_core::art::landscape(9, 640, 420);
+                    let picture = ferrogram_client::host::PickedFile {
+                        name: "evening.png".into(),
+                        mime: "image/png".into(),
+                        bytes: art.png.into(),
+                        width: art.width,
+                        height: art.height,
+                        duration: 0.0,
+                    };
+                    Dialog::Files { key, files: vec![picture] }
                 }
                 ("poll", _) => Dialog::Poll(key),
                 ("checklist", _) => Dialog::Checklist(key),
@@ -314,6 +329,16 @@ pub fn go(place: &str) -> bool {
             client.send_text(key, rest, SendOptions::default());
             crate::message_list::show_end(key);
         }
+        "advert" => {
+            let Some(key) = current else { return false };
+            let advert = match rest {
+                "picture" => ferrogram_core::demo::advert_with(false),
+                "video" => ferrogram_core::demo::advert_with(true),
+                _ => ferrogram_core::demo::advert(),
+            };
+            let list = ferrogram_core::SponsoredList { loaded: time::now(), messages: vec![Rc::new(advert)], ..Default::default() };
+            client.change(Part::MESSAGES, |store| store.sponsored.insert(key.peer, list));
+        }
         "say" => client.say(rest),
         "notify" => return crate::notifications::go(rest),
         "wait" => {}
@@ -381,6 +406,10 @@ pub fn state() -> String {
             ("viewing", ui.viewing.with(Option::is_some).to_string()),
             ("picture", ui.viewing.with_untracked(|viewing| viewing.as_ref().map_or(0, |viewing| viewing.at + 1)).to_string()),
             ("video", crate::player::watched_seconds().to_string()),
+            ("gone", thread.map_or(0, |thread| thread.messages.values().filter(|message| matches!(message.media, Some(Media::Gone(_)))).count()).to_string()),
+            ("covered", thread.map_or(0, |thread| thread.messages.values().filter(|message| matches!(message.media, Some(Media::Passing { .. }))).count()).to_string()),
+            ("adverts", crate::sponsored::seen().to_string()),
+            ("passing", ui.viewing.with_untracked(|viewing| viewing.as_ref().and_then(crate::ui::Viewing::passes)).map_or(-1, |(peer, id)| client.time_left(peer, id).unwrap_or(0)).to_string()),
             ("app", ui.app.with(Option::is_some).to_string()),
             ("zoom", ui.zoomed.get().to_string()),
             ("story", ui.story.with(Option::is_some).to_string()),
