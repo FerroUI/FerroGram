@@ -89,6 +89,8 @@ struct Profile {
     /// There are stories that stay.
     stories: bool,
     has_stats: bool,
+    /// A bot with an app for the menus.
+    menu_app: bool,
 }
 
 fn profile(store: &Store, peer: PeerId, now: i64) -> Profile {
@@ -105,6 +107,7 @@ fn profile(store: &Store, peer: PeerId, now: i64) -> Profile {
             profile.username = user.username.clone();
             profile.bot = user.is_bot;
             profile.page = user.has_page;
+            profile.menu_app = user.has_menu_app;
             profile.contact = user.is_contact || store.contacts.contains(&user.id);
             profile.blocked = user.is_blocked || store.blocked.contains(&peer.bare());
             profile.verified = user.is_verified;
@@ -310,6 +313,7 @@ fn InfoPage(peer: PeerId, depth: usize) -> Element {
                     margin: (0.0, 2.0, 0.0, 14.0),
                     Button {
                         class: "veil",
+                        AutomationProperties.name: "Profile photo",
                         corner_radius: 50.0,
                         horizontal_alignment: HorizontalAlignment::Center,
                         is_hit_test_visible: shown.has_photo,
@@ -402,6 +406,9 @@ fn InfoPage(peer: PeerId, depth: usize) -> Element {
                             press: act(move || ui().push_right(RightPage::Notify(peer, None))),
                         }
                     }
+                }
+                if shown.menu_app {
+                    crate::menu_apps::MenuAppRow { peer }
                 }
                 SharedRows { peer, stories: shown.stories }
                 if shown.broadcast || shown.bot {

@@ -46,6 +46,12 @@ impl Store {
         }
     }
 
+    /// A story, wherever it is.
+    pub fn story(&self, peer: PeerId, id: i32) -> Option<&Story> {
+        let shelves = [Shelf::News, Shelf::Archive, Shelf::Profile, Shelf::Shared];
+        shelves.into_iter().find_map(|shelf| self.stories_on(peer, shelf).iter().find(|story| story.id == id))
+    }
+
     /// Changes a story wherever it is.
     pub fn update_story(&mut self, peer: PeerId, id: i32, change: impl Fn(&mut Story)) {
         let news = self.stories.iter_mut().filter(|entry| entry.peer == peer).flat_map(|entry| &mut entry.stories);
@@ -56,9 +62,7 @@ impl Store {
     /// Keeps a story of the user on the profile, or takes it off.
     pub fn keep_story(&mut self, peer: PeerId, id: i32, keep: bool) {
         self.update_story(peer, id, |story| story.kept = keep);
-        let known = [Shelf::News, Shelf::Archive, Shelf::Profile]
-            .into_iter()
-            .find_map(|shelf| self.stories_on(peer, shelf).iter().find(|story| story.id == id).cloned());
+        let known = self.story(peer, id).cloned();
         let Some(shelf) = self.shelves.get_mut(&(peer, Shelf::Profile)) else { return };
         let before = shelf.stories.len();
         shelf.stories.retain(|story| story.id != id);

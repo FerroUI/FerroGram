@@ -232,6 +232,7 @@ pub fn OnceSwitch(on: Signal<bool>) -> Element {
             height: 36.0,
             corner_radius: 18.0,
             ToolTip.tip: if now { "Can be played once" } else { "Let it be played only once" },
+            AutomationProperties.name: if now { "Can be played once" } else { "Let it be played only once" },
             on_click: move |_| on.update(|on| *on = !*on),
             LastsMark { lasts: Lasts::Once, size: 24.0, surface: if now { p.accent_fill } else { 0 }, ink: if now { p.text_on_accent } else { p.text_secondary } }
         }

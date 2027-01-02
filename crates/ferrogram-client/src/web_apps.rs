@@ -21,6 +21,10 @@ pub enum WebAppDoor {
     Main { start: String },
     /// A page of the bot that has a name of its own.
     Named { name: String, start: String },
+    /// The menu beside the input, in the chat that is open.
+    Attach { start: String },
+    /// The main menu.
+    Side,
     /// The game of a message. It is no mini app: it only gets the address the bot answers with.
     Game { message: MessageId, title: String },
 }
@@ -105,6 +109,11 @@ impl Client {
                 .arg("peer", self.input_peer(peer))
                 .arg("bot", user)
                 .arg("url", url),
+            WebAppDoor::Attach { start } => {
+                let query = call("messages.requestWebView").arg("peer", self.input_peer(peer)).arg("bot", user);
+                query.arg("start_param", Some(start).filter(|start| !start.is_empty()))
+            }
+            WebAppDoor::Side => call("messages.requestSimpleWebView").flag("from_side_menu", true).arg("bot", user),
             WebAppDoor::Keyboard { url, .. } => call("messages.requestSimpleWebView").arg("bot", user).arg("url", url),
             WebAppDoor::Main { start } => {
                 let query = call("messages.requestMainWebView").arg("peer", self.input_peer(peer)).arg("bot", user);

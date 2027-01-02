@@ -247,11 +247,17 @@ fn picture_of(result: &InlineResult, side: u32) -> (Option<PictureKey>, Option<P
 fn GalleryCell(result: InlineResult, press: Act) -> Element {
     let (source, small, shape) = picture_of(&result, 260);
     let sticker = result.document.clone().filter(|document| matches!(document.kind, DocumentKind::Sticker { .. }));
+    let spoken = match &result.document {
+        _ if !result.title.is_empty() => result.title.clone(),
+        Some(document) => document.spoken(),
+        None => "Photo".to_string(),
+    };
     let width = if sticker.is_some() { 96.0 } else { (shape * 110.0).clamp(80.0, 220.0) };
     let height = if sticker.is_some() { 96.0 } else { 110.0 };
     rsx! {
         Button {
             class: "veil",
+            AutomationProperties.name: spoken,
             width,
             height,
             corner_radius: Radius::CONTROL,

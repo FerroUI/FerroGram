@@ -620,6 +620,7 @@ fn NewStoryButton() -> Element {
             height: room(78.0, &[Font::SMALL]),
             corner_radius: Radius::SURFACE,
             ToolTip.tip: "New story",
+            AutomationProperties.name: "New story",
             on_click: |_| new_story(),
             StackPanel {
                 spacing: 5.0,
@@ -652,6 +653,7 @@ fn StoryButton(peer: PeerId) -> Element {
             height: room(78.0, &[Font::SMALL]),
             corner_radius: Radius::SURFACE,
             ToolTip.tip: "View stories",
+            AutomationProperties.name: format!("View stories: {name}"),
             on_click: move |_| ui().open_story(peer, &format!("ring:{}", peer.0)),
             StackPanel {
                 spacing: 5.0,

@@ -431,6 +431,7 @@ fn attach_menu(thread: ThreadKey) -> Vec<Entry> {
     }
     entries.push(entry(icons::PERSON, "Contact", move || ui().show(Dialog::Contact(thread))));
     entries.push(entry(icons::PLACE, "Location", move || ui().show(Dialog::Location(thread))));
+    entries.extend(crate::menu_apps::attach_entries(thread.peer));
     entries
 }
 
@@ -846,6 +847,7 @@ fn SpeakerButton(peer: PeerId, speaker: PeerId) -> Element {
                 padding: 0.0,
                 corner_radius: 16.0,
                 ToolTip.tip: "Choose who you write as",
+                AutomationProperties.name: "Choose who you write as",
                 on_click: move |_| choose(),
                 PeerFace { peer: speaker, size: 30.0, own: true }
             }
@@ -1365,6 +1367,7 @@ fn StickerPage(pen: Pen) -> Element {
                             Button {
                                 key: document.id,
                                 class: "plain",
+                                AutomationProperties.name: document.spoken(),
                                 on_context_requested: move |e| {
                                     e.set_handled(true);
                                     if let Some(scroll) = scroll.get() {
@@ -1515,6 +1518,7 @@ fn FoundStickers(pen: Pen, query: Signal<String>) -> Element {
                 Button {
                     key: document.id,
                     class: "plain",
+                    AutomationProperties.name: document.spoken(),
                     width: 84.0,
                     height: 84.0,
                     padding: 0.0,
@@ -1557,6 +1561,7 @@ fn GifPage(pen: Pen) -> Element {
                 Button {
                     key: document.id,
                     class: "veil",
+                    AutomationProperties.name: "GIF",
                     width: (shape * 110.0).clamp(80.0, 220.0),
                     height: 110.0,
                     corner_radius: Radius::CONTROL,

@@ -243,7 +243,7 @@ impl Client {
         });
     }
 
-    fn history_query(&self, key: ThreadKey) -> Tl {
+    pub(crate) fn history_query(&self, key: ThreadKey) -> Tl {
         match (key.from, key.topic) {
             (Some(from), _) => call("messages.getSavedHistory").arg("peer", self.input_peer(from)),
             (None, Some(topic)) => call("messages.getReplies").arg("peer", self.input_peer(key.peer)).arg("msg_id", topic),

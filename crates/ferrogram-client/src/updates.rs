@@ -79,6 +79,7 @@ impl Client {
         self.load_stories();
         self.load_self();
         self.load_notify_settings();
+        self.load_menu_apps();
         self.try_ask(call("account.updateStatus").arg("offline", false), |_, _| {});
     }
 
@@ -676,6 +677,7 @@ impl Client {
                     self.take_menu_button(bot, update.obj("button"));
                 }
             }
+            "updateAttachMenuBots" => self.load_menu_apps(),
             "updateWebViewResultSent" => {
                 if let Some(query) = update.long("query_id") {
                     self.web_app_answered(query);

@@ -313,6 +313,7 @@ fn RequestRow(peer: PeerId, request: JoinRequest) -> Element {
                     corner_radius: 22.0,
                     vertical_alignment: VerticalAlignment::Top,
                     ToolTip.tip: "Open the chat",
+                    AutomationProperties.name: "Open the chat",
                     on_click: move |_| ui().open_peer(who),
                     PeerFace { peer: who, size: 44.0, marks: false, own: false }
                 }

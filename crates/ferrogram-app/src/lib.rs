@@ -13,6 +13,7 @@ mod common;
 mod composer;
 mod dialogs;
 mod effects;
+mod export;
 mod info;
 mod kept_stories;
 mod keyboard;
@@ -23,6 +24,7 @@ mod login;
 mod media;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod menu_bar;
+mod menu_apps;
 mod message_list;
 mod mini_app;
 mod notifications;

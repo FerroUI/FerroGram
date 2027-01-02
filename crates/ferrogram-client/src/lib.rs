@@ -17,6 +17,7 @@ pub mod convert;
 mod custom_emoji;
 mod effects;
 mod demo;
+mod export;
 mod folder_links;
 mod global_privacy;
 mod files;
@@ -24,6 +25,7 @@ mod group_settings;
 pub mod host;
 mod invites;
 mod login;
+mod menu_apps;
 pub mod net;
 mod notify;
 mod passcode;
@@ -49,6 +51,7 @@ mod web_apps;
 pub use accounts::{Account, Accounts, MOST_ACCOUNTS};
 pub use actions::{upload_key, MediaKind, SearchResult, SendOptions};
 pub use articles::ArticleState;
+pub use export::{Export, ExportStep};
 pub use files::{FileState, Files};
 pub use group_settings::GroupSwitch;
 pub use invites::InviteRules;
@@ -152,6 +155,9 @@ pub struct Client {
     typing_sent: Cell<i64>,
     /// The page of a bot whose answer the server took last.
     answered: Signal<Option<i64>>,
+    /// A chat that is written down.
+    pub export: Signal<Option<Export>>,
+    export_job: RefCell<Option<Rc<export::Job>>>,
     /// What passes and was opened here, with the time when it is gone. What is opened once has none.
     opened: RefCell<std::collections::HashMap<(PeerId, MessageId), i64>>,
     articles: RefCell<std::collections::HashMap<String, Signal<ArticleState>>>,
@@ -212,6 +218,8 @@ impl Client {
                 waiting_effects: RefCell::default(),
                 typing_sent: Cell::new(0),
                 answered: signal(None),
+                export: signal(None),
+                export_job: RefCell::default(),
                 opened: RefCell::default(),
                 articles: RefCell::default(),
                 passcode: signal(None),
@@ -484,6 +492,7 @@ impl Client {
         self.waiting_effects.borrow_mut().clear();
         self.opened.borrow_mut().clear();
         self.articles.borrow_mut().clear();
+        self.stop_export();
         self.files.clear();
         self.emoji.clear();
         self.active.set(None);

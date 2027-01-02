@@ -285,6 +285,19 @@ pub enum PreviewKind {
 }
 
 impl Document {
+    /// What it is in words, for those who do not see its picture.
+    pub fn spoken(&self) -> String {
+        match &self.kind {
+            DocumentKind::Sticker { emoji, .. } => format!("{emoji} Sticker").trim_start().to_string(),
+            DocumentKind::Gif => "GIF".into(),
+            DocumentKind::Video { round: false } => "Video".into(),
+            DocumentKind::Video { round: true } => "Video message".into(),
+            DocumentKind::Voice { .. } => "Voice message".into(),
+            DocumentKind::Audio { title, .. } if !title.is_empty() => title.clone(),
+            _ => self.name.clone(),
+        }
+    }
+
     pub fn extension(&self) -> String {
         match self.name.rsplit_once('.') {
             Some((stem, ext)) if !stem.is_empty() && ext.len() <= 10 => ext.to_lowercase(),
@@ -1011,6 +1024,8 @@ pub struct User {
     pub menu: Option<BotMenu>,
     /// The bot has a main page.
     pub has_page: bool,
+    /// The bot has an app for the menus.
+    pub has_menu_app: bool,
     /// What an inline bot expects after its name. Bots without inline answers have none.
     pub inline_hint: Option<String>,
     /// The index of the colour of the name.
@@ -1665,6 +1680,7 @@ pub struct Story {
     pub kept: bool,
     pub views: i32,
     pub reactions: i32,
+    pub shares: i32,
 }
 
 #[derive(Clone, Debug, PartialEq)]

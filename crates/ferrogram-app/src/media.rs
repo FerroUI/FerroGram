@@ -730,6 +730,7 @@ pub fn SoundPart(message: MessageRef, document: Document, outgoing: bool, #[prop
                 min_width: 0.0,
                 corner_radius: 22.0,
                 ToolTip.tip: if active { "Pause" } else { "Play" },
+                AutomationProperties.name: if active { "Pause" } else { "Play" },
                 on_click: move |_| ui().play(&pressed),
                 TransferMark { progress, icon, size: 44.0, surface: i.fill, ink: i.on_fill }
             }

@@ -38,12 +38,14 @@ pub fn stats(of: StatsOf, store: &Store, now: i64) -> Stats {
     let people: Vec<i64> = chat.map(|chat| chat.members.iter().map(|member| member.user).collect()).unwrap_or_default();
     let counted = |message: &MessageRef| {
         let reactions = message.reactions.iter().map(|reaction| reaction.count).sum();
-        Some(PostNumbers { id: message.id.server_id()?, views: message.views, shares: message.forwards, reactions })
+        Some(PostNumbers { id: message.id.server_id()?, story: false, views: message.views, shares: message.forwards, reactions })
     };
+    let told = store.stories_on(of.peer(), crate::Shelf::News).iter().filter(|story| story.views > 0);
+    let told = told.map(|story| PostNumbers { id: story.id, story: true, views: story.views, shares: story.shares, reactions: story.reactions });
     let posts: Vec<PostNumbers> = store
         .threads
         .get(&ThreadKey::chat(of.peer()))
-        .map(|thread| thread.messages.values().rev().filter(|message| message.views > 0).filter_map(counted).take(6).collect())
+        .map(|thread| thread.messages.values().rev().filter(|message| message.views > 0).filter_map(counted).take(6).chain(told).collect())
         .unwrap_or_default();
     let last = time::utc(now).days;
     let first = last - DAYS as i64;
@@ -58,10 +60,18 @@ pub fn stats(of: StatsOf, store: &Store, now: i64) -> Stats {
     let views = |scale: f64| {
         over_days(GraphKind::Steps, vec![line("Views", Tint::Blue, lively(21, 5200.0 * scale, first)), line("Shares", Tint::Golden, lively(22, 74.0 * scale, first))], true)
     };
-    if let StatsOf::Post(peer, id) = of {
-        // From the hour of the post until now.
-        let post = store.message(peer, id);
-        let start = post.as_ref().map_or(now - DAY, |post| post.date) / 3600;
+    let one = match of {
+        StatsOf::Chat(_) => None,
+        StatsOf::Post(peer, id) => store.message(peer, id).map(|post| {
+            let reactions = post.reactions.iter().map(|reaction| reaction.count).sum();
+            (post.date, post.views, post.forwards, reactions)
+        }),
+        StatsOf::Story(peer, id) => store.story(peer, id).map(|story| (story.date, story.views, story.shares, story.reactions)),
+    };
+    if !matches!(of, StatsOf::Chat(_)) {
+        // From the hour it was posted until now.
+        let (date, views, shares, total): (i64, i32, i32, i32) = one.unwrap_or((now - DAY, 0, 0, 0));
+        let start = date / 3600;
         let count = (now / 3600 - start + 1).clamp(6, 96) as usize;
         let hours: Vec<i64> = (0..count as i64).map(|at| (start + at) * 3_600_000).collect();
         // The hours add up to what the message says.
@@ -71,8 +81,6 @@ pub fn stats(of: StatsOf, store: &Store, now: i64) -> Stats {
             parts.into_iter().map(|part| (part / all * total as f64).round()).collect::<Vec<f64>>()
         };
         let over = |kind, lines: Vec<GraphLine>, apart| Graph { kind, axis: Axis::Times, at: hours.clone(), lines, apart };
-        let (views, shares) = post.as_ref().map_or((0, 0), |post| (post.views, post.forwards));
-        let total: i32 = post.as_ref().map_or(0, |post| post.reactions.iter().map(|reaction| reaction.count).sum());
         let shown = over(GraphKind::Steps, vec![line("Views", Tint::Blue, falling(5, views)), line("Shares", Tint::Golden, falling(6, shares))], true);
         let felt = over(GraphKind::Bars, vec![line("Positive", Tint::Green, falling(7, total * 4 / 5)), line("Other", Tint::Golden, falling(8, total / 5))], false);
         return Stats { graphs: vec![graph("Views and shares", shown, ""), graph("Reactions", felt, "")], ..Stats::default() };

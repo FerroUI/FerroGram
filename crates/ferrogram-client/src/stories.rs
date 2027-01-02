@@ -115,6 +115,7 @@ impl Client {
                     kept: keep,
                     views: 0,
                     reactions: 0,
+                    shares: 0,
                 };
                 let id = store.stories_on(me, Shelf::Archive).iter().map(|story| story.id).max().unwrap_or(0).max(0) + 1;
                 let posted = story(id);

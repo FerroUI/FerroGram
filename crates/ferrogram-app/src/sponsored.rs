@@ -225,6 +225,7 @@ fn SponsoredPicture(ad: Rc<Sponsored>, picture: ferrogram_core::Picture, video: 
     rsx! {
         Button {
             class: "veil",
+            AutomationProperties.name: if video { "Video of the ad" } else { "Picture of the ad" },
             corner_radius: Radius::SURFACE,
             on_click: move |_| {
                 if !video {

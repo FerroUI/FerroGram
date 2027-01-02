@@ -42,6 +42,7 @@ pub fn VeilButton(icon: &'static str, tip: &'static str, press: Act, #[prop(defa
             height: size,
             corner_radius: size / 2.0,
             ToolTip.tip: tip,
+            AutomationProperties.name: tip,
             on_click: move |_| press(),
             Icon { path: icon, size: size * 0.46, color: LIGHT }
         }
@@ -675,6 +676,7 @@ fn StoryPage(peer: PeerId, shelf: Shelf, story: Story, at: usize, count: usize, 
     if shelf != Shelf::News && count > 1 {
         date = format!("{date} \u{b7} {} of {}", at + 1, time::grouped(count as i32));
     }
+    let counted = client().read(Part::CHATS, |store| store.chats.get(&peer).is_some_and(|chat| chat.has_stats));
     let kept = story.kept;
     let caption = Some(story.caption.clone()).filter(|caption| !caption.is_empty());
     let can_write = peer.is_user() && !mine;
@@ -744,8 +746,8 @@ fn StoryPage(peer: PeerId, shelf: Shelf, story: Story, at: usize, count: usize, 
                     Grid {
                         Grid.row_span: 3,
                         column_definitions: "*,2*",
-                        Button { class: "veil", background: color(0), opacity: 0.0, horizontal_alignment: HorizontalAlignment::Stretch, vertical_alignment: VerticalAlignment::Stretch, ToolTip.tip: "Previous", on_click: |_| story_step(-1) }
-                        Button { Grid.column: 1, class: "veil", background: color(0), opacity: 0.0, horizontal_alignment: HorizontalAlignment::Stretch, vertical_alignment: VerticalAlignment::Stretch, ToolTip.tip: "Next", on_click: |_| story_step(1) }
+                        Button { class: "veil", background: color(0), opacity: 0.0, horizontal_alignment: HorizontalAlignment::Stretch, vertical_alignment: VerticalAlignment::Stretch, ToolTip.tip: "Previous", AutomationProperties.name: "Previous", on_click: |_| story_step(-1) }
+                        Button { Grid.column: 1, class: "veil", background: color(0), opacity: 0.0, horizontal_alignment: HorizontalAlignment::Stretch, vertical_alignment: VerticalAlignment::Stretch, ToolTip.tip: "Next", AutomationProperties.name: "Next", on_click: |_| story_step(1) }
                     }
                     Border {
                         padding: (12.0, 10.0, 8.0, 18.0),
@@ -756,7 +758,17 @@ fn StoryPage(peer: PeerId, shelf: Shelf, story: Story, at: usize, count: usize, 
                             Grid {
                                 column_definitions: "Auto,*,Auto",
                                 // The clip keeps the face above the fade: gradients are grouped, whatever their order is.
-                                Border { width: 36.0, height: 36.0, corner_radius: 18.0, clip_to_bounds: true, PeerFace { peer, size: 36.0, own: mine } }
+                                Border {
+                                    with(|face| {
+                                        motion::lives(face, "story-face".to_owned());
+                                        motion::lands(face, "story-face".to_owned(), None);
+                                    }),
+                                    width: 36.0,
+                                    height: 36.0,
+                                    corner_radius: 18.0,
+                                    clip_to_bounds: true,
+                                    PeerFace { peer, size: 36.0, own: mine }
+                                }
                                 StackPanel {
                                     Grid.column: 1,
                                     margin: (10.0, 0.0),
@@ -764,7 +776,14 @@ fn StoryPage(peer: PeerId, shelf: Shelf, story: Story, at: usize, count: usize, 
                                     { strong(name, Font::BODY, LIGHT).horizontal_alignment(HorizontalAlignment::Left) }
                                     { line(date, Font::CAPTION, SOFT).horizontal_alignment(HorizontalAlignment::Left) }
                                 }
-                                Decorator { Grid.column: 2, VeilButton { icon: icons::CLOSE, tip: "Close", size: 36.0, press: act(|| ui().close_story()) } }
+                                StackPanel {
+                                    Grid.column: 2,
+                                    orientation: Orientation::Horizontal,
+                                    if counted {
+                                        VeilButton { icon: icons::POLL, tip: "Statistics", size: 36.0, press: act(move || count_story(peer, id)) }
+                                    }
+                                    VeilButton { icon: icons::CLOSE, tip: "Close", size: 36.0, press: act(|| ui().close_story()) }
+                                }
                             }
                         }
                     }
@@ -788,6 +807,7 @@ fn StoryPage(peer: PeerId, shelf: Shelf, story: Story, at: usize, count: usize, 
                                         horizontal_alignment: HorizontalAlignment::Left,
                                         corner_radius: Radius::CONTROL,
                                         ToolTip.tip: "Who has seen it",
+                                        AutomationProperties.name: "Who has seen it",
                                         on_click: move |_| ui().show(Dialog::StoryViewers(id)),
                                         StackPanel {
                                             orientation: Orientation::Horizontal,
@@ -827,6 +847,14 @@ fn StoryPage(peer: PeerId, shelf: Shelf, story: Story, at: usize, count: usize, 
     }
 }
 
+/// Shows how a story of a channel does, beside that channel.
+fn count_story(peer: PeerId, id: i32) {
+    let ui = ui();
+    ui.close_story();
+    ui.open_chat(ThreadKey::chat(peer));
+    ui.show_right(vec![RightPage::Info(peer), RightPage::Statistics(StatsOf::Story(peer, id))]);
+}
+
 #[component(rerender)]
 fn StoryArrow(by: isize) -> Element {
     rsx! {
@@ -860,6 +888,7 @@ fn Waiting(file: FileRef, origin: Option<(PeerId, MessageId)>, #[prop(default = 
             horizontal_alignment: HorizontalAlignment::Center,
             vertical_alignment: VerticalAlignment::Center,
             ToolTip.tip: if progress.is_some() { "Stop" } else { "Load" },
+            AutomationProperties.name: if progress.is_some() { "Stop" } else { "Load" },
             on_click: move |_| match client().file(&file).get_untracked() {
                 FileState::Loading { .. } => client().cancel_file(&file),
                 _ => client().load_file(&file, origin),
@@ -1086,6 +1115,7 @@ pub fn TextSize(size: Signal<f64>, #[prop(default = 10.0)] least: f64, #[prop(de
                 height: room(36.0, &[Font::BODY]),
                 corner_radius: 18.0,
                 ToolTip.tip: tip,
+                AutomationProperties.name: tip,
                 on_click: move |_| size.update(|size| *size = (*size + by).clamp(least, most)),
                 { strong(sign, if by < 0.0 { 12.5 } else { 16.5 }, p.text_secondary) }
             }

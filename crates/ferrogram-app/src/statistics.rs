@@ -1,4 +1,4 @@
-//! The statistics of a channel, a group or a post.
+//! The statistics of a channel, a group, a post or a story.
 
 use crate::common::*;
 use crate::info::back;
@@ -22,9 +22,17 @@ pub fn StatisticsPage(of: StatsOf) -> Element {
     let peer = of.peer();
     let post = match of {
         StatsOf::Post(_, id) => client().read(Part::MESSAGES, |store| store.message(peer, id)),
-        StatsOf::Chat(_) => None,
+        StatsOf::Chat(_) | StatsOf::Story(..) => None,
     };
-    let title = if matches!(of, StatsOf::Post(..)) { "Statistics of the post" } else { "Statistics" };
+    let story = match of {
+        StatsOf::Story(_, id) => client().read(Part::ACCOUNT, |store| store.story(peer, id).cloned()),
+        StatsOf::Chat(_) | StatsOf::Post(..) => None,
+    };
+    let title = match of {
+        StatsOf::Chat(_) => "Statistics",
+        StatsOf::Post(..) => "Statistics of the post",
+        StatsOf::Story(..) => "Statistics of the story",
+    };
     let Some(stats) = known(of) else {
         return rsx! { Page { title, back: back(), Border { padding: 48.0, Spinner {} } } };
     };
@@ -33,24 +41,26 @@ pub fn StatisticsPage(of: StatsOf) -> Element {
             Page { title, back: back(), Empty { icon: icons::POLL, title: "Not enough to count yet", text: "Statistics appear here when there is more to count." } }
         };
     }
-    let numbers = match &post {
-        Some(post) => {
-            let reactions: i32 = post.reactions.iter().map(|reaction| reaction.count).sum();
-            [("Views", post.views), ("Shares", post.forwards), ("Reactions", reactions)]
-                .into_iter()
-                .filter(|(_, count)| *count > 0)
-                .map(|(title, count)| StatNumber { title, now: count as f64, before: count as f64 })
-                .collect()
-        }
+    let counted = match (&post, &story) {
+        (Some(post), _) => Some((post.views, post.forwards, post.reactions.iter().map(|reaction| reaction.count).sum())),
+        (_, Some(story)) => Some((story.views, story.shares, story.reactions)),
+        _ => None,
+    };
+    let numbers = match counted {
+        Some((views, shares, reactions)) => [("Views", views), ("Shares", shares), ("Reactions", reactions)]
+            .into_iter()
+            .filter(|(_, count)| *count > 0)
+            .map(|(title, count): (_, i32)| StatNumber { title, now: count as f64, before: count as f64 })
+            .collect(),
         None => stats.numbers.clone(),
     };
     let period = match stats.from > 0 {
         true => format!("{} \u{2013} {}, and the change from the time before.", time::day_name(stats.from), time::day_name(stats.to)),
         false => String::new(),
     };
-    let long = stats.graphs.iter().any(|graph| matches!(&graph.state, GraphState::Ready(graph) if graph.axis == Axis::Days && graph.len() > FIRST_SPAN) || graph.state != GraphState::Missing && post.is_none());
+    let long = stats.graphs.iter().any(|graph| matches!(&graph.state, GraphState::Ready(graph) if graph.axis == Axis::Days && graph.len() > FIRST_SPAN) || graph.state != GraphState::Missing && matches!(of, StatsOf::Chat(_)));
     let graphs: Vec<Element> = (0..stats.graphs.len()).map(|at| rsx! { GraphCard { key: format!("g{at}"), of, at, span: span.get() } }).collect();
-    let posts: Vec<Element> = stats.posts.iter().map(|&post| rsx! { PostRow { key: post.id as i64, peer, post } }).collect();
+    let posts: Vec<Element> = stats.posts.iter().map(|&post| rsx! { PostRow { key: format!("{}{}", post.story, post.id), peer, post } }).collect();
     let people: Vec<Element> = stats
         .people
         .iter()
@@ -65,14 +75,15 @@ pub fn StatisticsPage(of: StatsOf) -> Element {
             rsx! { Card { key: title.to_string(), title: title.to_string(), StackPanel { { rows } } } }
         })
         .collect();
-    let shared: Vec<Element> = stats
-        .shared
-        .iter()
-        .map(|&(channel, id)| {
-            let press = PeerAction(Rc::new(move |channel| ui().open_message(ThreadKey::chat(channel), id)));
-            rsx! { PeerRow { key: format!("{}:{}", channel.0, id.0), peer: channel, press } }
-        })
-        .collect();
+    let posted = stats.shared.iter().map(|&(channel, id)| {
+        let press = PeerAction(Rc::new(move |channel| ui().open_message(ThreadKey::chat(channel), id)));
+        rsx! { PeerRow { key: format!("{}:{}", channel.0, id.0), peer: channel, press } }
+    });
+    let told = stats.shared_stories.iter().map(|&(who, id)| {
+        let press = PeerAction(Rc::new(move |who| ui().open_shared_story(who, id)));
+        rsx! { PeerRow { key: format!("story {}:{id}", who.0), peer: who, below: "In a story".to_string(), press } }
+    });
+    let shared: Vec<Element> = posted.chain(told).collect();
     let many_shares = stats.shared_count.max(shared.len() as i32);
     rsx! {
         Page {
@@ -80,7 +91,10 @@ pub fn StatisticsPage(of: StatsOf) -> Element {
             back: back(),
             StackPanel {
                 if let Some(post) = post {
-                    PostHead { post }
+                    Head { text: post.summary(), date: post.date, tip: "Show in the channel", press: act(move || ui().open_message(ThreadKey::chat(peer), post.id)) }
+                }
+                if let Some(story) = story {
+                    Head { text: story_text(&story), date: story.date, tip: "Show the story", press: act(move || ui().open_shared_story(peer, story.id)) }
                 }
                 if !numbers.is_empty() {
                     Numbers { numbers, notified: stats.notified, note: period }
@@ -90,7 +104,7 @@ pub fn StatisticsPage(of: StatsOf) -> Element {
                 }
                 { graphs }
                 if !posts.is_empty() {
-                    Card { title: "Recent posts", StackPanel { { posts } } }
+                    Card { title: if stats.posts.iter().any(|post| post.story) { "Recent posts and stories" } else { "Recent posts" }, StackPanel { { posts } } }
                 }
                 { people }
                 if !shared.is_empty() {
@@ -104,23 +118,30 @@ pub fn StatisticsPage(of: StatsOf) -> Element {
     }
 }
 
-/// The post the numbers are about. A press shows it in its chat.
-#[component(rerender)]
-fn PostHead(post: MessageRef) -> Element {
+/// What a story is called in a list.
+fn story_text(story: &ferrogram_core::Story) -> String {
+    match story.caption.text.trim() {
+        "" => "Story".to_string(),
+        text => text.to_string(),
+    }
+}
+
+/// The post or the story the numbers are about. A press shows it.
+#[component(rerender, always)]
+fn Head(text: String, date: i64, tip: &'static str, press: Act) -> Element {
     let p = theme().palette();
-    let (peer, id) = (post.peer, post.id);
     rsx! {
         Card {
             Button {
                 class: "row",
                 padding: (14.0, 10.0),
                 horizontal_content_alignment: HorizontalAlignment::Stretch,
-                ToolTip.tip: "Show in the channel",
-                on_click: move |_| ui().open_message(ThreadKey::chat(peer), id),
+                ToolTip.tip: tip,
+                on_click: move |_| press(),
                 StackPanel {
                     spacing: 3.0,
-                    { words(post.summary(), Font::BODY, p.text_primary).max_lines(3).text_trimming(<dyn TextTrimming>::word_ellipsis()) }
-                    { line(time::full(post.date), Font::CAPTION, p.text_secondary) }
+                    { words(text.clone(), Font::BODY, p.text_primary).max_lines(3).text_trimming(<dyn TextTrimming>::word_ellipsis()) }
+                    { line(time::full(date), Font::CAPTION, p.text_secondary) }
                 }
             }
         }
@@ -355,12 +376,18 @@ fn LineChip(name: String, tint: Tint, count: usize, hidden: Signal<Vec<String>>)
     }
 }
 
-/// A post with what it reached. A press shows its own statistics.
+/// A post or a story with what it reached. A press shows its own statistics.
 #[component(rerender)]
 fn PostRow(peer: PeerId, post: PostNumbers) -> Element {
     let p = theme().palette();
     let id = MessageId::server(post.id);
-    let (text, date) = client().read(Part::MESSAGES, |store| store.message(peer, id).map(|message| (message.summary(), time::day_name(message.date)))).unwrap_or(("Post".into(), String::new()));
+    let (of, otherwise) = if post.story { (StatsOf::Story(peer, post.id), "Story") } else { (StatsOf::Post(peer, id), "Post") };
+    let known = match post.story {
+        true => client().read(Part::ACCOUNT, |store| store.story(peer, post.id).map(|story| (story_text(story), story.date))),
+        false => client().read(Part::MESSAGES, |store| store.message(peer, id).map(|message| (message.summary(), message.date))),
+    };
+    let (text, date) = known.map_or((otherwise.to_string(), String::new()), |(text, date)| (text, time::day_name(date)));
+    let date = if post.story && text != otherwise { format!("Story  \u{00B7}  {date}") } else { date };
     let counted = |count: i32, one: &str| (count > 0).then(|| format!("{} {one}{}", time::grouped(count), if count == 1 { "" } else { "s" }));
     let below: Vec<String> = [Some(date).filter(|date| !date.is_empty()), counted(post.reactions, "reaction"), counted(post.shares, "share")].into_iter().flatten().collect();
     rsx! {
@@ -368,7 +395,7 @@ fn PostRow(peer: PeerId, post: PostNumbers) -> Element {
             class: "row",
             padding: (14.0, 8.0),
             horizontal_content_alignment: HorizontalAlignment::Stretch,
-            on_click: move |_| ui().push_right(RightPage::Statistics(StatsOf::Post(peer, id))),
+            on_click: move |_| ui().push_right(RightPage::Statistics(of)),
             Grid {
                 column_definitions: "*,Auto",
                 StackPanel {

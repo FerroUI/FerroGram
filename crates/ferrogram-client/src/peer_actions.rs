@@ -26,6 +26,8 @@ pub enum LinkTarget {
     Chat { peer: PeerId, message: Option<MessageId>, start: String },
     /// The page of a bot: one with a name of its own, or its main page.
     Page { bot: PeerId, name: Option<String>, start: String },
+    /// The app of a bot in the menus: for the chat in front, for another one, or for one to choose.
+    MenuApp { bot: PeerId, chat: Option<PeerId>, start: String, choose: Option<AppPlaces> },
     Invite(Invite),
     /// A folder that somebody shares.
     Folder(crate::FolderInvite),
@@ -38,6 +40,7 @@ pub enum LinkTarget {
 enum TelegramLink {
     Name { name: String, message: Option<i32>, start: String },
     Page { name: String, page: Option<String>, start: String },
+    MenuApp { bot: String, chat: Option<String>, start: String, choose: Option<AppPlaces> },
     Private { channel: i64, message: i32 },
     Invite(String),
     Folder(String),
@@ -58,6 +61,18 @@ fn parse_link(link: &str) -> Option<TelegramLink> {
         query.split('&').find_map(|pair| pair.split_once('=').filter(|(key, _)| *key == name)).map(|(_, v)| v.to_string())
     };
     let flag = |query: &str, name: &str| query.split('&').any(|pair| pair == name);
+    // `name` is the one of the chat, or of the bot itself.
+    let menu_app = |name: &str, query: &str| {
+        let start = parameter(query, "startattach");
+        if let Some(bot) = parameter(query, "attach") {
+            return Some(TelegramLink::MenuApp { bot, chat: Some(name.to_string()), start: start.unwrap_or_default(), choose: None });
+        }
+        if start.is_none() && !flag(query, "startattach") {
+            return None;
+        }
+        let choose = parameter(query, "choose").map(|words| AppPlaces::parse(&words)).filter(|places| *places != AppPlaces::default());
+        Some(TelegramLink::MenuApp { bot: name.to_string(), chat: None, start: start.unwrap_or_default(), choose })
+    };
     if let Some(rest) = link.strip_prefix("tg://").or_else(|| link.strip_prefix("tg:")) {
         let (action, query) = rest.split_once('?').unwrap_or((rest, ""));
         return match action.trim_end_matches('/') {
@@ -68,11 +83,14 @@ fn parse_link(link: &str) -> Option<TelegramLink> {
                     start: parameter(query, "startapp").unwrap_or_default(),
                 })
             }
-            "resolve" => Some(TelegramLink::Name {
-                name: parameter(query, "domain")?,
-                message: parameter(query, "post").and_then(|id| id.parse().ok()),
-                start: parameter(query, "start").unwrap_or_default(),
-            }),
+            "resolve" => {
+                let name = parameter(query, "domain").or_else(|| Some(format!("+{}", parameter(query, "phone")?)))?;
+                menu_app(&name, query).or_else(|| Some(TelegramLink::Name {
+                    message: parameter(query, "post").and_then(|id| id.parse().ok()),
+                    start: parameter(query, "start").unwrap_or_default(),
+                    name,
+                }))
+            }
             "join" => Some(TelegramLink::Invite(parameter(query, "invite")?)),
             "privatepost" => Some(TelegramLink::Private {
                 channel: parameter(query, "channel")?.parse().ok()?,
@@ -101,7 +119,12 @@ fn parse_link(link: &str) -> Option<TelegramLink> {
         }),
         "s" => Some(TelegramLink::Name { name: second?.to_string(), message: None, start: String::new() }),
         "share" | "proxy" | "socks" | "login" | "addtheme" | "setlanguage" | "boost" | "iv" | "bg" => None,
+        // A number is the one of a phone.
+        phone if phone.len() > 1 && phone.starts_with('+') && phone[1..].bytes().all(|byte| byte.is_ascii_digit()) => {
+            menu_app(phone, query).or_else(|| Some(TelegramLink::Name { name: phone.to_string(), message: None, start: String::new() }))
+        }
         _ if first.starts_with('+') => Some(TelegramLink::Invite(first[1..].to_string())),
+        name if is_name(name) && second.is_none() && menu_app(name, query).is_some() => menu_app(name, query),
         name if is_name(name) && (flag(query, "startapp") || parameter(query, "startapp").is_some() || second.is_some_and(is_page)) => {
             Some(TelegramLink::Page {
                 name: name.to_string(),
@@ -565,6 +588,10 @@ impl Client {
             TelegramLink::Page { name, page, start } => {
                 self.find_peer(&name, move |bot| done(LinkTarget::Page { bot, name: page, start }));
             }
+            TelegramLink::MenuApp { bot, chat, start, choose } => self.find_peer(&bot, move |bot| match chat {
+                Some(chat) => crate::client().find_peer(&chat, move |chat| done(LinkTarget::MenuApp { bot, chat: Some(chat), start, choose })),
+                None => done(LinkTarget::MenuApp { bot, chat: None, start, choose }),
+            }),
             TelegramLink::Private { channel, message } => {
                 let peer = PeerId::channel(channel);
                 if self.store.borrow().chats.contains_key(&peer) {
@@ -591,10 +618,14 @@ impl Client {
         }
     }
 
-    /// Finds the peer with a public name.
+    /// Finds the peer with a public name, or with a phone number that starts with `+`.
     pub fn find_peer(&self, name: &str, done: impl FnOnce(PeerId) + 'static) {
         let name = name.trim_start_matches('@').to_string();
-        let known = self.store.borrow().find_username(&name);
+        let phone = name.strip_prefix('+').map(str::to_string);
+        let known = match &phone {
+            Some(phone) => self.store.borrow().users.values().find(|user| user.phone.trim_start_matches('+') == phone).map(User::peer),
+            None => self.store.borrow().find_username(&name),
+        };
         if let Some(peer) = known {
             if peer.is_user() {
                 self.change(Part::CHATS, |store| store.ensure_private_chat(peer.bare()));
@@ -602,9 +633,13 @@ impl Client {
             return done(peer);
         }
         if !self.is_live() {
-            return self.say(format!("@{name} is not part of the demo."));
+            return self.say(format!("{}{name} is not part of the demo.", if phone.is_some() { "" } else { "@" }));
         }
-        self.ask(call("contacts.resolveUsername").arg("username", name), move |client, value| {
+        let query = match phone {
+            Some(phone) => call("contacts.resolvePhone").arg("phone", phone),
+            None => call("contacts.resolveUsername").arg("username", name),
+        };
+        self.ask(query, move |client, value| {
             let Some(object) = value.as_obj() else { return };
             client.take_people(object);
             if let Some(peer) = peer_of(object, "peer") {
@@ -688,6 +723,15 @@ mod tests {
         assert_eq!(page(None, ""), parse_link("https://t.me/SomeBot?startapp"));
         assert_eq!(page(None, "abc"), parse_link("https://t.me/SomeBot?startapp=abc"));
         assert_eq!(page(Some("shop"), "abc"), parse_link("tg://resolve?domain=SomeBot&appname=shop&startapp=abc"));
+        let app = |chat: Option<&str>, start: &str, choose: Option<&str>| {
+            Some(TelegramLink::MenuApp { bot: "SomeBot".into(), chat: chat.map(str::to_string), start: start.into(), choose: choose.map(AppPlaces::parse) })
+        };
+        assert_eq!(app(None, "", None), parse_link("https://t.me/SomeBot?startattach"));
+        assert_eq!(app(None, "abc", Some("users+groups")), parse_link("https://t.me/SomeBot?startattach=abc&choose=users+groups"));
+        assert_eq!(app(Some("ada"), "abc", None), parse_link("https://t.me/ada?attach=SomeBot&startattach=abc"));
+        assert_eq!(app(Some("+4912"), "", None), parse_link("tg://resolve?phone=4912&attach=SomeBot"));
+        assert_eq!(Some(TelegramLink::Name { name: "+4912".into(), message: None, start: String::new() }), parse_link("https://t.me/+4912"));
+        assert_eq!(Some(TelegramLink::Invite("4912aB".into())), parse_link("https://t.me/+4912aB"));
         assert_eq!(None, parse_link("https://ferroui.com/durov"));
         assert_eq!(None, parse_link("https://t.me/share?url=x"));
     }

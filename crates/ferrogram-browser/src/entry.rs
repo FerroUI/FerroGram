@@ -113,6 +113,12 @@ pub fn place(text: &str) -> String {
     tour::place_of(text).map_or("null".into(), |(x, y)| format!("[{x:.1},{y:.1}]"))
 }
 
+/// The places of buttons without words and without a name, for the checks.
+#[wasm_bindgen(js_name = ferrogramNameless)]
+pub fn nameless() -> String {
+    tour::nameless()
+}
+
 /// What the interface shows, as JSON, for the checks.
 #[wasm_bindgen(js_name = ferrogramState)]
 pub fn state() -> String {

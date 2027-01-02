@@ -483,6 +483,7 @@ fn LeftStrip() -> Element {
                     corner_radius: Radius::SURFACE,
                     background: color(if chosen { p.accent_subtle } else { 0 }),
                     ToolTip.tip: client().chat_title(peer),
+                    AutomationProperties.name: client().chat_title(peer),
                     on_click: move |_| ui().open_chat(ThreadKey::chat(peer)),
                     Grid {
                         PeerFace { peer, size: 32.0, behind: p.sidebar_bg }
@@ -749,6 +750,7 @@ fn RailItem(
             horizontal_content_alignment: HorizontalAlignment::Stretch,
             background: color(if chosen { p.accent_subtle } else { 0 }),
             ToolTip.tip: title.clone(),
+            AutomationProperties.name: title.clone(),
             on_click: move |_| press(),
             on_context_requested: move |e| {
                 if let (Some(folder), Some(target)) = (folder, target.get()) {
@@ -802,6 +804,7 @@ fn Account() -> Element {
             class: "veil",
             corner_radius: 22.0,
             ToolTip.tip: "Your account",
+            AutomationProperties.name: "Your account",
             on_click: move |_| {
                 if let Some(target) = target.get() {
                     show_menu(&target.upcast(), true, account_menu());
@@ -848,6 +851,9 @@ fn account_menu() -> Vec<Entry> {
         entry(icons::BOOKMARK, "Saved Messages", move || ui().open_peer(me)),
         entry(icons::PERSON, "My profile", || ui().push_left(LeftPage::Settings(Section::Profile))),
         entry(icons::PEOPLE, "Contacts", || ui().push_left(LeftPage::Contacts)),
+    ]);
+    entries.extend(crate::menu_apps::main_apps().into_iter().map(|(name, open)| entry(icons::DEVICES, name, move || open())));
+    entries.extend([
         Entry::Line,
         entry(icons::GROUP, "New group", || ui().push_left(LeftPage::NewGroup)),
         entry(icons::CHANNEL, "New channel", || ui().push_left(LeftPage::NewChannel { broadcast: true })),
@@ -930,6 +936,10 @@ fn Drawer() -> Element {
         .map(|(slot, name, _)| rsx! { LinkRow { key: slot as i64, icon: icons::PERSON, title: name, press: act(move || client().switch_account(slot)) } })
         .collect();
     let more = can_add_account();
+    let apps: Vec<Element> = crate::menu_apps::main_apps()
+        .into_iter()
+        .map(|(title, open)| rsx! { LinkRow { key: title.clone(), icon: icons::DEVICES, title, press: act(move || { close(); open(); }) } })
+        .collect();
     let dark = theme().dark;
     rsx! {
         Grid {
@@ -967,6 +977,7 @@ fn Drawer() -> Element {
                             Border { height: 1.0, margin: (0.0, 6.0), background: color(p.divider) }
                             LinkRow { icon: icons::BOOKMARK, title: "Saved Messages", press: act(move || { close(); ui().open_peer(me); }) }
                             LinkRow { icon: icons::PEOPLE, title: "Contacts", press: act(|| ui().push_left(LeftPage::Contacts)) }
+                            { in_order(apps) }
                             LinkRow { icon: icons::GROUP, title: "New group", press: act(|| ui().push_left(LeftPage::NewGroup)) }
                             LinkRow { icon: icons::CHANNEL, title: "New channel", press: act(|| ui().push_left(LeftPage::NewChannel { broadcast: true })) }
                             LinkRow { icon: icons::SETTINGS, title: "Settings", press: act(|| ui().push_left(LeftPage::Settings(Section::Main))) }
@@ -975,6 +986,9 @@ fn Drawer() -> Element {
                                 icon: icons::MOON,
                                 on: dark,
                                 change: Rc::new(|on| client().set(|settings| settings.theme = if on { ferrogram_client::ThemeChoice::Dark } else { ferrogram_client::ThemeChoice::Light })) as Rc<dyn Fn(bool)>,
+                            }
+                            if client().has_passcode() {
+                                LinkRow { icon: icons::LOCK, title: "Lock", press: act(|| client().lock()) }
                             }
                         }
                     }
@@ -1046,6 +1060,7 @@ fn PlayerBar() -> Element {
                                 corner_radius: 16.0,
                                 padding: (10.0, 0.0),
                                 ToolTip.tip: "Speed",
+                                AutomationProperties.name: "Speed",
                                 on_click: move |_| {
                                     let next = match rate {
                                         rate if rate < 1.25 => 1.5,

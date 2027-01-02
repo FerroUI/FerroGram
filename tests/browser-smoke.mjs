@@ -491,6 +491,67 @@ try {
         await page.waitFor(`!${embedded}`, 5000);
     });
 
+    await check("the app of a bot in the menus", async () => {
+        const closed = async () => {
+            await go("back");
+            await until("the page closes", ({ app }) => !app);
+            await page.waitFor(`!${embedded}`, 5000);
+        };
+        await go("chat:0", 400);
+        await pressOn("Attach");
+        await until("the menu", ({ menuOpen }) => menuOpen);
+        await untilSeen("Build Bot");
+        await shoot("02-attach-menu");
+        await pressOn("Build Bot");
+        // It asks the first time.
+        await until("the question", ({ dialog }) => dialog);
+        await shoot("02-menu-app-question");
+        await pressOn("Open");
+        await until("the page", ({ app }) => app);
+        await closed();
+        // A link that lets a chat be chosen: only groups here.
+        await go("follow:https://t.me/ferro_build_bot?startattach=main&choose=groups", 500);
+        await untilSeen("Open Build Bot in");
+        await shoot("02-menu-app-place");
+        await pressOn("Tatra weekend");
+        await until("the page in the chosen chat", ({ app, chat }) => app && chat === "Tatra weekend");
+        await closed();
+        // Out of the menus, and back into them by a link.
+        await go("chat:Build Bot", 400);
+        await go("info", 400);
+        await pressOn("App in the menu");
+        await until("it is out", ({ menuApps }) => menuApps === 0);
+        await go("follow:https://t.me/ferro_build_bot?startattach", 500);
+        await untilSeen("Add Build Bot to the menu?");
+        await pressOn("Add");
+        await until("it is back", ({ menuApps, app }) => menuApps === 1 && app);
+        await closed();
+        await go("close", 300);
+    });
+
+    await check("every button says what it does", async () => {
+        const silent = {};
+        for (const place of ["chat:0", "info", "settings:Main", "settings:Profile", "settings:Notifications", "settings:Privacy", "settings:Passcode", "settings:Data", "settings:Appearance", "settings:Folders", "settings:Stories", "settings:Sessions", "settings:Stickers", "settings:Keyboard", "settings:Shortcuts", "settings:About", "contacts", "chat:FerroUI News", "chat:Maya Chen", "story:0", "story:1"]) {
+            await go(place, 600);
+            const found = await page.evaluate("ferrogram.ferrogramNameless()");
+            if (found) { silent[place] = found; }
+            if (place.startsWith("story")) { await go("back"); }
+        }
+        await go("chat:0", 300);
+        await go("view", 600);
+        const found = await page.evaluate("ferrogram.ferrogramNameless()");
+        if (found) { silent.viewer = found; }
+        await go("back");
+        await go("close", 300);
+        for (const kind of ["emoji", "stickers", "gifs"]) {
+            await go(`picker:${kind}`, 900);
+            const silentThere = await page.evaluate("ferrogram.ferrogramNameless()");
+            if (silentThere) { silent[kind] = silentThere; }
+        }
+        await go("picker:off", 300);
+        assert.equal(JSON.stringify(silent), "{}");
+    });
+
     await check("a message with an effect", async () => {
         await resize(1440, 900);
         await go("chat:Ada Lovett", 500);
@@ -1356,7 +1417,54 @@ try {
         await go("statistics:0", 900);
         await untilSeen("Views and shares");
         await shoot("17-post");
+        // The story of the channel leads to its own numbers.
+        await go("story:4", 700);
+        await untilSeen("One interface, every screen");
+        await pressOn("Statistics");
+        await until("the story is closed", ({ story }) => !story);
+        await untilSeen("Statistics of the story");
+        await untilSeen("Views and shares");
+        await shoot("17-story");
         await go("close", 400);
+    });
+
+    await check("a chat is exported", async () => {
+        const folder = fs.mkdtempSync(path.join(os.tmpdir(), "ferrogram-export-"));
+        try {
+            await page.browserSend("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: folder });
+            await go("chat:0", 400);
+            await go("dialog:export", 400);
+            await untilSeen("Pages to read");
+            await shoot("18-export");
+            await pressOn("Files and music");
+            await pressOn("Export");
+            await untilSeen("FerroUI Team is exported");
+            await shoot("18-export-ready");
+            await pressOn("Save");
+            await until("the dialog is closed", ({ dialog }) => !dialog);
+            const archive = async () => {
+                for (let tries = 0; tries < 100; tries += 1) {
+                    const name = fs.readdirSync(folder).find((name) => name.endsWith(".zip"));
+                    if (name) { return fs.readFileSync(path.join(folder, name)); }
+                    await sleep(100);
+                }
+                throw new Error("no archive was saved");
+            };
+            const bytes = await archive();
+            // The list at the end of the archive names every file in it.
+            const end = bytes.lastIndexOf("PK\x05\x06", undefined, "latin1");
+            const names = [];
+            for (let at = bytes.readUInt32LE(end + 16); at < end;) {
+                const size = bytes.readUInt16LE(at + 28);
+                names.push(bytes.toString("utf8", at + 46, at + 46 + size));
+                at += 46 + size + bytes.readUInt16LE(at + 30) + bytes.readUInt16LE(at + 32);
+            }
+            assert.equal(names.length, bytes.readUInt16LE(end + 10));
+            assert.ok(names.includes("messages.html") && names.includes("style.css"), names.join(", "));
+            assert.ok(names.some((name) => name.startsWith("photos/")) && names.some((name) => name.startsWith("files/")), names.join(", "));
+        } finally {
+            fs.rmSync(folder, { recursive: true, force: true });
+        }
     });
 
     await check("a photo is changed before it is sent", async () => {

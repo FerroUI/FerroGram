@@ -9,6 +9,8 @@ pub mod bar;
 pub mod demo;
 pub mod demo_stats;
 pub mod emoji;
+pub mod export;
+pub mod menu_apps;
 pub mod model;
 pub mod notice;
 pub mod notify;
@@ -30,6 +32,7 @@ pub use notify::{
     Alert, NotifyBook, NotifyPlace, NotifyScope, NotifySettings, Quiet, ReactionSettings, ReactionsFrom, Tone, Wishes, FOREVER,
 };
 pub use saved::{SavedChat, SavedTag, HIDDEN_AUTHOR};
+pub use menu_apps::{AppPlaces, MenuApp};
 pub use shelf::{Shelf, StoryShelf};
 pub use sponsored::{SponsorInfo, Sponsored, SponsoredId, SponsoredList, SponsoredPeer};
 pub use store::{presence_text, thread_rows, LoadedPart, Row, Store};

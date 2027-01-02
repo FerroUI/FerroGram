@@ -55,9 +55,12 @@ Two things keep a fast user from seeing something unfinished. An arrival is told
 that one which begins in the middle of another still ends there. And a connected animation that finds
 no place to land within 200 ms is given up, so that no picture stays behind over a page that is gone.
 
+Stickers, custom emoji and effects that play are content and not listed here: files whose pictures are
+drawn one after the other.
+
 | Kind | Used for | Not for |
 |---|---|---|
-| **Connected** | One object that exists on both sides: photo and viewer, avatar and profile, story ring and story, the text that is sent | Objects that only look alike, long distances across a wide window without a shared object |
+| **Connected** | One object that exists on both sides: photo and viewer, avatar and profile, story ring and the face above the story, the text that is sent | Objects that only look alike or have another shape on the other side, as a circle and a tall page; long distances across a wide window without a shared object |
 | **Implicit show and hide** | Surfaces that come and go: bars, buttons, panels, notices, menus | Rows that are made while scrolling |
 | **Moved from** | Rows and bubbles whose neighbours came or went, chats that change their order, marks that slide from one choice to the next | Scrolling and changes of the size of the window |
 | **Spring** | What follows a finger or can be interrupted: presses, swipes, dragged panels, the viewer being pulled away, marks of a selection | Fades and colors |
@@ -132,7 +135,7 @@ row and a round button look equally firm.
 | Open and close a video | Its picture grows out of its message, the film comes in over it; back as a photo | Connected, show | Origin |
 | Next and previous | The pictures pass by in the direction of the step | Show and hide | Origin |
 | Pull the viewer away | The picture follows the finger, the ground fades with the distance. Let go too early it springs back, otherwise it leaves from where it is | Spring, expression | Response |
-| Open and close a story | Out of its ring and back into it | Connected | Origin |
+| Open and close a story | The face flies out of its ring to its place above the story, which grows from 0.96 with a fade, and back into the ring | Connected, show | Origin |
 | A story of a profile or of the archive | Out of its place among the others and back into it | Connected | Origin |
 | **Texts, tags and lists** | | | |
 | A voice message is written out | The text comes down below the sound, in parts as the server sends them; it goes the same way | Show and hide | Response |

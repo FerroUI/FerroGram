@@ -126,11 +126,20 @@ pub fn go(place: &str) -> bool {
                 "add-members" => RightPage::AddMembers(peer),
                 "links" => RightPage::Links(peer),
                 "similar" => RightPage::Similar(peer),
-                // `statistics`, or `statistics:0` of the first of the recent posts.
+                // `statistics`, `statistics:0` of the first of the recent posts, or `statistics:story`.
                 "statistics" => {
                     client.load_stats(StatsOf::Chat(peer));
-                    let post = rest.parse::<usize>().ok().and_then(|at| client.store.borrow().stats.get(&StatsOf::Chat(peer))?.posts.get(at).map(|post| post.id));
-                    RightPage::Statistics(post.map_or(StatsOf::Chat(peer), |id| StatsOf::Post(peer, MessageId::server(id))))
+                    let store = client.store.borrow();
+                    let posts = store.stats.get(&StatsOf::Chat(peer)).map(|stats| stats.posts.clone()).unwrap_or_default();
+                    let one = match rest {
+                        "story" => posts.iter().find(|post| post.story),
+                        at => at.parse::<usize>().ok().and_then(|at| posts.get(at)),
+                    };
+                    RightPage::Statistics(match one {
+                        Some(post) if post.story => StatsOf::Story(peer, post.id),
+                        Some(post) => StatsOf::Post(peer, MessageId::server(post.id)),
+                        None => StatsOf::Chat(peer),
+                    })
                 }
                 "requests" => RightPage::Requests(peer),
                 "reactions" => RightPage::Reactions(peer),
@@ -287,6 +296,7 @@ pub fn go(place: &str) -> bool {
             let dialog = match (rest, newest) {
                 ("forward", Some(id)) => Dialog::Forward { from: key.peer, messages: vec![id] },
                 ("reactions", Some(id)) => Dialog::Reactions { peer: key.peer, id },
+                ("export", _) => Dialog::Export(key.peer),
                 ("share", _) => Dialog::Share("https://ferroui.com".into()),
                 ("files", _) => {
                     let file = |name: &str, mime: &str, size: usize| ferrogram_client::host::PickedFile {
@@ -460,6 +470,31 @@ pub fn place_of(text: &str) -> Option<(f64, f64)> {
         .last()
 }
 
+/// Where the buttons are that say nothing of what they do: they have neither words nor a name.
+pub fn nameless() -> String {
+    use ferroui_controls::{automation::AutomationProperties, Button, TextBlock};
+    let Some(root) = crate::system::window() else { return String::new() };
+    let (width, height) = ui().size.get_untracked();
+    let speaks = |button: &Ref<Button>| {
+        let named = AutomationProperties::get_name(button).is_some_and(|name| !name.trim().is_empty());
+        named
+            || button.get_visual_descendants().any(|visual| {
+                visual.cast::<ferrogram_controls::TextView>().is_some() || visual.cast::<TextBlock>().is_some_and(|block| block.text().is_some_and(|text| !text.trim().is_empty()))
+            })
+    };
+    let places: Vec<String> = root
+        .get_visual_descendants()
+        .filter_map(|visual| visual.cast::<Button>())
+        .filter(|button| button.is_effectively_visible() && !speaks(button))
+        // The parts of a scroll bar are no buttons to those who do not see it.
+        .filter(|button| !button.get_visual_ancestors().any(|visual| visual.cast::<ferroui_controls::primitives::ScrollBar>().is_some()))
+        .filter_map(|button| button.translate_point(ferroui_base::Point::new(0.0, 0.0), &root).map(|at| (at, button.bounds().size())))
+        .filter(|(at, _)| at.x >= 0.0 && at.x < width && at.y >= 0.0 && at.y < height)
+        .map(|(at, size)| format!("{:.0},{:.0} {:.0}x{:.0}", at.x, at.y, size.width, size.height))
+        .collect();
+    places.join("; ")
+}
+
 /// What the interface shows, as JSON.
 pub fn state() -> String {
     untrack(|| {
@@ -519,6 +554,7 @@ pub fn state() -> String {
             ("story", ui.story.with(Option::is_some).to_string()),
             ("file", quoted(&ui.file.get().unwrap_or_default())),
             ("playing", ui.playing.with(Option::is_some).to_string()),
+            ("menuApps", store.menu_apps.len().to_string()),
             ("filming", quoted(&ui.filming.get().map(|filming| format!("{:?}:{}", filming.step, filming.seconds)).unwrap_or_default())),
             ("document", quoted(&ui.documents.borrow().as_ref().map_or(String::new(), |documents| documents.active.get()))),
             ("documents", ui.documents.borrow().as_ref().map_or(0, |documents| documents.open.with(Vec::len)).to_string()),

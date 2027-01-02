@@ -321,6 +321,9 @@ fn head_menu(thread: ThreadKey) -> Vec<Entry> {
     if can_info || peer.is_user() && !own {
         entries.push(entry(icons::CLOCK, "Auto-delete messages", move || ui().show(Dialog::AutoDelete(peer))));
     }
+    if client().can_export(peer) {
+        entries.push(entry(icons::DOWNLOAD, "Export the chat", move || ui().show(Dialog::Export(peer))));
+    }
     entries.push(Entry::Line);
     if group {
         entries.push(entry(icons::WARNING, "Report", move || ui().show(Dialog::Report(peer))));

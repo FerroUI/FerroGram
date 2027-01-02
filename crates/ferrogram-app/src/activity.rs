@@ -155,6 +155,7 @@ pub fn ActionsDialog(peer: PeerId) -> Element {
                         column_definitions: "Auto,*",
                         Button {
                             class: "veil",
+                            AutomationProperties.name: client().chat_title(who),
                             corner_radius: 17.0,
                             vertical_alignment: VerticalAlignment::Top,
                             on_click: move |_| (to_person().0)(who),

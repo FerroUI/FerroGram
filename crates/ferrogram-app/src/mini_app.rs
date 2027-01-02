@@ -257,7 +257,7 @@ pub fn open_button(peer: PeerId, bot: i64, door: WebAppDoor) {
     });
 }
 
-fn remember(bot: i64) {
+pub fn remember(bot: i64) {
     client().set(|settings| {
         if !settings.known_apps.contains(&bot) {
             settings.known_apps.push(bot);
@@ -784,6 +784,7 @@ impl MiniApp {
         if let WebAppPage::Address(_) = &self.app.page {
             entries.push(entry(icons::OPEN, "Open in the browser", run(MiniApp::leave)));
         }
+        entries.extend(crate::menu_apps::take_out(self.app.bot));
         entries
     }
 
@@ -1130,6 +1131,7 @@ fn Pill(app: Rc<MiniApp>) -> Element {
                     corner_radius: 22.0,
                     padding: (7.0, 5.0, 8.0, 5.0),
                     ToolTip.tip: "Open again",
+                    AutomationProperties.name: "Open again",
                     on_click: move |_| open.shrink(false),
                     StackPanel {
                         orientation: Orientation::Horizontal,
@@ -1158,6 +1160,7 @@ pub fn MenuPageButton(peer: PeerId, menu: BotMenu, #[prop(default = false)] narr
             corner_radius: 16.0,
             vertical_alignment: VerticalAlignment::Center,
             ToolTip.tip: menu.text.clone(),
+            AutomationProperties.name: menu.text.clone(),
             on_click: move |_| open_button(peer, peer.bare(), WebAppDoor::Menu { url: url.clone() }),
             StackPanel {
                 orientation: Orientation::Horizontal,

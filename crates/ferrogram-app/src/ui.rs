@@ -85,6 +85,12 @@ impl StoryAt {
         let id = client().store.borrow().stories_on(self.peer, self.shelf).get(self.at).map_or(0, |story| story.id);
         format!("kept:{}:{id}", self.peer.0)
     }
+
+    /// What flies between the two: a face to the face above the story, a picture to the whole of it.
+    /// Both sides have the same shape, so nothing is pulled out of its own on the way.
+    fn flight(self) -> &'static str {
+        if self.shelf == Shelf::News { "story-face" } else { "story" }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,6 +204,10 @@ pub enum Dialog {
     /// A picture or a video to post as a story.
     Story(PickedFile),
     StoryViewers(i32),
+    /// The chat that the app of a bot opens in.
+    AppPlace { app: MenuApp, start: String, choose: AppPlaces },
+    /// Writes a chat down.
+    Export(PeerId),
     /// Who pays for a sponsored message.
     Sponsor(SponsorInfo),
     ReportSponsored(SponsoredId),
@@ -889,6 +899,7 @@ impl Ui {
                     }
                 }
                 LinkTarget::Page { bot, name, start } => crate::mini_app::open_link(bot, name, start),
+                LinkTarget::MenuApp { bot, chat, start, choose } => crate::menu_apps::open_link(bot, chat, start, choose),
                 LinkTarget::Invite(invite) => ui.show(Dialog::Invite(invite)),
                 LinkTarget::Folder(invite) => ui.show(Dialog::FolderInvite(invite)),
                 LinkTarget::Outside(url) => host().open_url(&url),
@@ -977,7 +988,7 @@ impl Ui {
     }
 
     pub fn open_story_at(&self, story: StoryAt, home: &str) {
-        motion::departs("story", home);
+        motion::departs(story.flight(), home);
         self.story.set(Some(story));
     }
 
@@ -995,7 +1006,7 @@ impl Ui {
 
     pub fn close_story(&self) {
         if let Some(story) = self.story.get_untracked() {
-            motion::returns("story", "story", &story.home());
+            motion::returns(story.flight(), story.flight(), &story.home());
             self.story.set(None);
         }
     }

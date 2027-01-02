@@ -367,6 +367,7 @@ pub fn fill(store: &mut Store, now: i64) {
     bot.inline_hint = Some("Number or branch of a build".into());
     bot.menu = Some(BotMenu { text: "New build".into(), url: String::new() });
     bot.has_page = true;
+    bot.has_menu_app = true;
     bot.commands = [
         ("start", "Show what the bot can do"),
         ("build", "Start a build of the main branch"),
@@ -1081,7 +1082,14 @@ fn add_small_talks(store: &mut Store, now: i64) {
     }
 }
 
+/// The app of the bot of the demo, as it is before it is in the menus.
+pub fn menu_app() -> crate::MenuApp {
+    let places = crate::AppPlaces { own: true, people: true, groups: true, ..crate::AppPlaces::default() };
+    crate::MenuApp { bot: DEMO_BOT, name: "Build Bot".into(), places: Some(places), main: true, writes: true, ..crate::MenuApp::default() }
+}
+
 fn add_account_data(store: &mut Store, now: i64) {
+    store.menu_apps = vec![crate::MenuApp { added: true, ..menu_app() }];
     store.folders = vec![
         Folder {
             id: 2,
@@ -1186,6 +1194,7 @@ fn add_account_data(store: &mut Store, now: i64) {
             kept: false,
             views: 5,
             reactions: 2,
+            shares: 0,
         }],
     };
     let others = [(ADA, 0u32, "Morning light"), (SARA, 1, "Almost there"), (INES, 3, "Colours of today")]
@@ -1203,9 +1212,27 @@ fn add_account_data(store: &mut Store, now: i64) {
                 kept: false,
                 views: 24,
                 reactions: 0,
+                shares: 0,
             }],
         });
-    store.stories = std::iter::once(mine).chain(others).collect();
+    // A channel has stories as well, and counts them.
+    let told = PeerStories {
+        peer: NEWS,
+        stories: vec![Story {
+            id: 1,
+            date: now - 9 * HOUR,
+            expires: now + 15 * HOUR,
+            caption: RichText::plain("One interface, every screen"),
+            media: Some(Media::Photo(photo(4, 540, 960))),
+            seen: true,
+            loaded: true,
+            kept: false,
+            views: 1840,
+            reactions: 96,
+            shares: 21,
+        }],
+    };
+    store.stories = std::iter::once(mine).chain(others).chain([told]).collect();
     let kept = |id: i32, days: i64, seed: u32, caption: &str, views: i32, kept: bool| Story {
         id,
         date: now - days * DAY,
@@ -1217,6 +1244,7 @@ fn add_account_data(store: &mut Store, now: i64) {
         kept,
         views,
         reactions: views / 4,
+        shares: views / 20,
     };
     let shelf = |stories: Vec<Story>| StoryShelf { count: stories.len() as i32, stories, complete: true };
     let me = PeerId::user(DEMO_ME);
@@ -1407,6 +1435,7 @@ pub fn new_story(store: &Store, now: i64) -> (PeerId, Story) {
         kept: false,
         views: 0,
         reactions: 0,
+        shares: 0,
     };
     (peer, story)
 }

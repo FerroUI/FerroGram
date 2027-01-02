@@ -854,6 +854,7 @@ fn AppearancePage() -> Element {
                     height: 36.0,
                     corner_radius: 18.0,
                     ToolTip.tip: ACCENTS[index].name,
+                    AutomationProperties.name: ACCENTS[index].name,
                     on_click: move |_| client().set(|settings| settings.accent = index),
                     Border {
                         width: 36.0,
@@ -884,6 +885,7 @@ fn AppearancePage() -> Element {
                     class: "veil",
                     corner_radius: Radius::SURFACE,
                     ToolTip.tip: WALLPAPERS[index].name,
+                    AutomationProperties.name: WALLPAPERS[index].name,
                     horizontal_alignment: HorizontalAlignment::Stretch,
                     horizontal_content_alignment: HorizontalAlignment::Stretch,
                     on_click: move |_| client().set(|settings| settings.wallpaper = index),

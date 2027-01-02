@@ -867,6 +867,7 @@ fn EndButton(thread: ThreadKey, at_end: Signal<bool>, go: Act) -> Element {
                 corner_radius: 22.0,
                 margin: (0.0, 8.0, 0.0, 0.0),
                 ToolTip.tip: "Scroll to bottom",
+                AutomationProperties.name: "Scroll to bottom",
                 on_click: move |_| go(),
                 Border {
                     width: 44.0,
@@ -942,6 +943,7 @@ fn UnseenButton(thread: ThreadKey, what: Unseen, count: i32) -> Element {
                 corner_radius: 22.0,
                 margin: (0.0, 8.0, 0.0, 0.0),
                 ToolTip.tip: tip,
+                AutomationProperties.name: tip,
                 on_click: move |_| client().next_unseen(thread, what, move |id| {
                     ui().open_message(thread, id);
                     client().saw(thread, id, id);

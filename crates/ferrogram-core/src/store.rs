@@ -51,6 +51,8 @@ pub struct Store {
     pub privacy: BTreeMap<PrivacyKey, PrivacyRule>,
     pub sticker_sets: Vec<StickerSet>,
     pub recent_stickers: Vec<Document>,
+    /// The apps of bots that the user has in the menus.
+    pub menu_apps: Vec<crate::MenuApp>,
     pub favorite_stickers: Vec<Document>,
     pub saved_gifs: Vec<Document>,
     pub stories: Vec<PeerStories>,

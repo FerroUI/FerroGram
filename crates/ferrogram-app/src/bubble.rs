@@ -561,6 +561,7 @@ fn SenderFace(message: MessageRef) -> Element {
         Button {
             class: "veil",
             corner_radius: 17.0,
+            AutomationProperties.name: client().chat_title(sender),
             on_click: move |_| ui().show_person(sender),
             PeerFace { peer: sender, size: 34.0 }
         }

@@ -1512,3 +1512,106 @@ fn a_video_message_is_sent_with_a_picture_of_it() {
     let asked = bench.asked("messages.sendMedia");
     assert!(asked.obj("media").is_some_and(|media| media.obj("thumb").is_none() && media.int("ttl_seconds").is_none()));
 }
+
+#[test]
+fn the_app_of_a_bot_is_added_to_the_menus_and_opened_in_a_chat() {
+    use ferrogram_core::{AppPlaces, MenuApp};
+    let bench = Bench::live();
+    let client = &bench.client;
+    let ada = PeerId::user(ADA);
+    let app = |inactive: bool| {
+        let places = [tl("attachMenuPeerTypePM"), tl("attachMenuPeerTypeChat")].to_vec();
+        tl("attachMenuBot")
+            .flag("inactive", inactive)
+            .flag("request_write_access", true)
+            .flag("show_in_attach_menu", true)
+            .flag("show_in_side_menu", true)
+            .flag("side_menu_disclaimer_needed", inactive)
+            .arg("bot_id", ADA)
+            .arg("short_name", "Notes")
+            .arg("peer_types", places)
+            .arg("icons", Vec::<Tl>::new())
+    };
+    let found: Rc<RefCell<Option<MenuApp>>> = Rc::default();
+    let slot = found.clone();
+    client.look_at_menu_app(ADA, move |app| *slot.borrow_mut() = Some(app));
+    bench.answer("messages.getAttachMenuBot", ok(tl("attachMenuBotsBot").arg("bot", app(true)).arg("users", Vec::<Tl>::new())));
+    let known = found.borrow_mut().take().expect("the bot has an app");
+    let places = AppPlaces { people: true, groups: true, ..AppPlaces::default() };
+    assert_eq!((Some(places), true, true, false), (known.places, known.main, known.terms, known.added));
+    assert!(known.fits(&client.store.borrow(), PeerId::user(ME)) && !known.fits(&client.store.borrow(), ada), "the chat with the bot itself is not among them");
+
+    let added = Rc::new(Cell::new(false));
+    let done = added.clone();
+    client.put_menu_app(&known, true, move || done.set(true));
+    assert!(client.store.borrow().menu_apps.is_empty(), "the server has to agree first");
+    bench.answer("messages.toggleBotInAttachMenu", ok(tl("boolTrue")));
+    assert!(added.get());
+    assert!(client.store.borrow().menu_apps.iter().any(|app| app.bot == ADA && app.added && !app.terms));
+
+    let opened = Rc::new(Cell::new(false));
+    let done = opened.clone();
+    client.open_web_app(ada, ADA, WebAppDoor::Attach { start: "abc".into() }, "{}", false, move |_| done.set(true));
+    let query = bench.asked("messages.requestWebView");
+    assert_eq!((Some("abc"), None), (query.str("start_param"), query.str("url")));
+    bench.answer("messages.requestWebView", ok(tl("webViewResultUrl").arg("url", "https://example.com/").arg("query_id", 5i64)));
+    assert!(opened.get());
+
+    // Another device took it out.
+    client.load_menu_apps();
+    bench.answer("messages.getAttachMenuBots", ok(tl("attachMenuBots").arg("hash", 0i64).arg("bots", vec![app(true)]).arg("users", Vec::<Tl>::new())));
+    assert!(client.store.borrow().menu_apps.is_empty());
+}
+
+#[test]
+fn a_story_is_counted_and_names_who_shared_it() {
+    use ferrogram_core::stats::StatsOf;
+    let bench = Bench::live();
+    let client = &bench.client;
+    let of = StatsOf::Story(PeerId::channel(TEAM), 4);
+    client.load_stats(of);
+    let told = tl("publicForwardStory").arg("peer", tl("peerUser").arg("user_id", ADA)).arg("story", tl("storyItemDeleted").arg("id", 9));
+    let shares = tl("stats.publicForwards").arg("count", 3).arg("forwards", vec![told]).arg("chats", Vec::<Tl>::new()).arg("users", Vec::<Tl>::new());
+    bench.answer("stats.getStoryPublicForwards", ok(shares));
+    let nothing = || tl("statsGraphError").arg("error", "none");
+    bench.answer("stats.getStoryStats", ok(tl("stats.storyStats").arg("views_graph", nothing()).arg("reactions_by_emotion_graph", nothing())));
+    let store = client.store.borrow();
+    let stats = &store.stats[&of];
+    assert_eq!((3, vec![(PeerId::user(ADA), 9)]), (stats.shared_count, stats.shared_stories.clone()));
+}
+
+#[test]
+fn a_whole_chat_is_written_down_page_by_page() {
+    use crate::ExportStep;
+    use ferrogram_core::export::ExportWishes;
+    let bench = Bench::live();
+    let client = &bench.client;
+    let ada = PeerId::user(ADA);
+    client.change(crate::Part::CHATS, |store| store.ensure_private_chat(ADA));
+    assert!(client.can_export(ada));
+    let message = |id: i32, date: i32| {
+        tl("message").arg("id", id).arg("peer_id", tl("peerUser").arg("user_id", ADA)).arg("date", date).arg("message", format!("Number {id}"))
+    };
+    let page = |ids: &[i32]| {
+        let messages: Vec<Tl> = ids.iter().map(|&id| message(id, 1_700_000_000 + id)).collect();
+        tl("messages.messagesSlice").arg("count", 5).arg("messages", messages).arg("chats", Vec::<Tl>::new()).arg("users", Vec::<Tl>::new())
+    };
+    let over = Rc::new(Cell::new(0));
+    let done = over.clone();
+    client.start_export(ada, ExportWishes { since: Some(1_700_000_002), ..ExportWishes::default() }, Rc::new(move || done.set(done.get() + 1)));
+    bench.answer("messages.getHistory", ok(page(&[5, 4])));
+    assert_eq!(Some(ExportStep::Messages { done: 2, of: 5 }), client.export.get_untracked().map(|export| export.step));
+    assert!(!bench.open_calls().contains(&"messages.getHistory"), "there is a pause between two pages");
+    bench.run_timers();
+    assert_eq!(Some(4), bench.asked("messages.getHistory").int("offset_id"));
+    // The last one is older than what is wanted, so no more is asked for.
+    bench.answer("messages.getHistory", ok(page(&[3, 2, 1])));
+    bench.run_timers();
+    let Some(ExportStep::Ready { name, archive, messages, files, .. }) = client.export.get_untracked().map(|export| export.step) else { panic!("it is not ready") };
+    assert_eq!((1, 4, 0), (over.get(), messages, files));
+    assert!(name.ends_with(".zip") && archive.0.starts_with(b"PK\x03\x04"));
+    let text = String::from_utf8_lossy(&archive.0);
+    assert!(text.contains("Number 2") && !text.contains("Number 1"));
+    client.stop_export();
+    assert!(client.export.get_untracked().is_none());
+}

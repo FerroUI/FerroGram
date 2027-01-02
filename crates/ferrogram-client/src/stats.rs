@@ -1,4 +1,4 @@
-//! Statistics of channels, groups and posts. They come from a data centre of their own.
+//! Statistics of channels, groups, posts and stories. They come from a data centre of their own.
 
 use crate::convert::{self, objects};
 use crate::{explain, Client, Part};
@@ -110,7 +110,8 @@ fn of_chat(object: &TlObject) -> Stats {
     stats.graphs = graphs(object, &OF_CHANNEL);
     stats.posts = objects(object, "recent_posts_interactions")
         .filter_map(|post| {
-            Some(PostNumbers { id: post.int("msg_id")?, views: post.int("views")?, shares: post.int("forwards")?, reactions: post.int("reactions")? })
+            let (id, story) = post.int("msg_id").map(|id| (id, false)).or_else(|| Some((post.int("story_id")?, true)))?;
+            Some(PostNumbers { id, story, views: post.int("views")?, shares: post.int("forwards")?, reactions: post.int("reactions")? })
         })
         .collect();
     stats
@@ -144,8 +145,12 @@ impl Client {
         let query = match of {
             StatsOf::Post(_, id) => {
                 let Some(id) = id.server_id() else { return };
-                self.load_shares(of, id);
+                self.load_shares(of, call("stats.getMessagePublicForwards").arg("channel", self.input_channel(peer)).arg("msg_id", id));
                 call("stats.getMessageStats").arg("channel", self.input_channel(peer)).arg("msg_id", id)
+            }
+            StatsOf::Story(_, id) => {
+                self.load_shares(of, call("stats.getStoryPublicForwards").arg("peer", self.input_peer(peer)).arg("id", id));
+                call("stats.getStoryStats").arg("peer", self.input_peer(peer)).arg("id", id)
             }
             StatsOf::Chat(_) => {
                 let broadcast = self.store.borrow().chats.get(&peer).is_some_and(|chat| chat.kind == ChatKind::Channel);
@@ -167,12 +172,13 @@ impl Client {
             client.take_people(object);
             let stats = match of {
                 StatsOf::Chat(_) => of_chat(object),
-                StatsOf::Post(..) => {
-                    let shared = client.store.borrow().stats.get(&of).map(|stats| (stats.shared.clone(), stats.shared_count)).unwrap_or_default();
-                    Stats { graphs: graphs(object, &OF_POST), shared: shared.0, shared_count: shared.1, ..Stats::default() }
+                // Who shared it may be known already.
+                StatsOf::Post(..) | StatsOf::Story(..) => {
+                    let known = client.store.borrow().stats.get(&of).cloned().unwrap_or_default();
+                    Stats { graphs: graphs(object, &OF_POST), ..known }
                 }
             };
-            let posts: Vec<MessageId> = stats.posts.iter().map(|post| MessageId::server(post.id)).filter(|&id| client.message(peer, id).is_none()).collect();
+            let posts: Vec<MessageId> = stats.posts.iter().filter(|post| !post.story).map(|post| MessageId::server(post.id)).filter(|&id| client.message(peer, id).is_none()).collect();
             client.put_stats(of, stats);
             if !posts.is_empty() {
                 client.fetch_messages(peer, posts, |_| {});
@@ -180,11 +186,9 @@ impl Client {
         });
     }
 
-    /// The public channels a post was shared in.
-    fn load_shares(&self, of: StatsOf, id: i32) {
-        let peer = of.peer();
-        let query = call("stats.getMessagePublicForwards").arg("channel", self.input_channel(peer)).arg("msg_id", id).arg("offset", "").arg("limit", 50);
-        self.ask_stats(peer, query, move |client, answer| {
+    /// The public channels something was shared in.
+    fn load_shares(&self, of: StatsOf, query: Tl) {
+        self.ask_stats(of.peer(), query.arg("offset", "").arg("limit", 50), move |client, answer| {
             let Ok(value) = answer else { return };
             let Some(object) = value.as_obj() else { return };
             client.take_people(object);
@@ -194,10 +198,13 @@ impl Client {
                     Some((convert::peer_of(message, "peer_id")?, MessageId::server(message.int("id")?)))
                 })
                 .collect();
+            let stories = objects(object, "forwards")
+                .filter_map(|entry| Some((convert::peer_of(entry, "peer")?, entry.obj("story")?.int("id")?)))
+                .collect();
             let count = object.int("count").unwrap_or(0);
             client.change(Part::ACCOUNT, |store| {
                 let stats = store.stats.entry(of).or_default();
-                (stats.shared, stats.shared_count) = (shared, count);
+                (stats.shared, stats.shared_stories, stats.shared_count) = (shared, stories, count);
             });
         });
     }

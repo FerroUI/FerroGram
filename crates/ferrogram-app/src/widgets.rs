@@ -908,6 +908,7 @@ pub fn MenuButton(
             corner_radius: size / 2.0,
             vertical_alignment: VerticalAlignment::Center,
             ToolTip.tip: tip,
+            AutomationProperties.name: tip,
             on_click: move |_| {
                 if let Some(target) = target.get() {
                     show_menu_at(&target.upcast(), place, entries());

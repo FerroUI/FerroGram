@@ -257,6 +257,7 @@ pub fn PhotoButton(
             corner_radius: size / 2.0,
             horizontal_alignment: HorizontalAlignment::Center,
             ToolTip.tip: "Choose a photo",
+            AutomationProperties.name: "Choose a photo",
             on_click: move |_| {
                 host().pick_files(PickKind::Image, false, Box::new(move |files| {
                     if let Some(picked) = files.into_iter().next() {

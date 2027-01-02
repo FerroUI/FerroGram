@@ -12,12 +12,13 @@ const DAY: i64 = 86_400;
 pub enum StatsOf {
     Chat(PeerId),
     Post(PeerId, MessageId),
+    Story(PeerId, i32),
 }
 
 impl StatsOf {
     pub fn peer(self) -> PeerId {
         match self {
-            Self::Chat(peer) | Self::Post(peer, _) => peer,
+            Self::Chat(peer) | Self::Post(peer, _) | Self::Story(peer, _) => peer,
         }
     }
 }
@@ -229,10 +230,11 @@ pub struct StatNumber {
     pub before: f64,
 }
 
-/// How a post did.
+/// How a post or a story did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PostNumbers {
     pub id: i32,
+    pub story: bool,
     pub views: i32,
     pub shares: i32,
     pub reactions: i32,
@@ -252,6 +254,8 @@ pub struct Stats {
     pub people: Vec<(&'static str, Vec<(i64, String)>)>,
     /// The public channels a post was shared in, and in how many in all.
     pub shared: Vec<(PeerId, MessageId)>,
+    /// The same of those who shared it as their story.
+    pub shared_stories: Vec<(PeerId, i32)>,
     pub shared_count: i32,
 }
 
