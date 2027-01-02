@@ -168,6 +168,8 @@ pub enum Dialog {
     AutoDelete(PeerId),
     /// The background and the colour of a chat.
     Background(PeerId),
+    /// Sends a text with an effect.
+    Effect { key: ThreadKey, text: String },
     Report(PeerId),
     Block(PeerId),
     Schedule { key: ThreadKey, text: String },

@@ -337,6 +337,10 @@ pub fn go(place: &str) -> bool {
                 ("mute", _) => Dialog::Mute(crate::notifications::place_of(key)),
                 ("auto-delete", _) => Dialog::AutoDelete(key.peer),
                 ("background", _) => Dialog::Background(key.peer),
+                ("effect", _) => {
+                    let written = ui.writing(key).with_untracked(|writing| writing.text.clone());
+                    Dialog::Effect { key, text: if written.is_empty() { "Happy birthday!".into() } else { written } }
+                }
                 ("report", _) => Dialog::Report(key.peer),
                 ("block", _) => Dialog::Block(key.peer),
                 ("schedule", _) => Dialog::Schedule { key, text: "Good morning".into() },

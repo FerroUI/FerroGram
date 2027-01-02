@@ -912,6 +912,7 @@ pub fn message(object: &TlObject, store: &Store) -> Option<Message> {
     let header = object.obj("reply_to");
     out.outgoing = object.flag("out");
     out.silent = object.flag("silent");
+    out.effect = object.long("effect").unwrap_or(0);
     out.pinned = object.flag("pinned");
     out.mentioned = object.flag("mentioned");
     out.unheard = object.flag("media_unread");

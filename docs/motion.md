@@ -111,6 +111,7 @@ row and a round button look equally firm.
 | **Conversation** | | | |
 | A message is sent or arrives | It comes up from below together with the messages above it, which make room | Moved from | Origin |
 | The input grows by a line | The messages go up with it | Moved from | Continuity |
+| A message with an effect is seen for the first time | The effect goes out from the emoji beside its time, over the chat, once. A press on the emoji plays it again. It waits for that press when animations are reduced | Animation from a file | Attention |
 | A message is deleted | It fades and shrinks to 0.96, the others close the gap | Hide, moved from | Continuity |
 | A reaction is added | It comes with `LIVELY`, the counter next to it moves over | Spring | Response |
 | Clock, tick, two ticks | The new mark comes with `FIRM` | Spring | Response |

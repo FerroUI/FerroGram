@@ -1438,3 +1438,45 @@ fn a_chat_has_its_own_background_and_theme() {
     assert!(bench.asked("messages.setChatWallPaper").flag("revert"));
     assert!(client.store.borrow().chats[&ada].backdrop.is_none());
 }
+
+#[test]
+fn an_effect_plays_once_for_a_new_message() {
+    let bench = Bench::live();
+    let client = &bench.client;
+    let ada = PeerId::user(ADA);
+
+    // The list names its files by the ids of documents. One effect is hidden behind its sticker.
+    client.load_effects();
+    let document = |id: i64| {
+        tl("document").arg("id", id).arg("access_hash", 5i64).arg("file_reference", vec![1u8]).arg("date", 1).arg("mime_type", "application/x-tgsticker")
+            .arg("size", 900i64).arg("dc_id", 2).arg("attributes", Vec::<Tl>::new())
+    };
+    let hidden = document(31).arg("video_thumbs", vec![tl("videoSize").arg("type", "f").arg("w", 512).arg("h", 512).arg("size", 70)]);
+    let effect = |id: i64, emoji: &str, sticker: i64| tl("availableEffect").arg("id", id).arg("emoticon", emoji).arg("effect_sticker_id", sticker);
+    let effects = vec![effect(1, "🎉", 30).arg("effect_animation_id", 32i64), effect(2, "🔥", 31).flag("premium_required", true), effect(3, "?", 99)];
+    bench.answer(
+        "messages.getAvailableEffects",
+        ok(tl("messages.availableEffects").arg("hash", 1).arg("effects", effects).arg("documents", vec![document(30), hidden, document(32)])),
+    );
+    let known = client.store.borrow().effects.clone();
+    assert_eq!(known.iter().map(|effect| (effect.id, effect.premium, &*effect.animation.key)).collect::<Vec<_>>(), [
+        (1, false, "document/32"),
+        (2, true, "document/31/f"),
+    ]);
+    assert_eq!(known[1].animation.size, 70);
+
+    // What is sent carries it, in the first part only, and shows it at once.
+    client.send_text(ThreadKey::chat(ada), "Happy birthday!", SendOptions { effect: 1, ..SendOptions::default() });
+    assert_eq!(bench.asked("messages.sendMessage").long("effect"), Some(1));
+    let own = client.store.borrow().chats[&ada].top_message.clone().unwrap();
+    assert_eq!(own.effect, 1);
+    assert!(client.take_effect(ada, own.id) && !client.take_effect(ada, own.id));
+    client.send_text(ThreadKey::chat(ada), "And a word without.", SendOptions::default());
+    assert_eq!(bench.asked("messages.sendMessage").long("effect"), None);
+
+    // A message that arrives waits until it is seen.
+    let peer = || tl("peerUser").arg("user_id", ADA);
+    let update = tl("updateNewMessage").arg("message", message(900, peer(), ADA, "Thanks").arg("effect", 2i64)).arg("pts", 11).arg("pts_count", 1);
+    client.apply_updates(&TlValue::Object(tl("updateShort").arg("update", update).arg("date", 1).into_object()));
+    assert!(client.take_effect(ada, MessageId::server(900)) && !client.take_effect(ada, MessageId::server(900)));
+}

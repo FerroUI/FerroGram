@@ -12,6 +12,7 @@ mod chat_view;
 mod common;
 mod composer;
 mod dialogs;
+mod effects;
 mod info;
 mod kept_stories;
 mod keyboard;

@@ -380,6 +380,13 @@ impl Pen {
     }
 }
 
+/// Empties the input of a chat after a dialog has sent what was in it.
+pub fn forget_draft(thread: ThreadKey) {
+    ui().writing(thread).update(|writing| *writing = Writing { version: writing.version + 1, ..Writing::default() });
+    client().save_draft(thread, "", None);
+    show_end(thread);
+}
+
 /// Opens the dialog that sends files.
 pub fn take_files(thread: ThreadKey, files: Vec<ferrogram_client::host::PickedFile>, as_files: bool) {
     if !files.is_empty() {
@@ -735,12 +742,19 @@ fn InputRow(pen: Pen, hint: String) -> Element {
                         return;
                     }
                     if let Some(button) = send_button.get() {
-                        show_menu(&button.upcast(), false, vec![
+                        let mut entries = vec![
                             entry(icons::BELL_OFF, "Send without sound", move || pen.send(true, None)),
                             entry(icons::CLOCK, "Schedule message", move || {
                                 ui().show(Dialog::Schedule { key: pen.thread, text: pen.text() });
                             }),
-                        ]);
+                        ];
+                        // Effects are for two.
+                        if pen.thread.peer.is_user() && pen.thread.peer != client().store.borrow().self_peer() {
+                            entries.push(entry(icons::STAR, "Send with an effect", move || {
+                                ui().show(Dialog::Effect { key: pen.thread, text: pen.text() });
+                            }));
+                        }
+                        show_menu(&button.upcast(), false, entries);
                     }
                 },
                 // One button, whose icon changes with what it does.

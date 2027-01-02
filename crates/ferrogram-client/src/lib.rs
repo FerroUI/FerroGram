@@ -15,6 +15,7 @@ mod bots;
 mod chat_actions;
 pub mod convert;
 mod custom_emoji;
+mod effects;
 mod demo;
 mod folder_links;
 mod global_privacy;
@@ -146,6 +147,8 @@ pub struct Client {
     notices: Cell<u64>,
     code_hash: RefCell<String>,
     asked: RefCell<std::collections::HashSet<String>>,
+    /// New messages whose effect has not been seen.
+    waiting_effects: RefCell<std::collections::HashSet<(PeerId, MessageId)>>,
     typing_sent: Cell<i64>,
     /// The page of a bot whose answer the server took last.
     answered: Signal<Option<i64>>,
@@ -206,6 +209,7 @@ impl Client {
                 notices: Cell::new(0),
                 code_hash: RefCell::default(),
                 asked: RefCell::default(),
+                waiting_effects: RefCell::default(),
                 typing_sent: Cell::new(0),
                 answered: signal(None),
                 opened: RefCell::default(),
@@ -477,6 +481,7 @@ impl Client {
         self.change(Part::ALL, Store::clear);
         *self.position.borrow_mut() = Default::default();
         self.asked.borrow_mut().clear();
+        self.waiting_effects.borrow_mut().clear();
         self.opened.borrow_mut().clear();
         self.articles.borrow_mut().clear();
         self.files.clear();

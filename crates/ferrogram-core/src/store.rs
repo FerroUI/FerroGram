@@ -66,6 +66,8 @@ pub struct Store {
     /// The themes for chats, and the backgrounds of the account.
     pub styles: Vec<Rc<ChatStyle>>,
     pub backdrops: Vec<Rc<Backdrop>>,
+    /// The effects a message can be sent with.
+    pub effects: Vec<Rc<crate::effect::Effect>>,
     pub stats: HashMap<StatsOf, Stats>,
     /// The channel that was joined last, until what is like it was hidden.
     pub just_joined: Option<PeerId>,

@@ -28,6 +28,8 @@ pub struct SendOptions {
     pub no_link_preview: bool,
     /// How long a photo, a video or a voice message is there after it was opened.
     pub lasts: Option<Lasts>,
+    /// The effect that plays over it, or 0. Only in chats with one person.
+    pub effect: i64,
 }
 
 /// The kinds of shared content a profile lists.
@@ -504,6 +506,7 @@ impl Client {
         message.sender = Some(me);
         message.sender_name = store.peer_name(me);
         message.silent = options.silent;
+        message.effect = options.effect;
         message.state = SendState::Sending;
         message.random_id = random_i64();
         if let Some(chat) = store.chats.get(&key.peer).filter(|chat| chat.is_broadcast()) {
@@ -544,6 +547,7 @@ impl Client {
             });
             return;
         }
+        self.effect_waits(&message);
         let now = message.date;
         self.change(Part::CHATS.and(Part::MESSAGES), |store| {
             set_draft(store, message.key(), None);
@@ -558,6 +562,7 @@ impl Client {
             self.send_body(key, part, &options);
             options.reply_to = None;
             options.quote.clear();
+            options.effect = 0;
         }
     }
 
@@ -588,7 +593,8 @@ impl Client {
             .arg("message", &message.body.text)
             .arg("random_id", message.random_id)
             .arg("entities", self.entities(&message.body))
-            .arg("schedule_date", options.schedule.map(|date| date as i32));
+            .arg("schedule_date", options.schedule.map(|date| date as i32))
+            .arg("effect", (options.effect != 0).then_some(options.effect));
         self.post(query, vec![message.random_id], options.schedule.is_some());
     }
 
@@ -721,7 +727,8 @@ impl Client {
             .arg("message", &message.body.text)
             .arg("random_id", message.random_id)
             .arg("entities", self.entities(&message.body))
-            .arg("schedule_date", options.schedule.map(|date| date as i32));
+            .arg("schedule_date", options.schedule.map(|date| date as i32))
+            .arg("effect", (options.effect != 0).then_some(options.effect));
         self.post(query, vec![message.random_id], options.schedule.is_some());
     }
 
@@ -756,7 +763,8 @@ impl Client {
                 .arg("peer", self.input_peer(peer))
                 .arg("reply_to", self.input_reply(key, &options))
                 .arg("multi_media", items)
-                .arg("schedule_date", options.schedule.map(|date| date as i32));
+                .arg("schedule_date", options.schedule.map(|date| date as i32))
+            .arg("effect", (options.effect != 0).then_some(options.effect));
             return self.post(query, random, options.schedule.is_some());
         };
         let random = message.random_id;

@@ -2,6 +2,7 @@
 
 pub mod avatar;
 pub mod chart;
+pub mod effects;
 pub mod device_fonts;
 pub mod font_file;
 pub mod icons;

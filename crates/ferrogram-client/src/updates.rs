@@ -368,6 +368,9 @@ impl Client {
             self.refresh_chat(peer);
         }
         if new {
+            if !news.outgoing {
+                self.effect_waits(&news);
+            }
             self.tell_message(&news);
         }
     }

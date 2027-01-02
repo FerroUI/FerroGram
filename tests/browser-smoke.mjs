@@ -491,6 +491,28 @@ try {
         await page.waitFor(`!${embedded}`, 5000);
     });
 
+    await check("a message with an effect", async () => {
+        await resize(1440, 900);
+        await go("chat:Ada Lovett", 500);
+        // The one that is there stands still until it is pressed.
+        const still = await look(620, 90, 400, 200);
+        await pressOn("Play the effect \u{1F389}");
+        await sleep(700);
+        assert.notEqual(await look(620, 90, 400, 200), still, "the effect plays");
+        await shoot("02-effect");
+        await page.type("See you at the party!");
+        await go("dialog:effect");
+        await until("the dialog", ({ dialog }) => dialog);
+        await pressOn("Effect \u{2764}\u{FE0F}");
+        await sleep(900);
+        await shoot("02-effect-dialog");
+        await pressOn("Send");
+        await until("it is sent", (now) => !now.dialog && now.writing === "");
+        await untilSeen("Play the effect \u{2764}\u{FE0F}");
+        await sleep(900);
+        await shoot("02-effect-sent");
+    });
+
     await check("a background and a theme of one chat", async () => {
         await resize(1440, 900);
         await go("chat:Ines Duarte", 400);

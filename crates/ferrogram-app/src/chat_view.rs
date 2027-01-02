@@ -103,6 +103,7 @@ pub fn ChatView(thread: ThreadKey) -> Element {
             if !topics && !by_chat {
                 Decorator { Grid.row: 4, Composer { thread } }
                 Decorator { Grid.row: 1, Grid.row_span: 4, crate::taking::DropPlaces { thread } }
+                Decorator { Grid.row: 1, Grid.row_span: 4, is_hit_test_visible: false, ferrogram_controls::effects::EffectsLayer {} }
             }
         }
     }

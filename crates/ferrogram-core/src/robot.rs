@@ -5,15 +5,15 @@ use crate::art::Mood;
 use serde_json::{json, Value};
 
 /// The side of a sticker, and the length of its animation in frames.
-const SIDE: f64 = 512.0;
+pub(crate) const SIDE: f64 = 512.0;
 const FRAMES: f64 = 150.0;
 
-fn still(value: Value) -> Value {
+pub(crate) fn still(value: Value) -> Value {
     json!({ "a": 0, "k": value })
 }
 
 /// A value that passes through others at their frames, slowly at each.
-fn moving(steps: &[(f64, Value)]) -> Value {
+pub(crate) fn moving(steps: &[(f64, Value)]) -> Value {
     let keys: Vec<Value> = steps
         .iter()
         .map(|(frame, value)| {
@@ -23,7 +23,7 @@ fn moving(steps: &[(f64, Value)]) -> Value {
     json!({ "a": 1, "k": keys })
 }
 
-fn rgb(hex: u32) -> [f64; 3] {
+pub(crate) fn rgb(hex: u32) -> [f64; 3] {
     [16, 8, 0].map(|shift| ((hex >> shift) & 255) as f64 / 255.0)
 }
 
@@ -31,23 +31,23 @@ fn mix(from: [f64; 3], to: [f64; 3], part: f64) -> [f64; 3] {
     [0, 1, 2].map(|at| from[at] + (to[at] - from[at]) * part)
 }
 
-fn fill(color: [f64; 3]) -> Value {
+pub(crate) fn fill(color: [f64; 3]) -> Value {
     json!({ "ty": "fl", "c": still(json!([color[0], color[1], color[2], 1])), "o": still(json!(100)), "r": 1 })
 }
 
-fn stroke(color: [f64; 3], width: f64) -> Value {
+pub(crate) fn stroke(color: [f64; 3], width: f64) -> Value {
     json!({
         "ty": "st", "c": still(json!([color[0], color[1], color[2], 1])), "o": still(json!(100)),
         "w": still(json!(width * SIDE)), "lc": 2, "lj": 2
     })
 }
 
-fn circle(x: f64, y: f64, radius: f64) -> Value {
+pub(crate) fn circle(x: f64, y: f64, radius: f64) -> Value {
     json!({ "ty": "el", "p": still(json!([x * SIDE, y * SIDE])), "s": still(json!([radius * 2.0 * SIDE, radius * 2.0 * SIDE])) })
 }
 
 /// A rectangle around a point, given by half its sides.
-fn rectangle(x: f64, y: f64, width: f64, height: f64, radius: f64) -> Value {
+pub(crate) fn rectangle(x: f64, y: f64, width: f64, height: f64, radius: f64) -> Value {
     json!({
         "ty": "rc", "p": still(json!([x * SIDE, y * SIDE])),
         "s": still(json!([width * 2.0 * SIDE, height * 2.0 * SIDE])), "r": still(json!(radius * SIDE))
@@ -63,7 +63,7 @@ fn arc(x: f64, y: f64, half: f64, deep: f64) -> Value {
     })) })
 }
 
-fn heart(x: f64, y: f64, size: f64) -> Value {
+pub(crate) fn heart(x: f64, y: f64, size: f64) -> Value {
     let (x, y, s) = (x * SIDE, y * SIDE, size * SIDE);
     json!({ "ty": "sh", "ks": still(json!({
         "c": true,
@@ -74,7 +74,7 @@ fn heart(x: f64, y: f64, size: f64) -> Value {
 }
 
 /// Shapes that are drawn together and change around a point.
-fn group(mut shapes: Vec<Value>, around: (f64, f64), change: &[(&str, Value)]) -> Value {
+pub(crate) fn group(mut shapes: Vec<Value>, around: (f64, f64), change: &[(&str, Value)]) -> Value {
     let point = json!([around.0 * SIDE, around.1 * SIDE]);
     let mut transform = json!({
         "ty": "tr", "p": still(point.clone()), "a": still(point), "s": still(json!([100, 100])),

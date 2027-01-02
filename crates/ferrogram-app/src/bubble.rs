@@ -2,6 +2,7 @@
 
 use crate::common::*;
 use crate::media::{inks, is_bare, is_wide, save_document, AlbumPart, LargePictures, MediaPart, ReactionFace};
+use crate::effects::{EffectMark, Shown};
 use ferrogram_client::WebAppDoor;
 use ferrogram_controls::reading::room;
 use ferrogram_controls::{clear_selection, selected_text};
@@ -36,6 +37,7 @@ struct Meta {
     /// The state of an own message: waiting, sent, read or failed.
     state: Option<SendState>,
     read: bool,
+    effect: Option<Shown>,
 }
 
 impl Meta {
@@ -53,6 +55,7 @@ impl Meta {
             silent: message.silent && message.outgoing && !broadcast,
             state: (message.outgoing && !message.scheduled).then_some(message.state),
             read,
+            effect: (message.effect != 0).then_some(Shown { effect: message.effect, peer: message.peer, id: message.id, outgoing: message.outgoing }),
         }
     }
 
@@ -65,6 +68,7 @@ impl Meta {
         if !self.views.is_empty() {
             width += self.views.chars().count() as f64 * 6.3 + 20.0;
         }
+        width += if self.effect.is_some() { 20.0 } else { 0.0 };
         width += if self.pinned { 15.0 } else { 0.0 } + if self.silent { 15.0 } else { 0.0 };
         width + if self.state.is_some() { 19.0 } else { 0.0 }
     }
@@ -80,13 +84,18 @@ fn MetaPart(meta: Meta, ink: u32, accent: u32, danger: u32, #[prop(default = fal
             motion::changes(&mark);
         }
     }
+    let takes = meta.effect.is_some();
     let row = rsx! {
         StackPanel {
             orientation: Orientation::Horizontal,
             spacing: 3.0,
             horizontal_alignment: HorizontalAlignment::Right,
             vertical_alignment: VerticalAlignment::Bottom,
-            is_hit_test_visible: false,
+            // Only the mark of an effect takes presses.
+            is_hit_test_visible: meta.effect.is_some(),
+            if let Some(shown) = meta.effect {
+                EffectMark { shown }
+            }
             if meta.pinned {
                 Icon { path: icons::PIN, size: 12.0, color: ink }
             }
@@ -127,7 +136,7 @@ fn MetaPart(meta: Meta, ink: u32, accent: u32, danger: u32, #[prop(default = fal
             corner_radius: 10.0,
             padding: (7.0, 2.0),
             margin: 7.0,
-            is_hit_test_visible: false,
+            is_hit_test_visible: takes,
             horizontal_alignment: HorizontalAlignment::Right,
             vertical_alignment: VerticalAlignment::Bottom,
             { row }

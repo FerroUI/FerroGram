@@ -792,6 +792,8 @@ pub struct Message {
     /// The text of a message about the chat ("Ada joined the group").
     pub service: Option<String>,
     pub news: Option<News>,
+    /// The effect that plays over it, or 0.
+    pub effect: i64,
     /// The background that somebody chose for the chat.
     pub backdrop: Option<Rc<Backdrop>>,
     pub state: SendState,
@@ -836,6 +838,7 @@ impl Message {
             keyboard: None,
             service: None,
             news: None,
+            effect: 0,
             backdrop: None,
             state: SendState::Sent,
             random_id: 0,

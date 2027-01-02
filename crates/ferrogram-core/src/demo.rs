@@ -844,7 +844,9 @@ fn add_private_talks(store: &mut Store, now: i64) {
     talk.say(ADA, 2 * DAY, "Hi! Do you have the numbers from the last run?");
     talk.say(DEMO_ME, 2 * DAY - 200, "Here they are.").media =
         Some(Media::Document(document(6020, "settings.json", "application/json", SAMPLE_CONFIG.as_bytes())));
-    talk.say(ADA, 2 * DAY - 400, "Perfect, thank you 🙏").reactions = vec![reaction("❤️", 1, true)];
+    let thanks = talk.say(ADA, 2 * DAY - 400, "Perfect, thank you 🙏");
+    thanks.reactions = vec![reaction("❤️", 1, true)];
+    thanks.effect = 1;
     talk.say(ADA, 31 * MINUTE, "").media = Some(Media::Photo(photo(0, 420, 560)));
     talk.say(ADA, 30 * MINUTE, "View from the office today");
     talk.say(DEMO_ME, 28 * MINUTE, "Wow. I only see the car park.");
