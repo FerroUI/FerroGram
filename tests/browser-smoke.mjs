@@ -275,10 +275,26 @@ try {
         await page.press("ArrowDown", ["ctrl"]);
         await until("no answer", ({ replying }) => !replying);
         const { chat } = await state();
+        // From an empty input and from one with text, which stays.
+        for (const text of ["", "a"]) {
+            await page.type(text);
+            await page.press("ArrowDown", ["alt"]);
+            await until("the next chat", (now) => now.chat !== chat && now.writing === "");
+            await page.press("ArrowUp", ["alt"]);
+            await until("the chat before it", (now) => now.chat === chat && now.writing === text);
+        }
+        await page.press("Backspace");
+        await until("an empty input", ({ writing }) => writing === "");
+        // A browser may keep Control and Tab for its own tabs. Where the page gets them, they do the same.
+        await page.evaluate(`addEventListener("keydown", ({ key }) => { globalThis.tabCame ||= key === "Tab"; }, true)`);
         await page.press("Tab", ["ctrl"]);
-        await until("the next chat", (now) => now.chat !== chat);
-        await page.press("Tab", ["ctrl", "shift"]);
-        await until("the chat before it", (now) => now.chat === chat);
+        const came = await page.evaluate("globalThis.tabCame === true");
+        console.log(`      the page ${came ? "gets" : "does not get"} Control and Tab`);
+        if (came) {
+            await until("the next chat with Control and Tab", (now) => now.chat !== chat);
+            await page.press("Tab", ["ctrl", "shift"]);
+            await until("the chat before it with Control, Shift and Tab", (now) => now.chat === chat);
+        }
         await page.press("2", ["ctrl"]);
         await until("the first folder", ({ folder }) => folder !== 0);
         await page.press("1", ["ctrl"]);

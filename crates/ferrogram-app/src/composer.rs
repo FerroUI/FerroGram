@@ -808,6 +808,10 @@ fn key_down(pen: Pen, e: &ferroui_base::input::KeyEventArgs) {
     let modifiers = e.key_modifiers;
     let control = modifiers.contains(KeyModifiers::CONTROL) || modifiers.contains(KeyModifiers::META);
     let shift = modifiers.contains(KeyModifiers::SHIFT);
+    if modifiers.contains(KeyModifiers::ALT) && matches!(e.key, KeyName::Up | KeyName::Down) {
+        // These lead to the other chats.
+        return;
+    }
     let list = untrack(|| {
         let text = pen.text();
         client().store.borrow().chats.get(&pen.thread.peer)?;
