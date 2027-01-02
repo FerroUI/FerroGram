@@ -393,19 +393,21 @@ mod tests {
     #[test]
     fn the_player_knows_the_length_of_a_sound() {
         let folder = std::env::temp_dir().join(format!("ferrogram-sound-{}", std::process::id()));
-        for bytes in [chime(), opus::tests::spoken()] {
-            let open = open(&folder, &bytes, "").unwrap();
+        let length = |bytes: &[u8]| {
+            let open = open(&folder, bytes, "")?;
             let since = Instant::now();
             // Windows opens a file behind the back of the program.
-            let state = loop {
-                let state = open.player.state().unwrap();
+            loop {
+                let state = open.player.state()?;
                 if state.duration > 0.0 || since.elapsed() > Duration::from_secs(20) {
-                    break state;
+                    return Ok::<_, String>(state);
                 }
                 std::thread::sleep(Duration::from_millis(20));
-            };
-            assert!((0.4..1.5).contains(&state.duration) && !state.playing && !state.ended, "{state:?}");
-        }
+            }
+        };
+        let found = [("a tone", chime()), ("a voice message", opus::tests::spoken())].map(|(name, bytes)| (name, length(&bytes)));
+        let right = |state: &PlayState| (0.4..1.5).contains(&state.duration) && !state.playing && !state.ended;
+        assert!(found.iter().all(|(_, state)| state.as_ref().is_ok_and(right)), "{found:?}");
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0, "a file was left");
         let _ = std::fs::remove_dir(folder);
     }

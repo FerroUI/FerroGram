@@ -11,7 +11,7 @@ use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Media::Capture::{MediaCapture, MediaCaptureInitializationSettings, StreamingCaptureMode};
 use windows::Media::Core::MediaSource;
 use windows::Media::MediaProperties::{AudioEncodingQuality, MediaEncodingProfile};
-use windows::Media::Playback::{MediaPlaybackState, MediaPlayer};
+use windows::Media::Playback::{MediaPlaybackState, MediaPlayer, MediaPlayerError, MediaPlayerFailedEventArgs};
 use windows::Storage::StorageFile;
 use windows::Win32::Foundation::E_ACCESSDENIED;
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
@@ -29,6 +29,19 @@ fn name(path: &Path) -> HSTRING {
 
 fn seconds(time: TimeSpan) -> f64 {
     time.Duration as f64 / UNITS
+}
+
+/// What the player says about a sound that it does not play. Its own message is often empty.
+fn why(what: &MediaPlayerFailedEventArgs) -> windows::core::Result<String> {
+    let kind = match what.Error()? {
+        MediaPlayerError::Aborted => "it was stopped",
+        MediaPlayerError::NetworkError => "the file did not come",
+        MediaPlayerError::DecodingError => "the sound is damaged",
+        MediaPlayerError::SourceNotSupported => "the kind of sound is not known",
+        _ => "the reason is not known",
+    };
+    let code = what.ExtendedErrorCode()?;
+    Ok(format!("{kind}, 0x{:08X} {}", code.0, code.message()).trim_end().to_string())
 }
 
 pub struct Player {
@@ -52,8 +65,8 @@ impl Player {
             Ok(())
         }))?;
         let told = failed.clone();
-        player.MediaFailed(&TypedEventHandler::<MediaPlayer, _>::new(move |_, what: windows::core::Ref<windows::Media::Playback::MediaPlayerFailedEventArgs>| {
-            let text = what.as_ref().and_then(|what| what.ErrorMessage().ok()).unwrap_or_default().to_string();
+        player.MediaFailed(&TypedEventHandler::<MediaPlayer, _>::new(move |_, what: windows::core::Ref<MediaPlayerFailedEventArgs>| {
+            let text = what.as_ref().map(why).transpose()?.unwrap_or_default();
             *told.lock().unwrap_or_else(PoisonError::into_inner) = Some(text);
             Ok(())
         }))?;
