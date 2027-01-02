@@ -163,7 +163,12 @@ pub fn SwipeArea(#[prop(default = None)] thread: Option<ThreadKey>, children: El
 #[component(rerender)]
 fn SwipeMark(pull: Signal<Option<Pull>>) -> Element {
     let p = theme().palette();
-    let Some(Pull { side, part, y }) = pull.get() else { return border().is_visible(false).into_element() };
+    let mark: NodeRef<Border> = use_hook(NodeRef::new);
+    let last = use_hook(|| Rc::new(Cell::new(false)));
+    let Some(Pull { side, part, y }) = pull.get() else {
+        last.set(false);
+        return border().is_visible(false).into_element();
+    };
     let (path, edge) = match side {
         Side::Back => (icons::BACK, HorizontalAlignment::Left),
         Side::Reply => (icons::REPLY, HorizontalAlignment::Right),
@@ -172,8 +177,6 @@ fn SwipeMark(pull: Signal<Option<Pull>>) -> Element {
     };
     let ready = part >= 1.0;
     // It snaps where lifting the finger counts.
-    let mark: NodeRef<Border> = use_hook(NodeRef::new);
-    let last = use_hook(|| Rc::new(Cell::new(false)));
     if last.replace(ready) != ready && ready {
         if let Some(mark) = mark.get() {
             motion::beats(&mark);

@@ -8,11 +8,12 @@ use ferroui_base::animation::easings::{Easing, IEasing};
 use ferroui_base::numerics::Vector2;
 use ferroui_base::rendering::composition::animations::{
     AnimationDelayBehavior, AnimationIterationBehavior, AnimationStopBehavior, CompositionEasingFunction,
-    ICompositionAnimation, ICompositionAnimationBase,
+    ICompositionAnimation, ICompositionAnimationBase, ScalarKeyFrameAnimation,
 };
 use ferroui_base::rendering::composition::{
     CompositionVisual, Compositor, ElementComposition, ICompositionObjectAnimations,
 };
+use ferroui_base::threading::{DispatcherPriority, DispatcherTimer};
 use ferroui_base::{ObjectType, Point, Rect, Ref, Upcast, Vector3D, Visual, WeakRef};
 use ferroui_controls::animation::{BasicConnectedAnimationConfiguration, ConnectedAnimation, ConnectedAnimationService};
 use ferroui_controls::hosting::ElementCompositionPreview;
@@ -163,8 +164,15 @@ pub fn amount() -> Amount {
 /// them with values of their own.
 struct Made {
     compositor: Weak<Compositor>,
-    arrivals: HashMap<(Way, usize), Rc<dyn ICompositionAnimationBase>>,
+    arrivals: HashMap<(Way, usize), Arrival>,
     departures: HashMap<Way, Rc<dyn ICompositionAnimationBase>>,
+}
+
+#[derive(Clone)]
+struct Arrival {
+    group: Rc<dyn ICompositionAnimationBase>,
+    /// The part that is told before each start how opaque the element is when it is there.
+    opacity: Option<Rc<ScalarKeyFrameAnimation>>,
 }
 
 fn with_made<R>(compositor: &Rc<Compositor>, run: impl FnOnce(&mut Made) -> R) -> R {
@@ -242,7 +250,7 @@ fn scale_of(scale: f64) -> Vector3D {
 
 // ---- Arriving and leaving -------------------------------------------------------------------
 
-fn arrival(compositor: &Rc<Compositor>, way: Way, step: usize) -> Rc<dyn ICompositionAnimationBase> {
+fn arrival(compositor: &Rc<Compositor>, way: Way, step: usize) -> Arrival {
     let shape = way.shape();
     let group = compositor.create_animation_group();
     let time = if shape.spring.is_some() || way == Way::Fade { QUICK } else if way == Way::Page { CALM } else { STEADY };
@@ -250,16 +258,19 @@ fn arrival(compositor: &Rc<Compositor>, way: Way, step: usize) -> Rc<dyn ICompos
     let delay = Duration::from_millis(1) + STEP * step as u32;
 
     // A panel comes out of its edge as it is.
-    if !shape.by_its_size() {
+    let opacity = (!shape.by_its_size()).then(|| {
         let opacity = compositor.create_scalar_key_frame_animation();
         opacity.set_target(Some("Opacity".to_owned()));
         opacity.insert_key_frame(0.0, 0.0);
-        opacity.insert_expression_key_frame(1.0, "this.FinalValue", Some(Easing::from_rc(linear(compositor))));
+        // Not `this.FinalValue`, which is what the property has at the start: an arrival that
+        // interrupts another one would end where that one was, and leave the element half faded.
+        opacity.insert_expression_key_frame(1.0, "there", Some(Easing::from_rc(linear(compositor))));
         opacity.set_duration(QUICK);
         opacity.set_delay_time(delay);
         opacity.set_delay_behavior(AnimationDelayBehavior::SetInitialValueBeforeDelay);
-        group.add(opacity);
-    }
+        group.add(opacity.clone());
+        opacity
+    });
 
     if (shape.x, shape.y) != (0.0, 0.0) || shape.by_its_size() {
         let place = compositor.create_vector3d_key_frame_animation();
@@ -286,7 +297,7 @@ fn arrival(compositor: &Rc<Compositor>, way: Way, step: usize) -> Rc<dyn ICompos
         size.set_delay_behavior(AnimationDelayBehavior::SetInitialValueBeforeDelay);
         group.add(size);
     }
-    group
+    Arrival { group, opacity }
 }
 
 fn departure(compositor: &Rc<Compositor>, way: Way) -> Rc<dyn ICompositionAnimationBase> {
@@ -342,7 +353,10 @@ fn play_arrival(element: &Visual, way: Way, step: usize) {
         let animation = with_made(&compositor, |made| {
             made.arrivals.entry((way, step)).or_insert_with(|| arrival(&compositor, way, step)).clone()
         });
-        composition.start_animation_group(&*animation);
+        if let Some(opacity) = &animation.opacity {
+            opacity.set_scalar_parameter("there", element.opacity() as f32);
+        }
+        composition.start_animation_group(&*animation.group);
     });
 }
 
@@ -781,13 +795,30 @@ fn home(name: &str) -> Option<Ref<Visual>> {
     (seen.width > 8.0 && seen.height > 8.0).then_some(element)
 }
 
+/// For so long what has departed waits for where it goes. That comes with the next frames, or not at
+/// all: when another page was opened meanwhile, or the place cannot be seen.
+const WAITS: Duration = Duration::from_millis(200);
+
 /// What is at `name` is about to be shown somewhere else, as `key`. Called while it is still there.
 pub fn departs(key: &str, name: &str) {
     if amount() != Amount::Full {
         return;
     }
     if let Some(source) = home(name) {
-        ConnectedAnimationService::get_for_current_view().prepare_to_animate(key, &source);
+        let flight = ConnectedAnimationService::get_for_current_view().prepare_to_animate(key, &source);
+        let give_up = move || {
+            if !flight.is_consumed() {
+                flight.cancel();
+            }
+        };
+        DispatcherTimer::run_once(give_up, WAITS, DispatcherPriority::DEFAULT).detach();
+    }
+}
+
+/// Goes to `destination`, or goes away when that is not possible.
+fn fly(flight: &ConnectedAnimation, destination: &Visual) {
+    if !flight.try_start(destination) {
+        flight.cancel();
     }
 }
 
@@ -806,9 +837,7 @@ pub fn lands<T: ObjectType + Upcast<Visual>>(element: &Ref<T>, key: String, othe
         .attached_to_visual_tree(move |_| {
             let Some(element) = weak.upgrade() else { return };
             match (flight(&key), otherwise) {
-                (Some(flight), _) => before_frame(&element, move |element, _| {
-                    flight.try_start(element);
-                }),
+                (Some(flight), _) => before_frame(&element, move |element, _| fly(&flight, element)),
                 (None, Some(way)) => play_arrival(&element, way, 0),
                 (None, None) => {}
             }
@@ -826,9 +855,7 @@ pub fn returns(key: &str, from: &str, to: &str) {
     // It is on its way from now on: what it was in leaves without it.
     source.set_opacity(0.0);
     if let Some(flight) = flight(key) {
-        before_frame(&destination, move |destination, _| {
-            flight.try_start(destination);
-        });
+        before_frame(&destination, move |destination, _| fly(&flight, destination));
     }
 }
 

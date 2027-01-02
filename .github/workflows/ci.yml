@@ -43,8 +43,8 @@ jobs:
       browser-package: ferrogram-browser
       # GitHub Pages compresses with gzip only, so the module is a brotli file that the loader decodes.
       browser-brotli: true
-      # ProGPU stays the only renderer of the site.
-      browser-script: bash scripts/check-renderer.sh wasm32-unknown-emscripten
+      # ProGPU stays the only renderer of the site, and no component leaves before its last hook.
+      browser-script: bash scripts/check-renderer.sh wasm32-unknown-emscripten && python3 scripts/check-hooks.py
       smoke: true
       browser-tests-setup: ':'
       browser-tests: node tests/browser-smoke.mjs "$SITE"

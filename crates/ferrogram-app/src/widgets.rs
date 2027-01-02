@@ -2,6 +2,7 @@
 
 use crate::common::*;
 use ferroui_base::input::{HoldingRoutedEventArgs, HoldingState, IPointer, PointerType};
+use ferroui_base::threading::{DispatcherPriority, DispatcherTimer};
 use ferroui_controls::automation::AutomationProperties;
 use ferroui_controls::{ContextMenu, Decorator, PlacementMode, TopLevel};
 use std::cell::{Cell, RefCell};
@@ -885,4 +886,42 @@ pub fn MenuButton(
             Icon { path: icon, size: 20.0, color: p.text_secondary }
         }
     }
+}
+
+/// What is open over the window, or has just been closed and is on its way out.
+pub struct Opened<T> {
+    pub what: T,
+    /// It is closed: it is hidden, takes no input, and its picture is leaving.
+    pub leaving: bool,
+    /// Counts what was opened, so that the next one has nothing of the one before it.
+    pub turn: u32,
+}
+
+/// Keeps what was closed for the moment in which it leaves. An element that is taken out at once
+/// leaves as a picture of it, without what the finger or an animation did to its parts.
+pub fn use_opened<T: Clone + 'static>(now: Option<T>) -> Option<Opened<T>> {
+    let kept = use_hook(|| Rc::new((RefCell::new(None::<T>), Cell::new(0_u32), Cell::new(true))));
+    let gone = use_signal(|| 0_u32);
+    gone.get();
+    let (last, turn, leaving) = &*kept;
+    match now {
+        Some(now) => {
+            if leaving.replace(false) {
+                turn.set(turn.get() + 1);
+            }
+            last.replace(Some(now));
+        }
+        None if last.borrow().is_some() && !leaving.replace(true) => {
+            let (kept, closed) = (kept.clone(), turn.get());
+            let take_out = move || {
+                if kept.2.get() && kept.1.get() == closed && kept.0.take().is_some() && gone.is_alive() {
+                    gone.update(|gone| *gone += 1);
+                }
+            };
+            DispatcherTimer::run_once(take_out, motion::STEADY, DispatcherPriority::DEFAULT).detach();
+        }
+        None => {}
+    }
+    let what = last.borrow().clone()?;
+    Some(Opened { what, leaving: leaving.get(), turn: turn.get() })
 }

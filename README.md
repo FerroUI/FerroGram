@@ -96,6 +96,7 @@ The address of the site takes the parameters `demo=1`, `theme=light` or `theme=d
 ```bash
 cargo test --workspace --exclude ferrogram-browser -- --test-threads=1
 bash scripts/check-renderer.sh wasm32-unknown-emscripten
+python3 scripts/check-hooks.py
 node tests/browser-smoke.mjs target/browser/ferrogram-browser
 ```
 

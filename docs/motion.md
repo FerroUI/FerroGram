@@ -51,6 +51,10 @@ afterwards. Layout is not animated; an element takes its new place at once, and 
 Where the place of many things changes at once, a list says where each of them was (`moved_from`), and
 only when its content changed: that is how scrolling stays free of it.
 
+Two things keep a fast user from seeing something unfinished. An arrival is told where it ends, so
+that one which begins in the middle of another still ends there. And a connected animation that finds
+no place to land within 200 ms is given up, so that no picture stays behind over a page that is gone.
+
 | Kind | Used for | Not for |
 |---|---|---|
 | **Connected** | One object that exists on both sides: photo and viewer, avatar and profile, story ring and story, the text that is sent | Objects that only look alike, long distances across a wide window without a shared object |
@@ -118,9 +122,9 @@ row and a round button look equally firm.
 | Button to the newest message | Comes with `FIRM`, its counter beats | Show and hide | Attention |
 | **Photos, videos, stories** | | | |
 | Open and close a photo | It grows out of its message and returns to it when that is in view | Connected | Origin |
-| Open and close a video | It fades and grows a little: its picture changes while it opens | Show and hide | Origin |
+| Open and close a video | Its picture grows out of its message, the film comes in over it; back as a photo | Connected, show | Origin |
 | Next and previous | The pictures pass by in the direction of the step | Show and hide | Origin |
-| Pull the viewer away | The picture follows the finger, the ground fades with the distance | Spring, expression | Response |
+| Pull the viewer away | The picture follows the finger, the ground fades with the distance. Let go too early it springs back, otherwise it leaves from where it is | Spring, expression | Response |
 | Open and close a story | Out of its ring and back into it | Connected | Origin |
 | **Panels and pages** | | | |
 | Panel opens, closes | It slides by its width from its edge and back into it; the middle has its new width at once | Show and hide | Origin |
@@ -146,6 +150,8 @@ row and a round button look equally firm.
 - `motion.rs` has tests that no duration is longer than 333 ms, that leaving is never slower than
   arriving, and that *Calm* fades and *Off* does nothing.
 - After every animation the window rests: the smoke test fails when frames are still drawn.
+- The smoke test also changes chats faster than the animations are, and compares the page with one
+  that was opened slowly.
 
 ## 8. Sources
 

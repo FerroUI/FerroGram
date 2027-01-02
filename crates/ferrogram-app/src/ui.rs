@@ -624,7 +624,10 @@ impl Ui {
     pub fn show_right(&self, pages: Vec<RightPage>) {
         if let Some(page) = pages.last() {
             let peer = page.peer().0;
-            motion::departs(&format!("profile:{peer}"), &format!("head:{peer}"));
+            // Only the page of a profile has the large picture.
+            if matches!(page, RightPage::Info(_)) {
+                motion::departs(&format!("profile:{peer}"), &format!("head:{peer}"));
+            }
             client().load_profile(page.peer());
         }
         self.right.set(pages);

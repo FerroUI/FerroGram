@@ -368,6 +368,7 @@ pub fn state() -> String {
             ("menuOpen", crate::widgets::menu_is_open().to_string()),
             ("keyboard", ui.keys_open.get().to_string()),
             ("viewing", ui.viewing.with(Option::is_some).to_string()),
+            ("picture", ui.viewing.with_untracked(|viewing| viewing.as_ref().map_or(0, |viewing| viewing.at + 1)).to_string()),
             ("video", crate::player::watched_seconds().to_string()),
             ("app", ui.app.with(Option::is_some).to_string()),
             ("zoom", ui.zoomed.get().to_string()),

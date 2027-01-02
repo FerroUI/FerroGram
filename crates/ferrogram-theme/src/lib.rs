@@ -17,7 +17,7 @@ use ferroui_base::styling::Style;
 use ferroui_base::{AnyValue, CornerRadius, Ref, Thickness};
 use ferroui_controls::presenters::ContentPresenter;
 use ferroui_controls::primitives::TemplatedControl;
-use ferroui_controls::{Application, Border, Button, ContentControl, MenuItem, TextBox};
+use ferroui_controls::{Application, Border, Button, ContentControl, MenuItem, TextBox, ThemeVariantScope};
 use ferroui_controls_markdown::MarkdownTextBlockWinUITheme;
 use ferroui_themes_winui::WinUITheme;
 use ferroui_view::prelude::*;
@@ -38,6 +38,29 @@ pub fn install(app: &Application, theme: Theme) {
         styles.add(style);
     }
     apply(app, theme);
+}
+
+/// The grounds of menus, drop downs and hints, and the lines around them.
+const RAISED: [&str; 5] = [
+    "MenuFlyoutPresenterBackground",
+    "FlyoutPresenterBackground",
+    "ComboBoxDropDownBackground",
+    "ToolTipBackground",
+    "ToolTipBackgroundBrush",
+];
+const RAISED_EDGES: [&str; 3] = ["MenuFlyoutPresenterBorderBrush", "FlyoutBorderThemeBrush", "ToolTipBorderBrush"];
+
+/// Keeps what is in `scope`, its menus and hints included, dark in every theme: it lies on a picture
+/// or a video.
+pub fn darken(scope: &ThemeVariantScope) {
+    let dark = Theme { dark: true, ..Theme::default() };
+    scope.set_requested_theme_variant(Some(dark.variant()));
+    let (p, resources) = (dark.palette(), scope.resources());
+    for (keys, argb) in [(&RAISED[..], p.surface_elevated), (&RAISED_EDGES[..], p.border_subtle)] {
+        for key in keys {
+            resources.set(*key, Some(Rc::new(Palette::brush(argb)) as Rc<dyn AnyValue>));
+        }
+    }
 }
 
 /// Sets the colours of a theme.
@@ -76,20 +99,8 @@ pub fn apply(app: &Application, theme: Theme) {
     color(&["SolidBackgroundFillColorSecondary"], p.sidebar_bg);
     color(&["SolidBackgroundFillColorTertiary"], p.surface_elevated);
     brush(&["ApplicationPageBackgroundThemeBrush"], p.window_bg);
-    brush(
-        &[
-            "MenuFlyoutPresenterBackground",
-            "FlyoutPresenterBackground",
-            "ComboBoxDropDownBackground",
-            "ToolTipBackground",
-            "ToolTipBackgroundBrush",
-        ],
-        p.surface_elevated,
-    );
-    brush(
-        &["MenuFlyoutPresenterBorderBrush", "FlyoutBorderThemeBrush", "ToolTipBorderBrush"],
-        p.border_subtle,
-    );
+    brush(&RAISED, p.surface_elevated);
+    brush(&RAISED_EDGES, p.border_subtle);
     brush(
         &[
             "TextControlBackground",

@@ -1143,6 +1143,28 @@ fn the_demo_answers() {
 }
 
 #[test]
+fn the_demo_knows_who_reacted() {
+    let bench = Bench::live();
+    bench.client.open_demo();
+    let team = ferrogram_core::demo::DEMO_TEAM;
+    let messages: Vec<_> = {
+        let store = bench.client.store.borrow();
+        store.threads[&ThreadKey::chat(team)].messages.values().filter(|message| !message.reactions.is_empty()).cloned().collect()
+    };
+    assert!(!messages.is_empty());
+    for message in messages {
+        let found = Rc::new(RefCell::new(Vec::new()));
+        let slot = found.clone();
+        bench.client.reactions_of(team, message.id, move |people| *slot.borrow_mut() = people);
+        for reaction in &message.reactions {
+            let people: Vec<PeerId> = found.borrow().iter().filter(|(_, kind)| *kind == reaction.kind).map(|(who, _)| *who).collect();
+            assert!(!people.is_empty() && people.len() <= reaction.count as usize, "{reaction:?}: {people:?}");
+            assert!(people.iter().enumerate().all(|(at, who)| !people[..at].contains(who)), "{people:?}");
+        }
+    }
+}
+
+#[test]
 fn a_new_group_of_the_demo_starts_with_its_note() {
     let bench = Bench::new(false);
     bench.client.open_demo();

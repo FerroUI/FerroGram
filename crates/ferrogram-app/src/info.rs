@@ -14,15 +14,15 @@ use ferrogram_core::{emoji, presence_text, AdminRights, Member, MemberRole, Noti
 #[component(rerender)]
 pub fn InfoPanel() -> Element {
     let page = ui().right.with(|pages| (pages.last().copied(), pages.len()));
+    let holder: NodeRef<ferroui_controls::Decorator> = use_hook(NodeRef::new);
+    let last = use_hook(|| Rc::new(std::cell::Cell::new(page)));
+    let before = last.replace(page);
     let (Some(page), depth) = page else {
         return rsx! {
             Empty { icon: icons::INFO, title: "Nothing to show", text: "Open a chat to see its details." }
         };
     };
-    let holder: NodeRef<ferroui_controls::Decorator> = use_hook(NodeRef::new);
-    let last = use_hook(|| Rc::new(std::cell::Cell::new((page, depth))));
-    let before = last.replace((page, depth));
-    if let Some(holder) = holder.get().filter(|_| before.0 != page) {
+    if let Some(holder) = holder.get().filter(|_| before.0 != Some(page)) {
         motion::arrives_now(&holder, turn(before.1, depth));
     }
     let content = match page {

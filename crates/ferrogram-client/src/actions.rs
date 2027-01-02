@@ -1128,7 +1128,7 @@ impl Client {
     /// Who reacted to a message, for groups.
     pub fn reactions_of(&self, peer: PeerId, id: MessageId, done: impl FnOnce(Vec<(PeerId, ReactionKind)>) + 'static) {
         if !self.is_live() {
-            return done(Vec::new());
+            return done(self.demo_reactions(peer, id));
         }
         let query = call("messages.getMessageReactionsList")
             .arg("peer", self.input_peer(peer))
@@ -1136,7 +1136,7 @@ impl Client {
             .arg("limit", 100);
         self.try_ask(query, move |client, answer| {
             let Ok(value) = answer else { return done(Vec::new()) };
-            let Some(object) = value.as_obj() else { return };
+            let Some(object) = value.as_obj() else { return done(Vec::new()) };
             client.take_people(object);
             done(
                 objects(object, "reactions")
@@ -1144,6 +1144,30 @@ impl Client {
                     .collect(),
             );
         });
+    }
+
+    /// Invented people for the reactions of a message, as many as it counts.
+    fn demo_reactions(&self, peer: PeerId, id: MessageId) -> Vec<(PeerId, ReactionKind)> {
+        let store = self.store.borrow();
+        let (Some(message), Some(chat)) = (store.message(peer, id), store.chats.get(&peer)) else { return Vec::new() };
+        let me = PeerId::user(store.me);
+        let others: Vec<PeerId> = match peer.is_user() {
+            true => vec![peer],
+            // Who has written the message comes last.
+            false => {
+                let (mut last, mut first): (Vec<PeerId>, Vec<PeerId>) =
+                    chat.members.iter().map(|member| PeerId::user(member.user)).filter(|&who| who != me).partition(|&who| Some(who) == message.sender);
+                first.append(&mut last);
+                first
+            }
+        };
+        let mut found = Vec::new();
+        for reaction in &message.reactions {
+            let rest = (reaction.count - i32::from(reaction.chosen)).max(0) as usize;
+            let people = reaction.chosen.then_some(me).into_iter().chain(others.iter().copied().take(rest));
+            found.extend(people.map(|who| (who, reaction.kind.clone())));
+        }
+        found
     }
 
     /// Votes in a poll; an empty choice takes the vote back.

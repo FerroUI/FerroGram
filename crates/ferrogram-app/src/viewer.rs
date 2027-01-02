@@ -64,8 +64,11 @@ const PULLED_AWAY: f64 = 96.0;
 pub fn Viewer() -> Element {
     let node: NodeRef<Grid> = use_hook(NodeRef::new);
     let veil: NodeRef<Border> = use_hook(NodeRef::new);
-    let Some(viewing) = ui().viewing.get() else {
+    let opened = use_opened(ui().viewing.get());
+    if opened.as_ref().is_none_or(|opened| opened.leaving) {
         STEP.set(0);
+    }
+    let Some(Opened { what: viewing, leaving, turn }) = opened else {
         return border().is_visible(false).into_element();
     };
     let (width, height) = ui().size.get();
@@ -101,7 +104,10 @@ pub fn Viewer() -> Element {
     let room = (width, (height - 64.0 - if caption.is_some() { 84.0 } else { 20.0 }).max(80.0));
     let key = message.as_ref().map_or_else(|| format!("photo {at}"), |message| message.id.0.to_string());
     let content = match video {
-        Some(document) => rsx! { VideoPage { key, document, origin } },
+        Some(document) => {
+            let (width, height) = fitted((document.width, document.height), room);
+            rsx! { VideoStage { key, document, origin, width, height, veil } }
+        }
         None => {
             let file = document.as_ref().map(|document| document.file.clone());
             let tiny = message.as_ref().and_then(|message| match &message.media {
@@ -118,8 +124,10 @@ pub fn Viewer() -> Element {
     let saved = document.clone();
     rsx! {
         Grid {
+            key: turn as i64,
             node_ref(node),
             focusable: true,
+            is_visible: !leaving,
             with(|viewer| motion::comes_and_goes(viewer, Way::Fade)),
             row_definitions: "64,*,Auto",
             on_key_down: move |e| match e.key {
@@ -352,11 +360,12 @@ fn PhotoPage(file: Option<FileRef>, small: Option<PictureKey>, size: (i32, i32),
                         if along.abs() > across.abs() && along.abs() > PULLED_AWAY {
                             return ui().close_viewer();
                         }
-                        if across.abs() > along.abs() && across.abs() > 70.0 {
-                            step(if across > 0.0 { -1 } else { 1 });
-                        }
                         if let Some(picture) = picture.get() {
                             motion::springs_to(&picture, 0.0, 0.0, motion::SOFT);
+                        }
+                        // Last: with the next picture this one is gone, and what belongs to it.
+                        if across.abs() > along.abs() && across.abs() > 70.0 {
+                            step(if across > 0.0 { -1 } else { 1 });
                         }
                         return;
                     }
@@ -383,6 +392,38 @@ fn PhotoPage(file: Option<FileRef>, small: Option<PictureKey>, size: (i32, i32),
             }
             if let Some(file) = file {
                 Waiting { file, origin: None, size: 54.0 }
+            }
+        }
+    }
+}
+
+/// A video in the place its picture grows into, out of the message. The video itself has the whole
+/// room, for what controls it, and comes when the picture is there.
+#[component(rerender)]
+fn VideoStage(document: Document, origin: Option<(PeerId, MessageId)>, width: f64, height: f64, veil: NodeRef<Border>) -> Element {
+    let poster = document.thumb.as_ref().and_then(|thumb| ready(&thumb.file, 800).or_else(|| thumb.tiny.as_ref().map(|tiny| PictureKey::new(tiny, 0))));
+    rsx! {
+        Grid {
+            Decorator {
+                with(move |picture| {
+                    motion::lives(picture, "viewer".to_owned());
+                    motion::lands(picture, "photo".to_owned(), Some(way_in()));
+                    if let Some(veil) = veil.get() {
+                        motion::fades_with(&veil, picture, 420.0);
+                    }
+                }),
+                horizontal_alignment: HorizontalAlignment::Center,
+                vertical_alignment: VerticalAlignment::Center,
+                width,
+                height,
+                Picture { source: poster, fit: Fit::Contain }
+            }
+            Decorator {
+                with(|video| motion::arrives_after(video, Way::Fade, motion::STEPS)),
+                ThemeVariantScope {
+                    with(|scope| ferrogram_theme::darken(scope)),
+                    VideoPage { document, origin }
+                }
             }
         }
     }
@@ -468,8 +509,11 @@ fn story_step(by: isize) {
 
 #[component(rerender)]
 pub fn Stories() -> Element {
-    let Some((peer, at)) = ui().story.get() else {
+    let opened = use_opened(ui().story.get());
+    if opened.as_ref().is_none_or(|opened| opened.leaving) {
         STEP.set(0);
+    }
+    let Some(Opened { what: (peer, at), leaving, turn }) = opened else {
         return border().is_visible(false).into_element();
     };
     let found = client().read(Part::ACCOUNT, |store| {
@@ -477,17 +521,19 @@ pub fn Stories() -> Element {
         entry.stories.get(at).cloned().map(|story| (story, entry.stories.len()))
     });
     let Some((story, count)) = found else {
-        ferrogram_client::host::after(Duration::from_millis(1), || ui().story.set(None));
+        if !leaving {
+            ferrogram_client::host::after(Duration::from_millis(1), || ui().story.set(None));
+        }
         return border().is_visible(false).into_element();
     };
     if !story.loaded {
         client().complete_stories(peer);
     }
-    rsx! { StoryPage { key: format!("{}:{}:{}", peer.0, story.id, story.loaded), peer, story, at, count } }
+    rsx! { StoryPage { key: format!("{turn}:{}:{}:{}", peer.0, story.id, story.loaded), peer, story, at, count, leaving } }
 }
 
 #[component(rerender)]
-fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize) -> Element {
+fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize, leaving: bool) -> Element {
     let (width, height) = ui().size.get();
     let phone = ui().is_phone();
     let part = use_signal(|| 0.0_f64);
@@ -596,6 +642,7 @@ fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize) -> Element {
     rsx! {
         Grid {
             background: color(VEIL),
+            is_visible: !leaving,
             with(|page| {
                 // Between two stories the ground stays.
                 if STEP.get() == 0 {

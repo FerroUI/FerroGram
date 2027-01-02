@@ -422,8 +422,8 @@ fn PinnedBar(peer: PeerId, thread: ThreadKey) -> Element {
                     class: "row",
                     corner_radius: 0.0,
                     on_click: move |_| {
-                        ui().open_message(thread, id);
                         at.set((now + 1) % count);
+                        ui().open_message(thread, id);
                     },
                     Grid {
                         column_definitions: "Auto,Auto,*",

@@ -19,6 +19,9 @@ const page = await open(site, {
     width: 1440,
     height: 900,
     network: true,
+    // A Mac has one graphics card for both WebGPU and WebGL. With the WebGL of software, which is the
+    // usual one here, Chrome could not hand the frames of a video to WebGPU.
+    angle: process.env.FERROUI_BROWSER_ANGLE ?? (process.platform === "darwin" ? "metal" : undefined),
     // A microphone that beeps, and sound without a click.
     chromeArgs: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--autoplay-policy=no-user-gesture-required"],
 });
@@ -132,7 +135,13 @@ const presser = async () => {
     }) });
 };
 const check = async (name, run) => {
-    await run();
+    try {
+        await run();
+    } catch (error) {
+        // What the page reported tells more than what did not come.
+        page.errors.forEach((line) => console.error(`the page reported: ${line}`));
+        throw error;
+    }
     // A page that stopped still answers, so what it reported is looked at after each part.
     assert.deepEqual(page.errors, [], `the page reported errors: ${name}`);
     console.log(`ok    ${name}`);
@@ -237,6 +246,8 @@ try {
         // A renderer that takes no frames leaves the video to the player of the browser, in a page of its own.
         await page.waitFor(`JSON.parse(ferrogram.ferrogramState()).video > 0.2 || ${embedded}`, 20000);
         await shoot("02-video");
+        await sleep(600);
+        await shoot("02-video-later");
         await go("back");
         await page.waitFor(`!${embedded}`, 5000);
         await go("play:voice");
@@ -308,9 +319,13 @@ try {
     await check("a window where nothing moves rests", async () => {
         await go("chat:Rust Graphics", 1500);
         const frames = async () => JSON.parse(await page.evaluate("ferrogram.ferrogramRendering()")).frames;
-        const before = await frames();
-        await sleep(1500);
-        const drawn = await frames() - before;
+        // Who was written to before may still be typing an answer, which moves in the list of the chats.
+        let drawn;
+        for (let tries = 0; tries < 8 && !(drawn <= 6); tries += 1) {
+            const before = await frames();
+            await sleep(1500);
+            drawn = await frames() - before;
+        }
         assert(drawn <= 6, `${drawn} frames of a window that stands still`);
     });
 
@@ -366,7 +381,17 @@ try {
         await shoot("04-right-edge-file");
         assert.equal(await look(1396, 0, 44, 260), chat, "the strip at the edge changes with a file in front");
         await go("panel:right:pinned");
-        await go("chat:0");
+        await go("chat:0", 800);
+        // Who goes from chat to chat fast interrupts what is still on its way: nothing stays half faded.
+        const face = () => look(1248, 88, 44, 44);
+        const still = await face();
+        for (const wait of [20, 60, 120, 180]) {
+            await go("chat:Maya Chen", wait);
+            await go("chat:0", wait);
+        }
+        await sleep(800);
+        await shoot("04-after-fast-changes");
+        assert.equal(await face(), still, "the details are as they were");
     });
 
     await check("links to join a group, and who asks to", async () => {
@@ -611,8 +636,13 @@ try {
         await go("info", 400);
         await shoot("10-phone-info");
         await go("close");
-        await go("chats", 400);
+        await go("chats", 800);
         await shoot("11-phone-chats");
+        // The large picture of the profile, which was still on its way, did not stay behind.
+        const head = () => look(0, 60, 390, 70);
+        const now = await head();
+        await sleep(2500);
+        assert.equal(await head(), now, "nothing is left of what was on its way");
         // Holding a chat opens its menu, and lifting the finger is not a press of the chat.
         const before = (await state()).chat;
         const touch = async (type, points) => {
@@ -707,6 +737,24 @@ try {
         await shoot("23-side-mute-until");
         await go("close");
         assert.equal((await resize(1440, 900)).documents, tabs, "a phone opens no tabs");
+    });
+
+    await check("a photo follows the hand", async () => {
+        await go("chat:0");
+        const last = (await go("view:photo", 900)).picture;
+        assert(last > 1, "there is a photo before this one");
+        const middle = [720, 450];
+        await drag(middle, [900, 450], () => shoot("24-photo-across"));
+        await until("the photo before it", ({ picture }) => picture === last - 1);
+        await drag(middle, [540, 450]);
+        await until("the next photo", ({ picture }) => picture === last);
+        await drag(middle, [540, 450]);
+        assert.equal((await state()).picture, last, "the last photo stays");
+        await drag(middle, [720, 500]);
+        assert.equal((await state()).viewing, true, "a short pull closes nothing");
+        await drag(middle, [720, 640], () => shoot("24-photo-pulled"));
+        await until("the photo is closed", ({ viewing }) => !viewing);
+        await shoot("24-photo-closed");
     });
 
     await check("the letters the fonts of the site do not have", async () => {
