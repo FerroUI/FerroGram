@@ -127,7 +127,7 @@ row and a round button look equally firm.
 | Pull the viewer away | The picture follows the finger, the ground fades with the distance. Let go too early it springs back, otherwise it leaves from where it is | Spring, expression | Response |
 | Open and close a story | Out of its ring and back into it | Connected | Origin |
 | **Panels and pages** | | | |
-| Panel opens, closes | It slides by its width from its edge and back into it; the middle has its new width at once | Show and hide | Origin |
+| Panel opens, closes | It slides by its width from its edge and back into it; the middle has its new width at once. One that is open from the start is there with the window | Show and hide | Origin |
 | Pages of settings and of the profile | Forward from the right, back from the left, 16 pixels | Show | Origin |
 | Chat header to profile | The avatar flies into the large one | Connected | Origin |
 | Profile is scrolled | The large avatar shrinks into the bar | Expression | Continuity |

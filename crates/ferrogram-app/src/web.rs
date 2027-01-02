@@ -34,7 +34,7 @@ impl FileAddress {
     /// The address of the file of a document, once the file is here.
     pub fn of_document(document: &Document, mime: &str) -> Option<Self> {
         if let ferrogram_core::FileSource::Url(url) = &document.file.source {
-            return Some(Self::of_site(url));
+            return Some(Self::of_site(&host().site_address(url)?));
         }
         let blob = client().file(&document.file).with(|state| state.blob().cloned())?;
         Self::of_file(&document.name, mime, &blob)

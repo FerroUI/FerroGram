@@ -141,7 +141,8 @@ pub fn follow_focus(root: &Ref<Grid>) {
     );
 }
 
-fn written_in(e: &RoutedEventArgs) -> Option<Ref<Visual>> {
+/// The input an event comes from.
+pub fn written_in(e: &RoutedEventArgs) -> Option<Ref<Visual>> {
     let source = e.source().and_then(|source| source.downcast::<Visual>().ok())?;
     OnScreenKeyboard::is_text_input(Some(&source)).then_some(source)
 }

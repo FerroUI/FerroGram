@@ -50,13 +50,17 @@ pub fn Shell() -> Element {
                 }
             },
             with(|root| {
-                let _ = root.add_handler_with(ferroui_base::input::InputElement::key_down_event(), |_, e| keys(e), RoutingStrategies::BUBBLE, false);
                 crate::keyboard::follow_focus(root);
                 let weak = root.downgrade();
+                let listens = std::cell::Cell::new(false);
                 root.attached_to_visual_tree(move |_| {
                     let Some(root) = weak.upgrade() else { return };
                     if let Some(window) = ferroui_controls::TopLevel::get_top_level(Some(&root)) {
                         crate::system::follow_window(&window);
+                        // The window has the keys while nothing in it has the focus.
+                        if !listens.replace(true) {
+                            let _ = window.add_handler_with(ferroui_base::input::InputElement::key_down_event(), |_, e| keys(e), RoutingStrategies::BUBBLE, false);
+                        }
                     }
                 })
                 .detach();
@@ -105,8 +109,35 @@ fn keys(e: &ferroui_base::input::KeyEventArgs) {
             e.set_handled(true);
             next_chat(if e.key == KeyName::Down { 1 } else { -1 });
         }
+        KeyName::V if command && !e.key_modifiers.contains(KeyModifiers::ALT) => {
+            if let Some(input) = written_to(e) {
+                e.set_handled(true);
+                input.paste();
+            }
+        }
+        // The text of the key comes after the key, and then the input has the focus.
+        _ if !command && !e.key_modifiers.contains(KeyModifiers::ALT) && e.key_symbol.as_deref().is_some_and(writes) => {
+            written_to(e);
+        }
         _ => {}
     }
+}
+
+/// Whether a key writes something. A space presses what has the focus.
+fn writes(symbol: &str) -> bool {
+    !symbol.is_empty() && !symbol.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+/// The input of the chat in front, for what is typed where nothing takes text. It gets the focus.
+fn written_to(e: &ferroui_base::input::KeyEventArgs) -> Option<Ref<TextBox>> {
+    let ui = ui();
+    let covered = untrack(|| ui.dialog.with(Option::is_some) || ui.viewing.with(Option::is_some) || ui.story.with(Option::is_some) || ui.app.get().is_some());
+    if covered || crate::widgets::menu_is_open() || crate::keyboard::written_in(e).is_some() {
+        return None;
+    }
+    let input = crate::composer::input_of(untrack(|| ui.current())?)?;
+    input.focus();
+    Some(input)
 }
 
 pub fn find_in_chat() {
@@ -275,6 +306,8 @@ fn Wide(documents: Rc<Documents>) -> Element {
         rsx! {
             Grid {
                 row_definitions: "Auto,*",
+                // Until the documents are there, which is a moment after the window.
+                background: move || color(ui().theme.get().palette().wallpaper_top),
                 PlayerBar {}
                 Decorator { Grid.row: 1, { documents } }
                 Decorator { Grid.row: 1, is_hit_test_visible: false, DraggedTab { dragged } }

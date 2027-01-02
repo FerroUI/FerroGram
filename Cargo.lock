@@ -609,6 +609,7 @@ dependencies = [
  "ferrogram-app",
  "ferrogram-client",
  "ferrogram-controls",
+ "ferrogram-core",
  "ferrogram-mtproto",
  "ferroui-base",
  "ferroui-controls",

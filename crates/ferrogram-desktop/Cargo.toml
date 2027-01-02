@@ -45,3 +45,6 @@ ferroui-media-video-apple = { workspace = true, features = ["controls"] }
 # The services of macOS: its menus, its share sheet, its passwords, the feel of the trackpad and its scrolling.
 ferroui-native = { workspace = true, features = ["platform-menu", "text-menu", "share", "autofill", "haptics", "trackpad-scroll", "alerts"] }
 ferroui-platform-integration = { workspace = true, features = ["macos"] }
+
+[dev-dependencies]
+ferrogram-core = { workspace = true }

@@ -1,10 +1,11 @@
 //! The small parts that pages are made of.
 
 use crate::common::*;
-use ferroui_base::input::{HoldingRoutedEventArgs, HoldingState, IPointer, PointerType};
+use ferroui_base::input::{HoldingRoutedEventArgs, HoldingState, IPointer, InputElement, KeyboardNavigation, KeyboardNavigationMode, PointerType};
 use ferroui_base::threading::{DispatcherPriority, DispatcherTimer};
 use ferroui_controls::automation::AutomationProperties;
-use ferroui_controls::{ContextMenu, Decorator, PlacementMode, TopLevel};
+use ferroui_base::WeakRef;
+use ferroui_controls::{Border, ContextMenu, Decorator, PlacementMode, TopLevel};
 use std::cell::{Cell, RefCell};
 
 /// Something to do on a press.
@@ -886,6 +887,28 @@ pub fn MenuButton(
             Icon { path: icon, size: 20.0, color: p.text_secondary }
         }
     }
+}
+
+/// What opens over the window has the keys while it is open, and gives them back to what had them.
+/// The element in `frame` takes them unless an input in it does.
+pub fn use_keys_while_open(open: bool, frame: NodeRef<Border>) {
+    let before = use_hook(|| Rc::new(RefCell::new(None::<WeakRef<InputElement>>)));
+    use_effect_with(open, move |open| {
+        let Some(focus) = crate::system::window().map(|window| window.focus_manager()) else { return };
+        if *open {
+            before.replace(focus.get_focused_element().map(|had| had.downgrade()));
+            if let Some(frame) = frame.get() {
+                KeyboardNavigation::set_tab_navigation(&frame, KeyboardNavigationMode::Cycle);
+                frame.focus();
+            }
+        } else if let Some(had) = before.take().and_then(|had| had.upgrade()) {
+            // A keyboard on the screen does not come back by itself.
+            let writes = had.cast::<TextBox>().is_some();
+            if focus.get_focused_element().is_none_or(|now| !now.is_effectively_visible()) && had.is_effectively_visible() && (!writes || crate::composer::types_at_once()) {
+                had.focus();
+            }
+        }
+    });
 }
 
 /// What is open over the window, or has just been closed and is on its way out.

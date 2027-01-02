@@ -343,6 +343,18 @@ impl Host for Desktop {
         write_private(&path, &bytes).is_ok() && start(path.as_os_str())
     }
 
+    fn fetch(&self, url: &str, done: Box<dyn FnOnce(Result<Vec<u8>, String>)>) {
+        done(site_file(url).map(<[u8]>::to_vec).ok_or_else(|| "The file is not available here.".to_string()));
+    }
+
+    fn site_address(&self, url: &str) -> Option<String> {
+        let path = self.shown_files().join("site").join(safe_name(url));
+        if !path.exists() {
+            write_private(&path, site_file(url)?).ok()?;
+        }
+        Some(file_address(path.to_str()?))
+    }
+
     fn address_of(&self, name: &str, _mime: &str, bytes: Rc<[u8]>) -> Option<String> {
         let number = self.shown.get();
         self.shown.set(number + 1);
@@ -440,6 +452,14 @@ fn offset_of_the_system() -> Option<i64> {
     }
 }
 
+/// A file that lies beside the application on its site is within this one.
+fn site_file(url: &str) -> Option<&'static [u8]> {
+    match url {
+        "media/sintel-sample.mp4" => Some(include_bytes!("../../ferrogram-browser/wwwroot/media/sintel-sample.mp4")),
+        _ => None,
+    }
+}
+
 /// Reads a zone such as `+0130`.
 #[cfg_attr(windows, allow(dead_code))]
 fn zone(text: &str) -> Option<i64> {
@@ -456,6 +476,21 @@ mod tests {
     fn addresses_of_files_are_escaped() {
         assert_eq!(super::file_address("/Users/me/a b/plan #1.pdf"), "file:///Users/me/a%20b/plan%20%231.pdf");
         assert_eq!(super::file_address("C:\\cache\\7\\clip.mp4"), "file:///C:/cache/7/clip.mp4");
+    }
+
+    /// The demo plays and saves the same films as on its site.
+    #[test]
+    fn the_files_of_the_demo_are_here() {
+        let mut store = ferrogram_core::Store::default();
+        ferrogram_core::demo::fill(&mut store, 1_800_000_000);
+        let mut films = 0;
+        for message in store.threads.values().flat_map(|thread| thread.messages.values()) {
+            if let Some(ferrogram_core::FileSource::Url(url)) = message.document().map(|document| &document.file.source) {
+                assert!(site_file(url).is_some_and(|bytes| bytes.len() > 1000), "{url}");
+                films += 1;
+            }
+        }
+        assert!(films > 0);
     }
 
     #[test]

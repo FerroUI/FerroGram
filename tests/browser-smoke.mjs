@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { open, sleep } from "../FerroUI/scripts/browser/harness.mjs";
+import { headlessClipboardKey, open, sleep } from "../FerroUI/scripts/browser/harness.mjs";
 
 const [site, pictures] = process.argv.slice(2);
 if (!site) {
@@ -231,10 +231,48 @@ try {
 
     await check("typing and the return key", async () => {
         await go("chat:0");
-        // The writing box of the open chat has the focus.
+        // Nothing has the focus: what is typed goes into the writing box of the chat in front.
         await page.type("typed");
         await page.press("Enter");
-        await until("the typed message", ({ newest }) => newest.includes("typed") || newest.length > 0);
+        await until("the typed message", ({ newest }) => newest === "typed");
+    });
+
+    await check("the first paste, of a text and of a picture", async () => {
+        const command = (name, command) => page.press(name, [process.platform === "darwin" ? "meta" : "ctrl"], { commands: [command], ...headlessClipboardKey });
+        await page.type("moved");
+        await command("a", "selectAll");
+        await command("x", "cut");
+        await until("the cut", ({ writing }) => writing === "");
+        // On the messages, which take no text.
+        await page.click(900, 300);
+        await command("v", "paste");
+        await until("the paste", ({ writing }) => writing === "moved");
+        await command("a", "selectAll");
+        await page.press("Backspace");
+        await page.setPermission("clipboard-write", "granted");
+        await page.evaluate(`(async () => {
+            const canvas = new OffscreenCanvas(64, 48);
+            canvas.getContext("2d").fillRect(8, 8, 32, 32);
+            await navigator.clipboard.write([new ClipboardItem({ "image/png": await canvas.convertToBlob() })]);
+            return true;
+        })()`);
+        await command("v", "paste");
+        await until("what to do with the picture", ({ dialog }) => dialog);
+        await shoot("01-pasted-picture");
+        await page.press("Escape");
+        await until("the dialog closes", ({ dialog }) => !dialog);
+    });
+
+    await check("a dialog has the keys while it is open", async () => {
+        await page.type("draft");
+        await go("dialog:mute", 400);
+        await page.type("x");
+        await page.press("Escape");
+        await until("the dialog closes", ({ dialog, writing }) => !dialog && writing === "draft");
+        await page.type("s");
+        await until("the writing box has them again", ({ writing }) => writing === "drafts");
+        for (let left = 6; left > 0; left -= 1) { await page.press("Backspace"); }
+        await until("an empty box", ({ writing }) => writing === "");
     });
 
     // The page inside the window that can be seen: a document, a mini app or a video.
@@ -435,6 +473,18 @@ try {
         await go("dialog:tasks", 400);
         await shoot("05-checklist-add");
         await go("close");
+        // A new one, written and sent with nothing but the keys.
+        await go("chat:Noah Berg", 500);
+        const before = (await state()).messages;
+        await go("dialog:checklist", 500);
+        for (const text of ["Trip", "Tickets", "Map", ""]) {
+            await page.type(text);
+            await shoot(`05-checklist-new-${text}`);
+            await page.press("Enter");
+        }
+        await until("the new checklist", ({ dialog, messages }) => !dialog && messages === before + 1);
+        await sleep(400);
+        await shoot("05-checklist-sent");
         await go("chat:0", 500);
         await go("dialog:voters", 500);
         await shoot("05-votes");

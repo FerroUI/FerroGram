@@ -89,6 +89,11 @@ pub trait Host {
         done(Err("this host cannot read files of the site".into()));
     }
 
+    /// The address under which a player opens a file that lies beside the application.
+    fn site_address(&self, url: &str) -> Option<String> {
+        Some(url.to_string())
+    }
+
     fn copy_text(&self, _text: &str) {}
     fn open_url(&self, _url: &str) {}
     fn pick_files(&self, _kind: PickKind, _multiple: bool, done: Box<dyn FnOnce(Vec<PickedFile>)>) {

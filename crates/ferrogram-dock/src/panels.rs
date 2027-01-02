@@ -189,7 +189,7 @@ fn PanelFrame(
                     Side::Right => (0.0, 0.0, gap, 0.0),
                 }
             },
-            with(move |panel| motion::comes_and_goes(panel, way)),
+            with(move |panel| motion::opens_and_closes(panel, way)),
             is_visible: move || shown.get(),
             background: move || Palette::color(theme.get().palette().sidebar_bg),
             border_brush: move || {

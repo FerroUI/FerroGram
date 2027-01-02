@@ -195,6 +195,12 @@ pub fn record_in(thread: ThreadKey, start: bool) -> bool {
     true
 }
 
+/// The input of a chat that is seen.
+pub fn input_of(thread: ThreadKey) -> Option<Ref<TextBox>> {
+    let pen = PENS.with(|pens| pens.borrow().iter().find(|pen| pen.thread == thread).copied())?;
+    pen.input.get().filter(|input| input.is_effectively_visible())
+}
+
 /// Opens the emoji, stickers or GIFs of a chat, with what is looked for after a colon.
 pub fn open_picker(thread: ThreadKey, what: &str) -> bool {
     let Some(pen) = PENS.with(|pens| pens.borrow().iter().find(|pen| pen.thread == thread).copied()) else { return false };
@@ -216,7 +222,7 @@ impl PartialEq for Pen {
 }
 
 /// Whether an input takes the focus by itself. A keyboard on the screen would cover the messages.
-fn types_at_once() -> bool {
+pub fn types_at_once() -> bool {
     !ui().is_phone() && !host().has_screen_keyboard()
 }
 

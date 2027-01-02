@@ -18,7 +18,10 @@ use ferroui_base::utilities::DateTime;
 pub fn Dialogs() -> Element {
     let p = theme().palette();
     let veil: NodeRef<Border> = use_hook(NodeRef::new);
-    let Some(dialog) = ui().dialog.get() else { return border().is_visible(false).into_element() };
+    let card: NodeRef<Border> = use_hook(NodeRef::new);
+    let dialog = ui().dialog.get();
+    use_keys_while_open(dialog.is_some(), card);
+    let Some(dialog) = dialog else { return border().is_visible(false).into_element() };
     let (width, height) = ui().size.get();
     let content = match dialog {
         Dialog::Ask(question) => rsx! { AskDialog { question } },
@@ -67,7 +70,12 @@ pub fn Dialogs() -> Element {
                 },
             }
             Border {
-                with(|card| motion::arrives(card, Way::Surface)),
+                node_ref(card),
+                focusable: true,
+                with(|card| {
+                    card.set_focus_adorner(None);
+                    motion::arrives(card, Way::Surface);
+                }),
                 width: most,
                 max_height: (height - 32.0).max(200.0),
                 horizontal_alignment: HorizontalAlignment::Center,
@@ -93,7 +101,8 @@ fn close_act() -> Act {
 }
 
 /// The frame of a dialog: a title, the content and the buttons below it. A `full` content reaches the
-/// edges and scrolls by itself.
+/// edges and scrolls by itself. Enter goes from one input to the next, and from the last one on it does
+/// what the button does.
 #[component(rerender, always)]
 pub fn Sheet(
     title: String,
@@ -115,14 +124,30 @@ pub fn Sheet(
             }
         },
     };
+    let frame: NodeRef<Grid> = use_hook(NodeRef::new);
+    let confirm = yes.as_ref().filter(|_| enabled).map(|(_, press)| press.clone());
     rsx! {
         Grid {
+            node_ref: frame,
             row_definitions: if full { "Auto,*,Auto" } else { "Auto,Auto,Auto" },
-            on_key_down: |e| {
-                if e.key == KeyName::Escape {
+            on_key_down: move |e| match e.key {
+                KeyName::Escape => {
                     e.set_handled(true);
                     close();
                 }
+                KeyName::Enter => {
+                    let inputs: Vec<Ref<TextBox>> = frame.get().map_or_else(Vec::new, |frame| {
+                        frame.get_visual_descendants().filter_map(|visual| visual.cast::<TextBox>()).filter(|input| input.is_effectively_visible()).collect()
+                    });
+                    let Some(at) = inputs.iter().position(|input| input.is_focused()) else { return };
+                    e.set_handled(true);
+                    if let Some(next) = inputs.get(at + 1) {
+                        next.focus();
+                    } else if let Some(confirm) = &confirm {
+                        confirm();
+                    }
+                }
+                _ => {}
             },
             Grid {
                 column_definitions: "*,Auto",
@@ -560,17 +585,18 @@ fn ChecklistDialog(thread: Option<ThreadKey>, list: Option<(PeerId, MessageId)>)
     let ready_to_send = filled && (thread.is_none() || title.with(|title| !title.trim().is_empty()));
     let done = act(move || {
         let texts: Vec<String> = tasks.get_untracked().iter().map(|text| text.get_untracked().trim().to_string()).filter(|text| !text.is_empty()).collect();
-        close();
         if let Some((peer, id)) = list {
+            close();
             return client().add_tasks(peer, id, &texts);
         }
-        let Some(thread) = thread else { return };
+        let Some(thread) = thread else { return close() };
         let list = Checklist {
             title: title.get_untracked().trim().to_string(),
             tasks: texts.into_iter().zip(1..).map(|(text, id)| Task { id, text, ..Task::default() }).collect(),
             others_add: others_add.get_untracked(),
             others_finish: others_finish.get_untracked(),
         };
+        close();
         client().send_checklist(thread, list, SendOptions::default());
         crate::message_list::show_end(thread);
     });

@@ -377,6 +377,11 @@ pub fn arrives_after<T: ObjectType + Upcast<Visual>>(element: &Ref<T>, way: Way,
             }
         })
         .detach();
+    arrives_when_shown(&element, way, step);
+}
+
+/// Each time it is shown again, and not when it comes into the window.
+fn arrives_when_shown(element: &Ref<Visual>, way: Way, step: usize) {
     element
         .property_changed(move |e| {
             if e.property() == Visual::is_visible_property().as_property() && e.get_new_value::<bool>() {
@@ -441,6 +446,12 @@ pub fn leaves_now<T: ObjectType + Upcast<Visual>>(element: &Ref<T>, way: Way) {
     });
     center_now(&element);
     ElementComposition::set_implicit_hide_animation(&element, animation);
+}
+
+/// A panel that is opened and closed. One that is open from the start is there with the window.
+pub fn opens_and_closes<T: ObjectType + Upcast<Visual>>(element: &Ref<T>, way: Way) {
+    arrives_when_shown(&element.clone().upcast(), way, 0);
+    leaves(element, way);
 }
 
 /// Both of them, the same way.
