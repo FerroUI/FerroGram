@@ -1,11 +1,15 @@
 //! What a message carries besides text: pictures, videos, files, sound, polls and the rest.
 
 use crate::common::*;
+use crate::passing::PassingPart;
+use crate::player::{can_play, can_play_clear, VideoLook, VideoView};
 use crate::ui::is_sound;
+use crate::web::FileAddress;
 use ferrogram_client::host::{after, host};
+use ferrogram_controls::reading::room;
 use ferrogram_controls::lottie::Animation;
 use ferrogram_controls::{Moving, Seek, Waveform};
-use ferrogram_core::{Poll, PreviewKind, ReactionKind, SendState, StickerFormat, WebPage};
+use ferrogram_core::{Photo, Poll, PreviewKind, ReactionKind, SendState, StickerFormat, WebPage};
 use ferroui_base::CornerRadius as Corners;
 use std::time::Duration;
 
@@ -16,20 +20,20 @@ pub struct Inks {
     pub second: u32,
     pub accent: u32,
     pub part: u32,
-    /// What is drawn on a filled accent circle.
-    pub on_accent: u32,
+    /// A filled circle or label, and what is drawn on it.
+    pub fill: u32,
+    pub on_fill: u32,
 }
 
 pub fn inks(theme: Theme, outgoing: bool) -> Inks {
     let p = theme.palette();
+    let accent = if theme.strong { p.accent_light } else { p.accent };
     match (outgoing, theme.dark) {
         (true, true) => {
-            Inks { text: p.text_primary, second: p.meta_out, accent: 0xFFFFFFFF, part: p.part_out, on_accent: p.bubble_out_bg }
+            Inks { text: p.text_primary, second: p.meta_out, accent: 0xFFFFFFFF, part: p.part_out, fill: 0xFFFFFFFF, on_fill: p.bubble_out_bg }
         }
-        (true, false) => {
-            Inks { text: p.text_primary, second: p.meta_out, accent: p.accent, part: p.part_out, on_accent: 0xFFFFFFFF }
-        }
-        _ => Inks { text: p.text_primary, second: p.meta_in, accent: p.accent, part: p.part_in, on_accent: 0xFFFFFFFF },
+        (true, false) => Inks { text: p.text_primary, second: p.meta_out, accent, part: p.part_out, fill: p.accent_fill, on_fill: p.text_on_accent },
+        _ => Inks { text: p.text_primary, second: p.meta_in, accent, part: p.part_in, fill: p.accent_fill, on_fill: p.text_on_accent },
     }
 }
 
@@ -99,7 +103,7 @@ pub fn VisualPart(message: MessageRef, width: f64, height: f64, corners: Corners
     let shown = use_signal(|| false);
     let client = client();
     let origin = Some((message.peer, message.id));
-    let (auto, auto_mb) = client.settings.with(|settings| (settings.load_photos, settings.load_files_mb));
+    let (auto, moving) = client.settings.with(|settings| (settings.load_photos, settings.play_gifs));
     let (picture, video, spoiler, label) = match &message.media {
         Some(Media::Photo(photo)) => {
             // A small place takes the small file.
@@ -130,12 +134,36 @@ pub fn VisualPart(message: MessageRef, width: f64, height: f64, corners: Corners
     let progress = sending(&message).or_else(|| file.progress());
     let failed = matches!(file, FileState::Failed(_));
     let waiting = missing && matches!(file, FileState::Away | FileState::Failed(_));
-    let _ = auto_mb;
+    let round = video.as_ref().is_some_and(|video| video.kind == DocumentKind::Video { round: true });
+    let moves = video.as_ref().is_some_and(|video| {
+        (round || video.kind == DocumentKind::Gif) && video.file.size <= MOST_MOVING && moving && can_play()
+    }) && !covered
+        && message.state == SendState::Sent;
+    let mine = (message.peer, message.id);
+    let sounds = use_memo(move || ui().sounding.get() == Some(mine));
 
     let pressed = message.clone();
     let wanted = picture.clone();
+    // A message that is sent gets another number.
+    let node: NodeRef<Border> = use_hook(NodeRef::new);
+    let named = use_hook(|| Rc::new(std::cell::Cell::new(message.id)));
+    if named.replace(message.id) != message.id {
+        if let Some(node) = node.get() {
+            motion::lives(&node, crate::ui::home_of(&message));
+        }
+    }
+    let home = crate::ui::home_of(&message);
+    // It may come from the circle it was made in.
+    let fresh = round && message.outgoing;
     rsx! {
         Border {
+            node_ref(node),
+            with(move |picture| {
+                motion::lives(picture, home.clone());
+                if fresh {
+                    motion::lands(picture, crate::round::FLIGHT.into(), None);
+                }
+            }),
             width: width,
             height: height,
             corner_radius: corners,
@@ -153,6 +181,9 @@ pub fn VisualPart(message: MessageRef, width: f64, height: f64, corners: Corners
                 if let (true, Some(picture)) = (waiting, &wanted) {
                     return crate::common::client().load_file(&picture.file, origin);
                 }
+                if moves && round {
+                    return ui().sound(&pressed);
+                }
                 ui().view(&pressed);
             },
             Grid {
@@ -161,28 +192,85 @@ pub fn VisualPart(message: MessageRef, width: f64, height: f64, corners: Corners
                 } else {
                     Picture { source: tiny.clone(), fit: Fit::Cover, radius: corners }
                 }
+                if let Some(document) = video.clone().filter(|_| moves) {
+                    MovingPart { key: document.id, document, at: Some(mine) }
+                }
                 if covered {
                     TransferMark { progress: None, icon: icons::EYE }
                 } else if progress.is_some() && source_missing(missing, &message) {
                     TransferMark { progress, icon: icons::DOWN }
                 } else if waiting {
                     TransferMark { progress: None, icon: if failed { icons::REFRESH } else { icons::DOWN } }
-                } else if video.is_some() {
+                } else if video.is_some() && !moves {
                     TransferMark { progress: None, icon: icons::PLAY, size: if width < 130.0 { 36.0 } else { 52.0 } }
                 }
                 if !label.is_empty() {
                     Border {
-                        horizontal_alignment: HorizontalAlignment::Left,
-                        vertical_alignment: VerticalAlignment::Top,
-                        margin: 7.0,
+                        horizontal_alignment: if round { HorizontalAlignment::Center } else { HorizontalAlignment::Left },
+                        vertical_alignment: if round { VerticalAlignment::Bottom } else { VerticalAlignment::Top },
+                        margin: if round { 12.0 } else { 7.0 },
                         padding: (6.0, 2.0),
                         corner_radius: 9.0,
                         background: color(0x80000000),
                         is_hit_test_visible: false,
-                        { strong(label, Font::SMALL, 0xFFFFFFFF) }
+                        StackPanel {
+                            orientation: Orientation::Horizontal,
+                            spacing: 4.0,
+                            { strong(label, Font::SMALL, 0xFFFFFFFF) }
+                            if moves && round {
+                                Icon { path: if sounds.get() { icons::SPEAKER } else { icons::MUTED }, size: 11.0, color: 0xFFFFFFFF }
+                            }
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+/// The largest file that is loaded to play in the chat by itself.
+const MOST_MOVING: i64 = 12 * 1024 * 1024;
+
+/// The kind of a video. Its sender wrote it down, and may have written anything.
+pub fn video_kind(document: &Document) -> &str {
+    if document.mime.starts_with("video/") { &document.mime } else { "video/mp4" }
+}
+
+/// A GIF or a video message that plays where it stands, without a sound, once its file is here.
+#[component]
+pub fn MovingPart(document: Document, at: Option<(PeerId, MessageId)>) -> Element {
+    let client = client();
+    client.load_file(&document.file, at);
+    let file = client.file(&document.file);
+    let address = signal(None::<FileAddress>);
+    effect(move || {
+        if file.with(|state| state.blob().is_some()) && address.with_untracked(Option::is_none) {
+            address.set(FileAddress::of_document(&document, video_kind(&document)));
+        }
+    });
+    let (paused, loud) = (signal(false), signal(false));
+    effect(move || {
+        let ui = ui();
+        paused.set_if_changed(ui.viewing.with(Option::is_some) || ui.story.with(Option::is_some));
+        loud.set_if_changed(at.is_some() && ui.sounding.get() == at);
+    });
+    // It came to its end with sound.
+    effect(move || {
+        if !loud.get() && at.is_some() && ui().sounding.get_untracked() == at {
+            ui().sounding.set(None);
+        }
+    });
+    on_cleanup(move || {
+        if at.is_some() && ui().sounding.get_untracked() == at {
+            ui().sounding.set(None);
+        }
+    });
+    rsx! {
+        Decorator {
+            { dynamic(move || match address.get() {
+                Some(address) => rsx! { VideoView { address, look: VideoLook::Loop, paused, loud } },
+                None => border().is_visible(false).into_element(),
+            }) }
         }
     }
 }
@@ -285,6 +373,13 @@ pub fn AlbumPart(messages: Vec<MessageRef>, width: f64, radius: f64) -> Element 
     stack_panel().spacing(2.0).children(in_order(out)).into_element()
 }
 
+/// What makes a sticker move.
+#[derive(Clone)]
+enum Motion {
+    Drawn(Rc<Animation>),
+    Film(FileAddress),
+}
+
 /// How long a sticker stays before it moves: those that are scrolled past do not.
 const STICKER_WAIT: Duration = Duration::from_millis(120);
 
@@ -294,20 +389,28 @@ const STICKER_WAIT: Duration = Duration::from_millis(120);
 pub fn StickerPart(document: Document, #[prop(default = 176.0)] size: f64, #[prop(default = false)] moving: bool) -> Element {
     let client = client();
     let p = theme().palette();
-    let ready = use_signal(|| None::<Rc<Animation>>);
-    let moves = moving
-        && matches!(document.kind, DocumentKind::Sticker { format: StickerFormat::Animated, .. })
-        && client.settings.with(|settings| settings.move_stickers);
-    let animation = moves.then(|| {
+    let ready = use_signal(|| None::<Motion>);
+    let can_move = match document.kind {
+        DocumentKind::Sticker { format: StickerFormat::Animated, .. } => true,
+        DocumentKind::Sticker { format: StickerFormat::Video, .. } => can_play_clear(),
+        _ => false,
+    };
+    let moves = moving && can_move && client.settings.with(|settings| settings.move_stickers);
+    let motion = moves.then(|| {
         client.load_file(&document.file, None);
         client.file(&document.file).with(|state| state.blob().cloned())
     });
-    use_effect_with(animation.flatten(), move |file: &Option<Blob>| {
+    let film = matches!(document.kind, DocumentKind::Sticker { format: StickerFormat::Video, .. }).then(|| document.clone());
+    use_effect_with(motion.flatten(), move |file: &Option<Blob>| {
         ready.set(None);
         let Some(file) = file.clone() else { return };
+        let film = film.clone();
         after(STICKER_WAIT, move || {
             if ready.is_alive() {
-                ready.set(ferrogram_controls::moving::animation(&file));
+                ready.set(match &film {
+                    Some(film) => FileAddress::of_document(film, video_kind(film)).map(Motion::Film),
+                    None => ferrogram_controls::moving::animation(&file).map(Motion::Drawn),
+                });
             }
         });
     });
@@ -338,8 +441,10 @@ pub fn StickerPart(document: Document, #[prop(default = 176.0)] size: f64, #[pro
             height: h,
             horizontal_alignment: HorizontalAlignment::Center,
             vertical_alignment: VerticalAlignment::Center,
-            if let Some(animation) = ready.get() {
+            if let Some(Motion::Drawn(animation)) = ready.get() {
                 Moving { animation }
+            } else if let Some(Motion::Film(address)) = ready.get() {
+                VideoView { address, look: VideoLook::Loop, small: source.or(tiny.clone()) }
             } else if empty {
                 { line(emoji, size * 0.3, with_alpha(p.text_primary, 0x80)).horizontal_alignment(HorizontalAlignment::Center) }
             } else {
@@ -475,14 +580,14 @@ pub fn FilePart(message: MessageRef, document: Document, outgoing: bool, #[prop(
                 if has_thumb {
                     Grid {
                         width: 52.0,
-                        height: 52.0,
+                        height: room(52.0, &[Font::BODY, Font::CAPTION]),
                         Picture { source: thumb, radius: Corners::uniform(Radius::CONTROL) }
                         if progress.is_some() || !matches!(state, FileState::Ready(_)) {
                             TransferMark { progress, icon, size: 34.0 }
                         }
                     }
                 } else {
-                    TransferMark { progress, icon, size: 44.0, surface: i.accent, ink: i.on_accent }
+                    TransferMark { progress, icon, size: 44.0, surface: i.fill, ink: i.on_fill }
                 }
                 StackPanel {
                     Grid.column: 1,
@@ -612,9 +717,10 @@ pub fn SoundPart(message: MessageRef, document: Document, outgoing: bool, #[prop
         },
         _ => border().into_element(),
     };
-    rsx! {
+    let can_write_out = matches!(document.kind, DocumentKind::Voice { .. }) && client.can_write_out(&message);
+    let player = rsx! {
         Grid {
-            column_definitions: "Auto,*",
+            column_definitions: "Auto,*,Auto",
             margin: (2.0, 4.0),
             min_width: most.min(220.0),
             Button {
@@ -624,10 +730,71 @@ pub fn SoundPart(message: MessageRef, document: Document, outgoing: bool, #[prop
                 min_width: 0.0,
                 corner_radius: 22.0,
                 ToolTip.tip: if active { "Pause" } else { "Play" },
+                AutomationProperties.name: if active { "Pause" } else { "Play" },
                 on_click: move |_| ui().play(&pressed),
-                TransferMark { progress, icon, size: 44.0, surface: i.accent, ink: i.on_accent }
+                TransferMark { progress, icon, size: 44.0, surface: i.fill, ink: i.on_fill }
             }
             Decorator { Grid.column: 1, margin: (12.0, 0.0, 4.0, 0.0), vertical_alignment: VerticalAlignment::Center, { body } }
+            if can_write_out {
+                Decorator { Grid.column: 2, margin: (4.0, 0.0, 0.0, 0.0), vertical_alignment: VerticalAlignment::Top, WriteOut { message: message.clone(), ink: i.accent, surface: i.part } }
+            }
+        }
+    };
+    if !can_write_out {
+        return player;
+    }
+    rsx! {
+        StackPanel {
+            { player }
+            SpokenText { message: message.clone(), ink: i.text, quiet: i.second }
+        }
+    }
+}
+
+/// The button that shows a voice message as text, and hides the text again.
+#[component(rerender)]
+fn WriteOut(message: MessageRef, ink: u32, surface: u32) -> Element {
+    let (peer, id) = (message.peer, message.id);
+    let now = client().read(Part::TRANSLATIONS, |store| store.spoken.get(&(peer, id)).map(|spoken| (spoken.shown, spoken.pending)));
+    let (shown, pending) = now.unwrap_or_default();
+    let tip = if shown { "Hide the text" } else { "Show as text" };
+    rsx! {
+        Button {
+            class: "veil",
+            width: 30.0,
+            height: 26.0,
+            min_width: 0.0,
+            corner_radius: Radius::CONTROL,
+            background: color(surface),
+            ToolTip.tip: tip,
+            AutomationProperties.name: tip,
+            on_click: move |_| client().write_out(peer, id, !shown),
+            if shown && pending {
+                Spinner { size: 14.0, tint: ink }
+            } else {
+                Icon { path: if shown { icons::UP } else { icons::WORDS }, size: 16.0, color: ink }
+            }
+        }
+    }
+}
+
+/// What is said in a message, below it.
+#[component(rerender)]
+pub fn SpokenText(message: MessageRef, ink: u32, quiet: u32) -> Element {
+    let (peer, id) = (message.peer, message.id);
+    let spoken = client().read(Part::TRANSLATIONS, |store| store.spoken.get(&(peer, id)).cloned()).filter(|spoken| spoken.shown);
+    let Some(spoken) = spoken else { return border().is_visible(false).into_element() };
+    let (text, ink) = match (spoken.text.is_empty(), spoken.pending) {
+        (true, true) => ("Listening...".to_string(), quiet),
+        (true, false) => ("Nobody speaks in this message.".to_string(), quiet),
+        (false, true) => (format!("{} ...", spoken.text), ink),
+        (false, false) => (spoken.text, ink),
+    };
+    rsx! {
+        Decorator {
+            margin: (2.0, 4.0, 2.0, 2.0),
+            with(|text| motion::arrives(text, Way::Drop)),
+            { words(text, Font::BODY, ink) }
         }
     }
 }
@@ -872,9 +1039,11 @@ pub fn WebPagePart(message: MessageRef, page: WebPage, outgoing: bool, most: f64
         picture => (None, picture),
     };
     let inner = (most - 24.0).clamp(160.0, 400.0);
-    let url = page.url.clone();
+    let (url, title, article) = (page.url.clone(), page.title.clone(), page.article);
     let has_beside = beside.is_some();
-    rsx! {
+    let open = act(move || if article { ui().open_article(&url, &title) } else { ui().follow(&url) });
+    let again = open.clone();
+    let card = rsx! {
         Button {
             class: "veil",
             corner_radius: Radius::MICRO + 2.0,
@@ -882,7 +1051,7 @@ pub fn WebPagePart(message: MessageRef, page: WebPage, outgoing: bool, most: f64
             horizontal_alignment: HorizontalAlignment::Stretch,
             horizontal_content_alignment: HorizontalAlignment::Stretch,
             ToolTip.tip: page.display_url.clone(),
-            on_click: move |_| ui().follow(&url),
+            on_click: move |_| open(),
             Border {
                 background: color(i.part),
                 border_brush: color(i.accent),
@@ -912,7 +1081,7 @@ pub fn WebPagePart(message: MessageRef, page: WebPage, outgoing: bool, most: f64
                         Border {
                             Grid.column: 1,
                             width: 62.0,
-                            height: 62.0,
+                            height: room(62.0, &[Font::CAPTION, Font::CAPTION, Font::CAPTION]),
                             margin: (10.0, 2.0, 0.0, 0.0),
                             vertical_alignment: VerticalAlignment::Top,
                             Picture { source, small: tiny, radius: Corners::uniform(Radius::MICRO + 2.0) }
@@ -929,6 +1098,56 @@ pub fn WebPagePart(message: MessageRef, page: WebPage, outgoing: bool, most: f64
                             Picture { source, small: tiny, radius: Corners::uniform(Radius::MICRO + 2.0) }
                         }
                     }
+                }
+            }
+        }
+    };
+    if !article {
+        return card;
+    }
+    rsx! {
+        StackPanel {
+            spacing: 4.0,
+            { card }
+            PartButton { text: "Instant View", icon: icons::QUICK, outgoing, press: again }
+        }
+    }
+}
+
+/// A game of a bot, with its picture.
+#[component(rerender)]
+fn GamePart(message: MessageRef, title: String, text: String, photo: Option<Photo>, outgoing: bool, most: f64) -> Element {
+    let i = inks(theme(), outgoing);
+    let client = client();
+    let picture = photo.as_ref().map(|photo| {
+        client.load_file(&photo.preview.file, Some((message.peer, message.id)));
+        let state = client.file(&photo.preview.file).get();
+        let tiny = photo.preview.tiny.as_ref().map(|tiny| PictureKey::new(tiny, 0));
+        let (width, height) = picture_size(photo.preview.width, photo.preview.height, (most - 12.0).clamp(160.0, 340.0));
+        (state.blob().map(|blob| PictureKey::new(blob, 800)), tiny, width, height)
+    });
+    // The bot puts the button to play below its message, and somebody who shares it may have none.
+    let alone = message.keyboard.is_none();
+    rsx! {
+        StackPanel {
+            spacing: 3.0,
+            margin: (2.0, 4.0),
+            if let Some((source, tiny, width, height)) = picture {
+                Border {
+                    width: width,
+                    height: height,
+                    margin: (0.0, 0.0, 0.0, 5.0),
+                    background: color(i.part),
+                    corner_radius: Radius::CONTROL,
+                    Picture { source, small: tiny, radius: Corners::uniform(Radius::CONTROL) }
+                }
+            }
+            { words(title, Font::BODY, i.text).font_weight(FontWeight::SemiBold) }
+            { words(text.clone(), Font::BODY - 0.5, i.text).is_visible(!text.is_empty()) }
+            if alone {
+                Border {
+                    margin: (0.0, 5.0, 0.0, 0.0),
+                    PartButton { text: "Play", icon: icons::PLAY, outgoing, press: act(move || crate::mini_app::play(&message)) }
                 }
             }
         }
@@ -965,8 +1184,8 @@ pub fn InfoPart(
                         width: 46.0,
                         height: 46.0,
                         corner_radius: 23.0,
-                        background: color(i.accent),
-                        Icon { path: icon, size: 23.0, color: i.on_accent }
+                        background: color(i.fill),
+                        Icon { path: icon, size: 23.0, color: i.on_fill }
                     }
                 }
                 StackPanel {
@@ -975,7 +1194,9 @@ pub fn InfoPart(
                     margin: (12.0, 0.0, 4.0, 0.0),
                     vertical_alignment: VerticalAlignment::Center,
                     { words(title, Font::BODY, i.text).font_weight(FontWeight::SemiBold) }
-                    { words(text, Font::CAPTION, i.second) }
+                    if !text.is_empty() {
+                        { words(text, Font::CAPTION, i.second) }
+                    }
                 }
             }
             if let Some(press) = press {
@@ -987,7 +1208,7 @@ pub fn InfoPart(
 
 /// A button inside a message, as wide as the message.
 #[component(rerender)]
-pub fn PartButton(text: String, outgoing: bool, press: Act) -> Element {
+pub fn PartButton(text: String, outgoing: bool, press: Act, #[prop(default = "")] icon: &'static str) -> Element {
     let i = inks(theme(), outgoing);
     rsx! {
         Button {
@@ -1000,10 +1221,23 @@ pub fn PartButton(text: String, outgoing: bool, press: Act) -> Element {
                 background: color(i.part),
                 corner_radius: Radius::CONTROL,
                 padding: (14.0, 8.0),
-                { strong(text, Font::BODY, i.accent).horizontal_alignment(HorizontalAlignment::Center) }
+                StackPanel {
+                    orientation: Orientation::Horizontal,
+                    horizontal_alignment: HorizontalAlignment::Center,
+                    spacing: 6.0,
+                    if !icon.is_empty() {
+                        Icon { path: icon, size: 16.0, color: i.accent }
+                    }
+                    { strong(text, Font::BODY, i.accent) }
+                }
             }
         }
     }
+}
+
+/// The address of a place on a map.
+pub fn map_of(latitude: f64, longitude: f64) -> String {
+    format!("https://www.openstreetmap.org/?mlat={latitude}&mlon={longitude}#map=16/{latitude}/{longitude}")
 }
 
 /// The part of a message that is not text, and whether it is drawn without a bubble.
@@ -1037,7 +1271,25 @@ pub fn MediaPart(message: MessageRef, most: f64, corners: Corners) -> Element {
         Some(Media::Document(document)) => match &document.kind {
             DocumentKind::Video { round: true } => {
                 let size = most.min(220.0);
-                rsx! { VisualPart { message: message.clone(), width: size, height: size, corners: Corners::uniform(size / 2.0) } }
+                let p = theme().palette();
+                let (peer, id) = (message.peer, message.id);
+                let side = if outgoing { HorizontalAlignment::Right } else { HorizontalAlignment::Left };
+                let written = client().read(Part::TRANSLATIONS, |store| store.spoken.get(&(peer, id)).is_some_and(|spoken| spoken.shown));
+                rsx! {
+                    StackPanel {
+                        spacing: 6.0,
+                        Decorator { horizontal_alignment: side, VisualPart { message: message.clone(), width: size, height: size, corners: Corners::uniform(size / 2.0) } }
+                        Border {
+                            is_visible: written,
+                            horizontal_alignment: side,
+                            max_width: most.min(320.0),
+                            padding: (9.0, 3.0, 9.0, 5.0),
+                            corner_radius: 14.0,
+                            background: color(if outgoing { p.bubble_out_bg } else { p.bubble_in_bg }),
+                            SpokenText { message: message.clone(), ink: p.text_primary, quiet: p.text_secondary }
+                        }
+                    }
+                }
             }
             DocumentKind::Video { .. } | DocumentKind::Gif => {
                 let (width, height) = match (document.width, document.height) {
@@ -1082,7 +1334,7 @@ pub fn MediaPart(message: MessageRef, most: f64, corners: Corners) -> Element {
             };
             let place = format!("{latitude:.5}, {longitude:.5}");
             let text = if address.is_empty() { place } else { format!("{address}\n{place}") };
-            let url = format!("https://www.openstreetmap.org/?mlat={latitude}&mlon={longitude}#map=16/{latitude}/{longitude}");
+            let url = map_of(latitude, longitude);
             let action = Some(("Open map".to_string(), act(move || host().open_url(&url))));
             rsx! { InfoPart { icon: icons::PLACE, title, text, outgoing, most, action } }
         }
@@ -1107,14 +1359,16 @@ pub fn MediaPart(message: MessageRef, most: f64, corners: Corners) -> Element {
             let text = format!("{description}\n{amount}").trim().to_string();
             rsx! { InfoPart { icon: icons::GIFT, title, text, outgoing, most } }
         }
-        Some(Media::Game { title, description, .. }) => {
-            rsx! { InfoPart { icon: icons::PLAY, title, text: description, outgoing, most } }
+        Some(Media::Game { title, description, photo }) => {
+            rsx! { GamePart { message: message.clone(), title, text: description, photo, outgoing, most } }
         }
-        Some(Media::Story { peer, .. }) => {
+        Some(Media::Story { peer, id }) => {
             let name = client().chat_title(peer);
-            let action = Some(("View stories".to_string(), act(move || ui().story.set(Some((peer, 0))))));
+            let action = Some(("View story".to_string(), act(move || ui().open_shared_story(peer, id))));
             rsx! { InfoPart { icon: icons::EYE, title: "Story", text: name, outgoing, most, action } }
         }
+        Some(Media::Passing { lasts, .. }) => rsx! { PassingPart { message: message.clone(), lasts, most } },
+        Some(Media::Gone(what)) => rsx! { InfoPart { icon: icons::CLOCK, title: what, text: String::new(), outgoing, most } },
         Some(Media::Unsupported(what)) => {
             rsx! { InfoPart { icon: icons::INFO, title: what, text: "This message is not supported yet.", outgoing, most } }
         }

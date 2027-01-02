@@ -9,46 +9,74 @@
 mod account_settings;
 mod accounts;
 mod actions;
+mod articles;
+mod backdrops;
 mod bots;
 mod chat_actions;
 pub mod convert;
 mod custom_emoji;
+mod effects;
 mod demo;
+mod export;
+mod folder_links;
+mod global_privacy;
 mod files;
 mod group_settings;
 pub mod host;
 mod invites;
+mod links;
 mod login;
+mod menu_apps;
 pub mod net;
+mod notify;
+mod passcode;
+mod passing;
 mod password;
 mod peer_actions;
+mod peer_bar;
 mod reading;
+mod saved;
 mod settings;
+mod shelf;
+mod similar;
+mod spoken;
+mod sponsored;
+mod stats;
 mod stories;
 mod tasks;
 #[cfg(test)]
 mod tests;
 mod updates;
+mod web_apps;
 
 pub use accounts::{Account, Accounts, MOST_ACCOUNTS};
 pub use actions::{upload_key, MediaKind, SearchResult, SendOptions};
+pub use articles::ArticleState;
+pub use export::{Export, ExportStep};
 pub use files::{FileState, Files};
 pub use group_settings::GroupSwitch;
 pub use invites::InviteRules;
 pub use login::{CodeKind, LoginState, LoginStep};
 pub use net::LinkState;
+pub use notify::{Banner, Permission, Target, MOST_TONES, TONE_BYTES, TONE_SECONDS};
+pub use passcode::{LOCK_AFTER, SHORTEST_PASSCODE};
 pub use password::PasswordState;
-pub use peer_actions::{Invite, LinkTarget};
+pub use links::{AppPage, BotGuest, LinkTarget, Within};
+pub use peer_actions::Invite;
 pub use reading::{Unseen, LANGUAGES};
-pub use settings::{PanelPlace, Settings, ThemeChoice};
+pub use folder_links::FolderInvite;
+pub use saved::TAG_NAME;
+pub use settings::{Contrast, Motion, PanelPlace, Settings, ThemeChoice};
+pub use sponsored::ReportStep;
 pub use stories::StoryViewer;
 pub use tasks::{MOST_TASKS, TASK_LENGTH};
+pub use web_apps::{WebApp, WebAppDoor, WebAppPage};
 
 use ferrogram_core::{time, MessageId, PeerId, Store, ThreadKey};
 use ferrogram_mtproto::{MtProtoSession, RpcError, Tl, TlValue};
 use ferroui_base::ferro_thread_local;
 use ferroui_view::{signal, Owner, Signal};
-use host::{after, host};
+use host::after;
 use net::{Net, NetEvent};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -65,7 +93,7 @@ impl Part {
     pub const MESSAGES: Part = Part(2);
     /// The account: folders, contacts, sessions, stickers, stories.
     pub const ACCOUNT: Part = Part(4);
-    /// The messages that are shown in another language.
+    /// The messages that are shown in another language, and the voice messages that are shown as text.
     pub const TRANSLATIONS: Part = Part(8);
     pub const ALL: Part = Part(15);
 
@@ -113,6 +141,7 @@ pub struct Client {
     pub minute: Signal<i64>,
     pub files: Files,
     emoji: custom_emoji::CustomEmoji,
+    notifier: notify::Notifier,
     position: RefCell<updates::Position>,
     /// The chat the user is looking at, which needs no notifications.
     active: Cell<Option<ThreadKey>>,
@@ -123,7 +152,24 @@ pub struct Client {
     notices: Cell<u64>,
     code_hash: RefCell<String>,
     asked: RefCell<std::collections::HashSet<String>>,
+    /// New messages whose effect has not been seen.
+    waiting_effects: RefCell<std::collections::HashSet<(PeerId, MessageId)>>,
     typing_sent: Cell<i64>,
+    /// The page of a bot whose answer the server took last.
+    answered: Signal<Option<i64>>,
+    /// A chat that is written down.
+    pub export: Signal<Option<Export>>,
+    export_job: RefCell<Option<Rc<export::Job>>>,
+    /// What passes and was opened here, with the time when it is gone. What is opened once has none.
+    opened: RefCell<std::collections::HashMap<(PeerId, MessageId), i64>>,
+    articles: RefCell<std::collections::HashMap<String, Signal<ArticleState>>>,
+    /// The minutes until the application locks itself, when it has a passcode.
+    passcode: Signal<Option<u32>>,
+    locked: Signal<bool>,
+    touched_at: Cell<i64>,
+    /// How many wrong passcodes were tried, and when the next may be.
+    tries: Cell<u32>,
+    try_at: Cell<i64>,
 }
 
 ferro_thread_local! {
@@ -162,6 +208,7 @@ impl Client {
                 minute: signal(time::now()),
                 files: Files::new(owner.clone()),
                 emoji: custom_emoji::CustomEmoji::new(owner.clone()),
+                notifier: notify::Notifier::new(),
                 position: RefCell::default(),
                 active: Cell::new(None),
                 watch_at: Cell::new(0),
@@ -170,7 +217,18 @@ impl Client {
                 notices: Cell::new(0),
                 code_hash: RefCell::default(),
                 asked: RefCell::default(),
+                waiting_effects: RefCell::default(),
                 typing_sent: Cell::new(0),
+                answered: signal(None),
+                export: signal(None),
+                export_job: RefCell::default(),
+                opened: RefCell::default(),
+                articles: RefCell::default(),
+                passcode: signal(None),
+                locked: signal(false),
+                touched_at: Cell::new(time::now()),
+                tries: Cell::new(0),
+                try_at: Cell::new(0),
             })
         });
         let weak = client.weak.clone();
@@ -189,9 +247,18 @@ impl Client {
     /// Starts the clock, and the account that was signed in before.
     pub fn start(&self) {
         self.tick_later();
-        if self.is_demo() {
-            return;
+        self.start_notifications();
+        self.refresh_lock();
+        if passcode::is_sealed() {
+            // The accounts are read when the passcode is known.
+            self.locked.set(true);
+        } else if !self.is_demo() {
+            self.open_account();
         }
+    }
+
+    /// Goes on with the account whose session was read, or to the sign-in.
+    fn open_account(&self) {
         if self.net.session.borrow().authorized {
             self.start_live();
         } else {
@@ -216,6 +283,7 @@ impl Client {
         ferroui_view::batch(|| {
             self.net.tick();
             self.login_tick(now);
+            self.lock_when_left(now);
             self.watch_open(second);
             if self.store.borrow_mut().expire(now) {
                 self.touch(Part::CHATS);
@@ -234,6 +302,9 @@ impl Client {
             if parts.has(Part(1 << index)) {
                 signal.update(|count| *count += 1);
             }
+        }
+        if parts.has(Part::CHATS.and(Part::ACCOUNT)) {
+            self.drop_read();
         }
     }
 
@@ -274,15 +345,22 @@ impl Client {
     /// Changes the settings of the device and keeps them.
     pub fn set(&self, change: impl FnOnce(&mut Settings)) {
         let mut settings = self.settings.get_untracked();
+        let badge = |settings: &Settings| (settings.badge, settings.badge_muted, settings.badge_chats);
+        let before = badge(&settings);
         change(&mut settings);
         settings.save();
+        let counts = badge(&settings) != before;
         self.settings.set_if_changed(settings);
+        if counts {
+            self.publish_unread();
+        }
     }
 
     /// The chat the user is looking at.
     pub fn set_active(&self, key: Option<ThreadKey>) {
         if self.active.replace(key) != key {
             self.watch_at.set(self.seconds.get() + 3);
+            self.sees_chat();
         }
     }
 
@@ -290,7 +368,7 @@ impl Client {
     /// is open, it is asked for news as often as the server allows.
     fn watch_open(&self, second: u32) {
         let Some(key) = self.active.get().filter(|key| key.peer.is_channel()) else { return };
-        if second < self.watch_at.get() || !self.is_live() || !host().is_visible() {
+        if second < self.watch_at.get() || !self.is_live() || !self.is_seen() {
             return;
         }
         let left = self.store.borrow().chats.get(&key.peer).is_some_and(|chat| chat.left);
@@ -388,6 +466,8 @@ impl Client {
     /// Drops everything about the account and shows the sign-in.
     pub(crate) fn forget_account(&self) {
         self.net.shut_down();
+        self.forget_notifications();
+        self.forget_web_apps();
         {
             let mut session = self.net.session.borrow_mut();
             let (api_id, api_hash, dc) = (session.api_id, session.api_hash.clone(), session.active_dc);
@@ -401,8 +481,9 @@ impl Client {
 
     /// Clears what was loaded for an account, and lets the interface close what it shows of it.
     fn leave_account(&self) {
+        self.leave_notifications();
         self.reset_store();
-        host().set_unread(0);
+        self.publish_unread();
         self.mode.set_if_changed(Mode::Login);
     }
 
@@ -410,14 +491,13 @@ impl Client {
         self.change(Part::ALL, Store::clear);
         *self.position.borrow_mut() = Default::default();
         self.asked.borrow_mut().clear();
+        self.waiting_effects.borrow_mut().clear();
+        self.opened.borrow_mut().clear();
+        self.articles.borrow_mut().clear();
+        self.stop_export();
         self.files.clear();
         self.emoji.clear();
         self.active.set(None);
-    }
-
-    /// The unread messages of the account, for the title of the window.
-    pub(crate) fn publish_unread(&self) {
-        host().set_unread(self.store.borrow().total_unread(time::now()));
     }
 
     /// A message by its place, wherever it is loaded.
@@ -499,6 +579,7 @@ pub fn explain(error: &RpcError) -> String {
         "TRANSLATE_REQ_QUOTA_EXCEEDED" => "Too many translations. Try again later.",
         "TRANSLATIONS_DISABLED" | "TO_LANG_INVALID" => "Telegram cannot translate to this language.",
         "TRANSLATE_REQ_FAILED" | "INPUT_TEXT_EMPTY" => "This message could not be translated.",
+        "TRANSCRIPTION_FAILED" | "MSG_VOICE_MISSING" => "Telegram could not write this message out.",
         "NEW_SETTINGS_INVALID" | "NEW_SALT_INVALID" => "This password cannot be used.",
         "EMAIL_INVALID" => "This is not a valid e-mail address.",
         "EMAIL_HASH_EXPIRED" => "The code has expired. Start again.",

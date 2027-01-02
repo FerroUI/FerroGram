@@ -95,6 +95,9 @@ pub struct Net {
     pub session: RefCell<MtProtoSession>,
     links: RefCell<HashMap<i32, Link>>,
     calls: RefCell<HashMap<u64, Call>>,
+    /// What was asked, for the tests.
+    #[cfg(test)]
+    asked: RefCell<Vec<ferrogram_mtproto::TlObject>>,
     next: Cell<u64>,
     listener: RefCell<Option<Rc<dyn Fn(NetEvent)>>>,
     state: Cell<LinkState>,
@@ -115,6 +118,8 @@ impl Net {
             session: RefCell::new(session),
             links: RefCell::new(HashMap::new()),
             calls: RefCell::new(HashMap::new()),
+            #[cfg(test)]
+            asked: RefCell::default(),
             next: Cell::new(1),
             listener: RefCell::new(None),
             state: Cell::new(LinkState::Offline),
@@ -125,8 +130,13 @@ impl Net {
     }
 
     pub fn load_session(slot: u32) -> Option<MtProtoSession> {
-        let json = host().load(&session_key(slot))?;
+        let json = crate::passcode::kept(&session_key(slot))?;
         serde_json::from_str(&json).ok().filter(|session: &MtProtoSession| (1..=5).contains(&session.active_dc))
+    }
+
+    /// Where the session of an account is kept.
+    pub(crate) fn session_name(slot: u32) -> String {
+        session_key(slot)
     }
 
     pub fn forget_session(slot: u32) {
@@ -151,7 +161,7 @@ impl Net {
 
     pub fn save_session(&self) {
         if let Ok(json) = serde_json::to_string(&*self.session.borrow()) {
-            host().save(&session_key(self.slot.get()), &json);
+            crate::passcode::keep(&session_key(self.slot.get()), &json);
         }
     }
 
@@ -219,6 +229,8 @@ impl Net {
                 return;
             }
         };
+        #[cfg(test)]
+        self.asked.borrow_mut().push(query.into_object());
         let id = self.next_id();
         self.calls
             .borrow_mut()
@@ -747,6 +759,12 @@ impl Net {
             Ok(value) => self.finish(id, Ok(value)),
             Err(error) => self.answered(self.main_dc(), id, Err(error)),
         }
+    }
+
+    /// The last call of a function, with its arguments.
+    #[cfg(test)]
+    pub(crate) fn asked(&self, name: &str) -> ferrogram_mtproto::TlObject {
+        self.asked.borrow().iter().rev().find(|call| call.name == name).unwrap_or_else(|| panic!("{name} was not called")).clone()
     }
 
     /// The names of the calls that are not answered, for the diagnostics and tests.

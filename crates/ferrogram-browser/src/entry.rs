@@ -1,8 +1,8 @@
 //! The start of the application and what the page and the checks may ask it.
 
-use crate::host;
+use crate::{camera, host};
 use ferrodock::settings::DockSettings;
-use ferrogram_app::{configure_ferrogram_fonts, tour, FerroGramApp};
+use ferrogram_app::{configure_ferrogram_fonts, configure_sight, tour, FerroGramApp};
 use ferrogram_client::{client, ThemeChoice};
 use ferrogram_controls::device_fonts;
 use ferroui_base::logging::LogEventLevel;
@@ -13,9 +13,12 @@ use ferroui_browser::rendering::RenderStatistics;
 use ferroui_browser::{BrowserPlatformOptions, BrowserRenderer, BrowserRenderingMode, BrowserWindowFallbackPolicy};
 use ferroui_controls::AppBuilder;
 use ferroui_fonts_inter::AppBuilderExtension;
+use ferroui_media_browser::{BrowserTextureImporter, WebGlFrameProducer};
+use ferroui_media_video_browser::BrowserVideoProvider;
 use ferroui_platform_integration::browser::{register_progpu_renderer, BrowserAppBuilder};
 use ferroui_progpu_integration::ProGpuApplicationExtensions;
 use std::collections::HashMap;
+use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 
 /// Prepares the scanner of the code previews.
@@ -46,6 +49,8 @@ fn platform_options(mode: Option<&String>) -> BrowserPlatformOptions {
         },
         enable_browser_windows: true,
         browser_window_fallback: BrowserWindowFallbackPolicy::InPageOverlay,
+        // It takes the clicks on notifications, also after the page is closed.
+        register_ferro_service_worker: true,
         ..BrowserPlatformOptions::default()
     }
 }
@@ -55,6 +60,18 @@ pub fn run_main(address: &str) {
     let given = parameters(address);
     host::install();
     device_fonts::install(host::drawer());
+    // The way back of the browser closes what is open, and leaves the page when nothing is.
+    ferroui_browser::interop::navigation_helper::add_back_handler();
+    ferrogram_app::player::set_decoders(|interop, budget| {
+        let frames = WebGlFrameProducer::from_interop(interop, budget)?;
+        Ok((Rc::new(BrowserVideoProvider { frames }), Rc::new(BrowserTextureImporter)))
+    });
+    if camera::can_film() {
+        ferrogram_app::round::set_cameras(|interop, budget| {
+            let frames = WebGlFrameProducer::from_interop(interop, budget)?;
+            Ok((Rc::new(camera::PageCamera { frames }), Rc::new(BrowserTextureImporter)))
+        });
+    }
     register_progpu_renderer(|builder| {
         builder.use_progpu().use_text_shaping_subsystem(
             || {
@@ -76,15 +93,30 @@ pub fn run_main(address: &str) {
         client().open_demo();
     }
     DockSettings::set_use_managed_windows(true);
-    configure_ferrogram_fonts(AppBuilder::configure::<FerroGramApp>().with_inter_font())
+    let builder = configure_ferrogram_fonts(AppBuilder::configure::<FerroGramApp>().with_inter_font())
         .log_to_text_writer(std::io::stdout(), LogEventLevel::Error, &[])
-        .start_browser_app_with_classic_desktop_lifetime("out", &[], Some(platform_options(given.get("renderingmode"))));
+        .use_platform_app_notifications()
+        .use_platform_badge_notifications()
+        .with_accessibility_settings();
+    configure_sight(builder).start_browser_app_with_classic_desktop_lifetime("out", &[], Some(platform_options(given.get("renderingmode"))));
 }
 
 /// Goes to a place of the interface, for the checks.
 #[wasm_bindgen(js_name = ferrogramGo)]
 pub fn go(place: &str) -> bool {
     tour::go(place)
+}
+
+/// The place of a text on the screen as JSON, or `null`, for the checks.
+#[wasm_bindgen(js_name = ferrogramPlace)]
+pub fn place(text: &str) -> String {
+    tour::place_of(text).map_or("null".into(), |(x, y)| format!("[{x:.1},{y:.1}]"))
+}
+
+/// The places of buttons without words and without a name, for the checks.
+#[wasm_bindgen(js_name = ferrogramNameless)]
+pub fn nameless() -> String {
+    tour::nameless()
 }
 
 /// What the interface shows, as JSON, for the checks.

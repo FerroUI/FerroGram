@@ -1,18 +1,23 @@
 //! The client against a server that is played by the test.
 
 use crate::host::{set_host, set_timer, Host};
-use crate::{Client, FileState, GroupSwitch, InviteRules, LoginStep, Mode, SendOptions, Unseen};
+use crate::{Client, FileState, GroupSwitch, InviteRules, LoginStep, Mode, SendOptions, Unseen, WebApp, WebAppDoor, WebAppPage};
 use ferrogram_core::*;
 use ferrogram_mtproto::{tl, MtProtoSession, RpcError, Tl, TlValue};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::time::Duration;
 
 #[derive(Default)]
-struct TestHost {
-    kept: RefCell<HashMap<String, String>>,
+pub(crate) struct TestHost {
+    pub kept: RefCell<HashMap<String, String>>,
     opened: RefCell<Vec<String>>,
+    /// The window is not in front.
+    pub away: Cell<bool>,
+    /// How often a sound was played.
+    pub played: Cell<usize>,
+    pub unread: Cell<i32>,
 }
 
 impl Host for TestHost {
@@ -29,33 +34,48 @@ impl Host for TestHost {
     fn open_url(&self, url: &str) {
         self.opened.borrow_mut().push(url.into());
     }
+    fn is_visible(&self) -> bool {
+        !self.away.get()
+    }
+    fn plays_tones(&self) -> bool {
+        true
+    }
+    fn play_tone(&self, _: Option<(Rc<[u8]>, &str)>) {
+        self.played.set(self.played.get() + 1);
+    }
+    fn set_unread(&self, count: i32) {
+        self.unread.set(count);
+    }
+    fn notice_address(&self, name: &str, mime: &str, _: &[u8]) -> Option<String> {
+        Some(format!("memory:{name}:{mime}"))
+    }
 }
 
 type Timers = Rc<RefCell<VecDeque<Box<dyn FnOnce()>>>>;
 
-struct Bench {
-    client: Rc<Client>,
+pub(crate) struct Bench {
+    pub client: Rc<Client>,
     timers: Timers,
-    host: Rc<TestHost>,
+    pub host: Rc<TestHost>,
 }
 
-const ME: i64 = 100;
-const ADA: i64 = 200;
-const TEAM: i64 = 300;
+pub(crate) const ME: i64 = 100;
+pub(crate) const ADA: i64 = 200;
+pub(crate) const TEAM: i64 = 300;
 
-fn ok(value: Tl) -> crate::net::Answer {
+pub(crate) fn ok(value: Tl) -> crate::net::Answer {
     Ok(TlValue::Object(value.into_object()))
 }
 
-fn refused(code: i32, message: &str) -> crate::net::Answer {
+pub(crate) fn refused(code: i32, message: &str) -> crate::net::Answer {
     Err(RpcError { code, message: message.into() })
 }
 
-fn user(id: i64, name: &str) -> Tl {
+pub(crate) fn user(id: i64, name: &str) -> Tl {
     tl("user").arg("id", id).arg("access_hash", id + 1).arg("first_name", name).flag("self", id == ME)
 }
 
-fn team() -> Tl {
+pub(crate) fn team() -> Tl {
     tl("channel")
         .flag("megagroup", true)
         .arg("id", TEAM)
@@ -69,7 +89,7 @@ fn team_without_me() -> Tl {
     team().flag("left", true)
 }
 
-fn message(id: i32, peer: Tl, from: i64, text: &str) -> Tl {
+pub(crate) fn message(id: i32, peer: Tl, from: i64, text: &str) -> Tl {
     tl("message")
         .flag("out", from == ME)
         .arg("id", id)
@@ -79,15 +99,15 @@ fn message(id: i32, peer: Tl, from: i64, text: &str) -> Tl {
         .arg("message", text)
 }
 
-fn with_ada() -> Tl {
+pub(crate) fn with_ada() -> Tl {
     tl("peerUser").arg("user_id", ADA)
 }
 
-fn in_team() -> Tl {
+pub(crate) fn in_team() -> Tl {
     tl("peerChannel").arg("channel_id", TEAM)
 }
 
-fn dialog(peer: Tl, top: i32, unread: i32) -> Tl {
+pub(crate) fn dialog(peer: Tl, top: i32, unread: i32) -> Tl {
     tl("dialog")
         .arg("peer", peer)
         .arg("top_message", top)
@@ -99,12 +119,12 @@ fn dialog(peer: Tl, top: i32, unread: i32) -> Tl {
         .arg("notify_settings", tl("peerNotifySettings"))
 }
 
-fn none() -> Vec<Tl> {
+pub(crate) fn none() -> Vec<Tl> {
     Vec::new()
 }
 
 impl Bench {
-    fn new(signed_in: bool) -> Self {
+    pub(crate) fn new(signed_in: bool) -> Self {
         let host = Rc::new(TestHost::default());
         set_host(host.clone());
         let timers: Timers = Rc::default();
@@ -119,8 +139,13 @@ impl Bench {
         Self { client, timers, host }
     }
 
+    /// What is written down on the device.
+    pub(crate) fn kept(&self, name: &str) -> Option<String> {
+        self.host.kept.borrow().get(name).cloned()
+    }
+
     /// An account with two chats: Ada with one unread message, and a team.
-    fn live() -> Self {
+    pub(crate) fn live() -> Self {
         let bench = Self::new(true);
         bench.client.start_live();
         bench.client.catch_up();
@@ -137,27 +162,32 @@ impl Bench {
         bench
     }
 
-    fn answer(&self, name: &str, answer: crate::net::Answer) {
+    pub(crate) fn answer(&self, name: &str, answer: crate::net::Answer) {
         self.client.net.answer_call(name, answer);
     }
 
-    fn run_timers(&self) {
+    /// The last call of a function, with its arguments.
+    pub(crate) fn asked(&self, name: &str) -> ferrogram_mtproto::TlObject {
+        self.client.net.asked(name)
+    }
+
+    pub(crate) fn run_timers(&self) {
         let due: Vec<_> = self.timers.borrow_mut().drain(..).collect();
         for action in due {
             action();
         }
     }
 
-    fn open_calls(&self) -> Vec<&'static str> {
+    pub(crate) fn open_calls(&self) -> Vec<&'static str> {
         self.client.net.open_calls()
     }
 
-    fn texts(&self, key: ThreadKey) -> Vec<String> {
+    pub(crate) fn texts(&self, key: ThreadKey) -> Vec<String> {
         let store = self.client.store.borrow();
         store.thread(key).map(|t| t.messages.values().map(|m| m.body.text.clone()).collect()).unwrap_or_default()
     }
 
-    fn open(&self, peer: PeerId, messages: Vec<Tl>) -> ThreadKey {
+    pub(crate) fn open(&self, peer: PeerId, messages: Vec<Tl>) -> ThreadKey {
         let key = ThreadKey::chat(peer);
         self.client.open(key);
         let page =
@@ -425,12 +455,12 @@ fn every_action_builds_a_call_the_server_knows() {
     client.writing(key);
     client.save_draft(key, "later", Some(id));
     client.read_up_to(key, id);
-    client.press_callback(ada, id, vec![1]);
+    client.press_callback(ada, id, vec![1], |_| {});
     client.start_bot(ADA, "x");
     client.load_scheduled(ada);
     client.delete_scheduled(ada, id);
     client.send_scheduled_now(ada, id);
-    client.search_chat(key, "a", None, |_| {});
+    client.search_chat(key, "a", None, None, |_| {});
     client.search_everywhere("abc", |_| {});
     client.reactions_of(ada, id, |_| {});
     client.send_location(key, 1.0, 2.0, options());
@@ -518,7 +548,7 @@ fn every_action_builds_a_call_the_server_knows() {
     client.clear_history(ada, true);
 
     client.add_contact_by_phone("+48600100200", "A", "B", |_| {});
-    client.add_contact(ADA, "Ada", "L");
+    client.add_contact(ADA, "Ada", "L", false);
     client.delete_contact(ADA);
     client.block(ada, true);
     client.load_blocked();
@@ -681,11 +711,74 @@ fn a_bot_offers_what_is_sent_in_its_name() {
 fn a_mini_app_opens_only_at_a_safe_address() {
     let bench = Bench::live();
     let ada = PeerId::user(ADA);
-    bench.client.open_web_app(ada, ADA, "https://example.com", false);
-    bench.answer("messages.requestWebView", ok(tl("webViewResultUrl").arg("url", "https://example.com/#data")));
-    bench.client.open_web_app(ada, ADA, "https://example.com", true);
+    let open = |door: WebAppDoor| {
+        let found: Rc<RefCell<Option<WebApp>>> = Rc::default();
+        let slot = found.clone();
+        bench.client.open_web_app(ada, ADA, door, "{}", false, move |app| *slot.borrow_mut() = Some(app));
+        found
+    };
+    let url = "https://example.com".to_string();
+    let app = open(WebAppDoor::Message { url: url.clone() });
+    let result = tl("webViewResultUrl").arg("url", "https://example.com/#data").arg("query_id", 5i64).flag("fullsize", true);
+    bench.answer("messages.requestWebView", ok(result));
+    let app = app.borrow_mut().take().expect("the page opened");
+    assert_eq!((WebAppPage::Address("https://example.com/#data".into()), true, false), (app.page.clone(), app.tall, app.full));
+
+    let other = open(WebAppDoor::Keyboard { url, text: "Open".into() });
     bench.answer("messages.requestSimpleWebView", ok(tl("webViewResultUrl").arg("url", "javascript:alert(1)")));
-    assert_eq!(vec!["https://example.com/#data"], *bench.host.opened.borrow());
+    assert!(other.borrow().is_none() && bench.host.opened.borrow().is_empty());
+
+    // The server hears that the page is open, and the page closes when the server took its answer.
+    bench.client.keep_web_app(&app, || {});
+    assert!(bench.open_calls().contains(&"messages.prolongWebView"));
+    assert!(!bench.client.is_web_app_answered(&app));
+    bench.client.web_app_answered(5);
+    assert!(bench.client.is_web_app_answered(&app));
+    // Only a page from a button of the keyboard may send data.
+    assert!(!bench.client.send_web_app_data(&app, "{}"));
+}
+
+#[test]
+fn a_game_opens_at_the_address_its_bot_answers_with() {
+    let bench = Bench::live();
+    let ada = PeerId::user(ADA);
+    let open = || {
+        let found: Rc<RefCell<Option<WebApp>>> = Rc::default();
+        let slot = found.clone();
+        let door = WebAppDoor::Game { message: MessageId::server(7), title: "Steps".into() };
+        bench.client.open_web_app(ada, ADA, door, "{}", false, move |app| *slot.borrow_mut() = Some(app));
+        found
+    };
+    let answer = |url: &str| ok(tl("messages.botCallbackAnswer").flag("has_url", true).arg("url", url).arg("cache_time", 0));
+    let app = open();
+    let asked = bench.asked("messages.getBotCallbackAnswer");
+    assert_eq!((true, Some(7)), (asked.flag("game"), asked.int("msg_id")));
+    bench.answer("messages.getBotCallbackAnswer", answer("https://example.com/steps#one"));
+    let app = app.borrow_mut().take().expect("the game opened");
+    assert_eq!((WebAppPage::Address("https://example.com/steps#one".into()), "Steps"), (app.page, app.title.as_str()));
+
+    // No other address is opened, and it is said.
+    let other = open();
+    bench.answer("messages.getBotCallbackAnswer", answer("http://example.com/steps"));
+    assert!(other.borrow().is_none());
+    assert!(bench.client.notice.get_untracked().is_some());
+}
+
+#[test]
+fn a_mini_app_keeps_its_values_apart_from_others() {
+    let bench = Bench::live();
+    let client = &bench.client;
+    assert!(client.keep_web_app_value(1, "name", Some("one")));
+    assert!(client.keep_web_app_value(2, "name", Some("two")));
+    assert_eq!(Some("one".to_string()), client.web_app_value(1, "name"));
+    assert!(!client.keep_web_app_value(1, "much", Some(&"x".repeat(300_000))));
+    assert_eq!(None, client.web_app_value(1, "much"));
+    client.forget_web_app_values(1);
+    assert_eq!((None, Some("two".to_string())), (client.web_app_value(1, "name"), client.web_app_value(2, "name")));
+    // Nothing of them stays when the account leaves the device.
+    client.forget_account();
+    let left: Vec<String> = bench.host.kept.borrow().keys().filter(|key| key.starts_with("app")).cloned().collect();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 #[test]
@@ -990,7 +1083,7 @@ fn a_story_is_posted_with_its_audience() {
         height: 16,
         duration: 0.0,
     };
-    bench.client.post_story(file, "The **sun**", Audience::CloseFriends, 12);
+    bench.client.post_story(file, "The **sun**", Audience::CloseFriends, 12, false);
     bench.answer("upload.saveFilePart", Ok(TlValue::Bool(true)));
     assert!(bench.client.net.open_calls().contains(&"stories.sendStory"));
     bench.answer("stories.sendStory", refused(400, "STORIES_TOO_MUCH"));
@@ -1015,7 +1108,7 @@ fn comments_are_read_and_written_apart_from_their_group() {
         .arg("chats", vec![team_without_me()])
         .arg("users", vec![user(ADA, "Ada")]);
     bench.answer("messages.getDiscussionMessage", ok(post));
-    let key = ThreadKey { peer: team, topic: Some(40) };
+    let key = ThreadKey::part(team, Some(40));
     assert_eq!(Some(key), opened.get());
     bench.client.open(key);
     let answer = message(42, in_team(), ADA, "Second").arg(
@@ -1035,7 +1128,7 @@ fn comments_are_read_and_written_apart_from_their_group() {
     assert_eq!((0, 42), store.reading(key));
     assert_eq!(before, store.reading(ThreadKey::chat(team)));
     let group = &store.chats[&team];
-    assert!(group.left && group.can_send_in(key.topic) && !group.can_send());
+    assert!(group.left && group.can_send_in(key) && !group.can_send());
     assert_eq!(Some(ThreadKey::chat(PeerId::channel(77))), store.parent(key));
     drop(store);
 
@@ -1087,6 +1180,28 @@ fn the_demo_answers() {
     assert_eq!((SendState::Sent, true), (sent.state, sent.outgoing));
     assert!(!messages[messages.len() - 1].outgoing);
     assert!(store.chats[&key.peer].typing.is_empty());
+}
+
+#[test]
+fn the_demo_knows_who_reacted() {
+    let bench = Bench::live();
+    bench.client.open_demo();
+    let team = ferrogram_core::demo::DEMO_TEAM;
+    let messages: Vec<_> = {
+        let store = bench.client.store.borrow();
+        store.threads[&ThreadKey::chat(team)].messages.values().filter(|message| !message.reactions.is_empty()).cloned().collect()
+    };
+    assert!(!messages.is_empty());
+    for message in messages {
+        let found = Rc::new(RefCell::new(Vec::new()));
+        let slot = found.clone();
+        bench.client.reactions_of(team, message.id, move |people| *slot.borrow_mut() = people);
+        for reaction in &message.reactions {
+            let people: Vec<PeerId> = found.borrow().iter().filter(|(_, kind)| *kind == reaction.kind).map(|(who, _)| *who).collect();
+            assert!(!people.is_empty() && people.len() <= reaction.count as usize, "{reaction:?}: {people:?}");
+            assert!(people.iter().enumerate().all(|(at, who)| !people[..at].contains(who)), "{people:?}");
+        }
+    }
 }
 
 #[test]
@@ -1238,4 +1353,265 @@ fn signing_out_of_the_demo_leaves_nothing() {
     bench.client.sign_out();
     assert_eq!(Mode::Login, bench.client.mode.get_untracked());
     assert!(bench.client.store.borrow().chats.is_empty());
+}
+
+/// The demo answers at once, in the middle of what asked it: nothing may still hold the store then.
+#[test]
+fn every_chat_of_the_demo_can_be_looked_at() {
+    use ferrogram_core::stats::{GraphState, StatsOf};
+    use ferrogram_core::Shelf;
+    let bench = Bench::new(false);
+    let client = &bench.client;
+    client.open_demo();
+    let peers: Vec<PeerId> = client.store.borrow().chats.keys().copied().collect();
+    assert!(peers.len() > 10);
+    let mut counted = 0;
+    for peer in peers {
+        client.load_similar(peer);
+        for shelf in [Shelf::Profile, Shelf::Archive] {
+            client.load_shelf(peer, shelf, false);
+        }
+        let of = StatsOf::Chat(peer);
+        client.load_stats(of);
+        let graphs = client.store.borrow().stats[&of].graphs.len();
+        for at in 0..graphs {
+            client.load_graph(of, at);
+            client.zoom_graph(of, at, 0);
+            client.leave_zoom(of, at);
+            counted += usize::from(matches!(client.store.borrow().stats[&of].graphs[at].state, GraphState::Ready(_)));
+        }
+        let post = client.store.borrow().stats[&of].posts.first().map(|post| post.id);
+        if let Some(id) = post {
+            client.load_stats(StatsOf::Post(peer, MessageId::server(id)));
+        }
+        let said: Vec<MessageId> = client.store.borrow().thread(ThreadKey::chat(peer)).map(|thread| thread.messages.values().map(|message| message.id).collect()).unwrap_or_default();
+        for id in said {
+            client.write_out(peer, id, true);
+        }
+    }
+    assert!(counted > 0, "some graphs are there");
+    client.load_saved_chats(false);
+    client.load_saved_tags();
+    client.load_global_privacy();
+    let folders: Vec<i32> = client.store.borrow().folders.iter().map(|folder| folder.id).collect();
+    for folder in folders {
+        client.load_folder_links(folder);
+        client.look_for_folder_news(folder);
+    }
+    bench.run_timers();
+}
+
+#[test]
+fn a_chat_has_its_own_background_and_theme() {
+    let bench = Bench::live();
+    let client = &bench.client;
+    let ada = PeerId::user(ADA);
+    let paper = || {
+        let settings = tl("wallPaperSettings").arg("background_color", 0x112233).arg("second_background_color", 0x445566).arg("rotation", 90);
+        tl("wallPaperNoFile").arg("id", 7i64).arg("settings", settings)
+    };
+    // Somebody changes it: the chat has it, and the message shows it.
+    let update = tl("updatePeerWallpaper").arg("peer", tl("peerUser").arg("user_id", ADA)).arg("wallpaper", paper());
+    client.apply_updates(&TlValue::Object(tl("updateShort").arg("update", update).arg("date", 1).into_object()));
+    let backdrop = client.store.borrow().chats[&ada].backdrop.clone().expect("the background of the chat");
+    assert_eq!((backdrop.id, backdrop.colors.as_slice(), backdrop.rotation), (7, &[0x112233, 0x445566][..], 90));
+
+    // A theme is set by its emoji, and taken away.
+    client.set_style(ada, "🌱");
+    let asked = bench.asked("messages.setChatTheme");
+    assert_eq!(asked.obj("theme").and_then(|theme| theme.str("emoticon")), Some("🌱"));
+    client.set_style(ada, "");
+    assert_eq!(bench.asked("messages.setChatTheme").obj("theme").map(|theme| theme.name), Some("inputChatThemeEmpty"));
+
+    // Colours need no file. A refused change shows what the server has.
+    client.set_backdrop(ada, &ferrogram_core::Backdrop::fill(&[0xAABBCC]), false);
+    let asked = bench.asked("messages.setChatWallPaper");
+    assert_eq!(asked.obj("wallpaper").map(|paper| paper.name), Some("inputWallPaperNoFile"));
+    assert_eq!(asked.obj("settings").and_then(|settings| settings.int("background_color")), Some(0xAABBCC));
+    assert!(!asked.flag("for_both") && !asked.flag("revert"));
+    bench.answer("messages.setChatWallPaper", refused(400, "WALLPAPER_INVALID"));
+    assert!(bench.open_calls().contains(&"users.getFullUser"));
+
+    // One that the other side chose for both is taken back to the own one.
+    client.change(crate::Part::CHATS, |store| store.chats.get_mut(&ada).unwrap().backdrop_theirs = true);
+    client.remove_backdrop(ada);
+    assert!(bench.asked("messages.setChatWallPaper").flag("revert"));
+    assert!(client.store.borrow().chats[&ada].backdrop.is_none());
+}
+
+#[test]
+fn an_effect_plays_once_for_a_new_message() {
+    let bench = Bench::live();
+    let client = &bench.client;
+    let ada = PeerId::user(ADA);
+
+    // The list names its files by the ids of documents. One effect is hidden behind its sticker.
+    client.load_effects();
+    let document = |id: i64| {
+        tl("document").arg("id", id).arg("access_hash", 5i64).arg("file_reference", vec![1u8]).arg("date", 1).arg("mime_type", "application/x-tgsticker")
+            .arg("size", 900i64).arg("dc_id", 2).arg("attributes", Vec::<Tl>::new())
+    };
+    let hidden = document(31).arg("video_thumbs", vec![tl("videoSize").arg("type", "f").arg("w", 512).arg("h", 512).arg("size", 70)]);
+    let effect = |id: i64, emoji: &str, sticker: i64| tl("availableEffect").arg("id", id).arg("emoticon", emoji).arg("effect_sticker_id", sticker);
+    let effects = vec![effect(1, "🎉", 30).arg("effect_animation_id", 32i64), effect(2, "🔥", 31).flag("premium_required", true), effect(3, "?", 99)];
+    bench.answer(
+        "messages.getAvailableEffects",
+        ok(tl("messages.availableEffects").arg("hash", 1).arg("effects", effects).arg("documents", vec![document(30), hidden, document(32)])),
+    );
+    let known = client.store.borrow().effects.clone();
+    assert_eq!(known.iter().map(|effect| (effect.id, effect.premium, &*effect.animation.key)).collect::<Vec<_>>(), [
+        (1, false, "document/32"),
+        (2, true, "document/31/f"),
+    ]);
+    assert_eq!(known[1].animation.size, 70);
+
+    // What is sent carries it, in the first part only, and shows it at once.
+    client.send_text(ThreadKey::chat(ada), "Happy birthday!", SendOptions { effect: 1, ..SendOptions::default() });
+    assert_eq!(bench.asked("messages.sendMessage").long("effect"), Some(1));
+    let own = client.store.borrow().chats[&ada].top_message.clone().unwrap();
+    assert_eq!(own.effect, 1);
+    assert!(client.take_effect(ada, own.id) && !client.take_effect(ada, own.id));
+    client.send_text(ThreadKey::chat(ada), "And a word without.", SendOptions::default());
+    assert_eq!(bench.asked("messages.sendMessage").long("effect"), None);
+
+    // A message that arrives waits until it is seen.
+    let peer = || tl("peerUser").arg("user_id", ADA);
+    let update = tl("updateNewMessage").arg("message", message(900, peer(), ADA, "Thanks").arg("effect", 2i64)).arg("pts", 11).arg("pts_count", 1);
+    client.apply_updates(&TlValue::Object(tl("updateShort").arg("update", update).arg("date", 1).into_object()));
+    assert!(client.take_effect(ada, MessageId::server(900)) && !client.take_effect(ada, MessageId::server(900)));
+}
+
+#[test]
+fn a_video_message_is_sent_with_a_picture_of_it() {
+    let bench = Bench::live();
+    let film = || crate::host::PickedFile {
+        name: "video.mp4".into(),
+        mime: "video/mp4".into(),
+        bytes: vec![1_u8; 900].into(),
+        width: 384,
+        height: 384,
+        duration: 4.5,
+    };
+    let key = bench.open(PeerId::user(ADA), Vec::new());
+    let once = SendOptions { lasts: Some(Lasts::Once), ..SendOptions::default() };
+    bench.client.send_round(key, film(), Some(vec![2_u8; 90].into()), once);
+    // First the picture, and then the video.
+    bench.answer("upload.saveFilePart", Ok(TlValue::Bool(true)));
+    assert!(!bench.open_calls().contains(&"messages.sendMedia"));
+    bench.answer("upload.saveFilePart", Ok(TlValue::Bool(true)));
+    let asked = bench.asked("messages.sendMedia");
+    let media = asked.obj("media").expect("the media");
+    assert_eq!(("inputMediaUploadedDocument", Some("video/mp4")), (media.name, media.str("mime_type")));
+    assert!(media.obj("thumb").is_some() && media.int("ttl_seconds").is_some());
+    let video = crate::convert::objects(media, "attributes").find(|known| known.name == "documentAttributeVideo").expect("a video").clone();
+    assert_eq!((true, Some(384), Some(384)), (video.flag("round_message"), video.int("w"), video.int("h")));
+
+    // Without a picture it is a message as well.
+    bench.client.send_round(key, film(), None, SendOptions::default());
+    bench.answer("upload.saveFilePart", Ok(TlValue::Bool(true)));
+    let asked = bench.asked("messages.sendMedia");
+    assert!(asked.obj("media").is_some_and(|media| media.obj("thumb").is_none() && media.int("ttl_seconds").is_none()));
+}
+
+#[test]
+fn the_app_of_a_bot_is_added_to_the_menus_and_opened_in_a_chat() {
+    use ferrogram_core::{AppPlaces, MenuApp};
+    let bench = Bench::live();
+    let client = &bench.client;
+    let ada = PeerId::user(ADA);
+    let app = |inactive: bool| {
+        let places = [tl("attachMenuPeerTypePM"), tl("attachMenuPeerTypeChat")].to_vec();
+        tl("attachMenuBot")
+            .flag("inactive", inactive)
+            .flag("request_write_access", true)
+            .flag("show_in_attach_menu", true)
+            .flag("show_in_side_menu", true)
+            .flag("side_menu_disclaimer_needed", inactive)
+            .arg("bot_id", ADA)
+            .arg("short_name", "Notes")
+            .arg("peer_types", places)
+            .arg("icons", Vec::<Tl>::new())
+    };
+    let found: Rc<RefCell<Option<MenuApp>>> = Rc::default();
+    let slot = found.clone();
+    client.look_at_menu_app(ADA, move |app| *slot.borrow_mut() = Some(app));
+    bench.answer("messages.getAttachMenuBot", ok(tl("attachMenuBotsBot").arg("bot", app(true)).arg("users", Vec::<Tl>::new())));
+    let known = found.borrow_mut().take().expect("the bot has an app");
+    let places = AppPlaces { people: true, groups: true, ..AppPlaces::default() };
+    assert_eq!((Some(places), true, true, false), (known.places, known.main, known.terms, known.added));
+    assert!(known.fits(&client.store.borrow(), PeerId::user(ME)) && !known.fits(&client.store.borrow(), ada), "the chat with the bot itself is not among them");
+
+    let added = Rc::new(Cell::new(false));
+    let done = added.clone();
+    client.put_menu_app(&known, true, move || done.set(true));
+    assert!(client.store.borrow().menu_apps.is_empty(), "the server has to agree first");
+    bench.answer("messages.toggleBotInAttachMenu", ok(tl("boolTrue")));
+    assert!(added.get());
+    assert!(client.store.borrow().menu_apps.iter().any(|app| app.bot == ADA && app.added && !app.terms));
+
+    let opened = Rc::new(Cell::new(false));
+    let done = opened.clone();
+    client.open_web_app(ada, ADA, WebAppDoor::Attach { start: "abc".into() }, "{}", false, move |_| done.set(true));
+    let query = bench.asked("messages.requestWebView");
+    assert_eq!((Some("abc"), None), (query.str("start_param"), query.str("url")));
+    bench.answer("messages.requestWebView", ok(tl("webViewResultUrl").arg("url", "https://example.com/").arg("query_id", 5i64)));
+    assert!(opened.get());
+
+    // Another device took it out.
+    client.load_menu_apps();
+    bench.answer("messages.getAttachMenuBots", ok(tl("attachMenuBots").arg("hash", 0i64).arg("bots", vec![app(true)]).arg("users", Vec::<Tl>::new())));
+    assert!(client.store.borrow().menu_apps.is_empty());
+}
+
+#[test]
+fn a_story_is_counted_and_names_who_shared_it() {
+    use ferrogram_core::stats::StatsOf;
+    let bench = Bench::live();
+    let client = &bench.client;
+    let of = StatsOf::Story(PeerId::channel(TEAM), 4);
+    client.load_stats(of);
+    let told = tl("publicForwardStory").arg("peer", tl("peerUser").arg("user_id", ADA)).arg("story", tl("storyItemDeleted").arg("id", 9));
+    let shares = tl("stats.publicForwards").arg("count", 3).arg("forwards", vec![told]).arg("chats", Vec::<Tl>::new()).arg("users", Vec::<Tl>::new());
+    bench.answer("stats.getStoryPublicForwards", ok(shares));
+    let nothing = || tl("statsGraphError").arg("error", "none");
+    bench.answer("stats.getStoryStats", ok(tl("stats.storyStats").arg("views_graph", nothing()).arg("reactions_by_emotion_graph", nothing())));
+    let store = client.store.borrow();
+    let stats = &store.stats[&of];
+    assert_eq!((3, vec![(PeerId::user(ADA), 9)]), (stats.shared_count, stats.shared_stories.clone()));
+}
+
+#[test]
+fn a_whole_chat_is_written_down_page_by_page() {
+    use crate::ExportStep;
+    use ferrogram_core::export::ExportWishes;
+    let bench = Bench::live();
+    let client = &bench.client;
+    let ada = PeerId::user(ADA);
+    client.change(crate::Part::CHATS, |store| store.ensure_private_chat(ADA));
+    assert!(client.can_export(ada));
+    let message = |id: i32, date: i32| {
+        tl("message").arg("id", id).arg("peer_id", tl("peerUser").arg("user_id", ADA)).arg("date", date).arg("message", format!("Number {id}"))
+    };
+    let page = |ids: &[i32]| {
+        let messages: Vec<Tl> = ids.iter().map(|&id| message(id, 1_700_000_000 + id)).collect();
+        tl("messages.messagesSlice").arg("count", 5).arg("messages", messages).arg("chats", Vec::<Tl>::new()).arg("users", Vec::<Tl>::new())
+    };
+    let over = Rc::new(Cell::new(0));
+    let done = over.clone();
+    client.start_export(ada, ExportWishes { since: Some(1_700_000_002), ..ExportWishes::default() }, Rc::new(move || done.set(done.get() + 1)));
+    bench.answer("messages.getHistory", ok(page(&[5, 4])));
+    assert_eq!(Some(ExportStep::Messages { done: 2, of: 5 }), client.export.get_untracked().map(|export| export.step));
+    assert!(!bench.open_calls().contains(&"messages.getHistory"), "there is a pause between two pages");
+    bench.run_timers();
+    assert_eq!(Some(4), bench.asked("messages.getHistory").int("offset_id"));
+    // The last one is older than what is wanted, so no more is asked for.
+    bench.answer("messages.getHistory", ok(page(&[3, 2, 1])));
+    bench.run_timers();
+    let Some(ExportStep::Ready { name, archive, messages, files, .. }) = client.export.get_untracked().map(|export| export.step) else { panic!("it is not ready") };
+    assert_eq!((1, 4, 0), (over.get(), messages, files));
+    assert!(name.ends_with(".zip") && archive.0.starts_with(b"PK\x03\x04"));
+    let text = String::from_utf8_lossy(&archive.0);
+    assert!(text.contains("Number 2") && !text.contains("Number 1"));
+    client.stop_export();
+    assert!(client.export.get_untracked().is_none());
 }

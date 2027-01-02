@@ -20,7 +20,7 @@ use ferroui_base::media::{
 };
 use ferroui_base::utilities::ValueSpan;
 use ferroui_base::{
-    ferro_class, ferro_class_info, ferro_impl_classes, ferro_thread_local, instantiate, FerroObjectImpl, Point,
+    ferro_class, ferro_class_info, ferro_impl_classes, ferro_thread_local, instantiate, BoxedValue, FerroObjectImpl, Point,
     Rect, Ref, Size, StyledElementImpl, VisualImpl, WeakRef,
 };
 use ferroui_controls::{Control, ControlImpl};
@@ -39,6 +39,8 @@ const QUOTE_PAD: f64 = 4.0;
 const CODE_PAD: f64 = 9.0;
 const CODE_HEAD: f64 = 24.0;
 const RESERVE_GAP: f64 = 10.0;
+/// What stands at the end of the head of a block of code.
+const COPY: &str = "Copy";
 
 /// The colours and sizes of a text.
 #[derive(Clone, Debug, PartialEq)]
@@ -52,8 +54,15 @@ pub struct TextLook {
     pub bar: u32,
     pub selection: u32,
     pub found: u32,
+    /// Behind words that were marked with a pen.
+    pub marker: u32,
     /// The space kept free after the last word, for the time of a message.
     pub reserve: (f64, f64),
+    pub weight: FontWeight,
+    /// How high a line is for the size of the text. 0 leaves that to the font.
+    pub leading: f64,
+    /// Whether the text has the whole width: in the middle, or at the side its script begins at.
+    pub whole: Option<TextAlignment>,
 }
 
 impl TextLook {
@@ -69,7 +78,11 @@ impl TextLook {
             bar: p.accent,
             selection: p.selection_bg,
             found: with_alpha(p.warning, 0x80),
+            marker: if theme.dark { 0x66E0B040 } else { 0xFFFFEC99 },
             reserve: (0.0, 0.0),
+            weight: FontWeight::Normal,
+            leading: 0.0,
+            whole: None,
         }
     }
 
@@ -92,12 +105,30 @@ impl TextLook {
 }
 
 type Action = Rc<dyn Fn(&EntityKind, &str)>;
+
+/// What a press on a link does in one text, in place of what it does everywhere.
+#[derive(Clone)]
+pub struct TextPress(Action);
+
+impl TextPress {
+    pub fn new(press: impl Fn(&EntityKind, &str) + 'static) -> Self {
+        Self(Rc::new(press))
+    }
+}
+
+impl PartialEq for TextPress {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
 type PictureSource = Rc<dyn Fn(i64) -> Option<PictureKey>>;
 
 ferro_thread_local! {
     static ACTION: RefCell<Option<Action>> = const { RefCell::new(None) };
     static PICTURES: RefCell<Option<PictureSource>> = const { RefCell::new(None) };
     static SELECTED: RefCell<Option<WeakRef<TextView>>> = const { RefCell::new(None) };
+    /// What the pointer went down on last.
+    static LINK: RefCell<Option<(WeakRef<TextView>, EntityKind, String)>> = const { RefCell::new(None) };
 }
 
 /// Sets what happens on a click on a link, a name, a command or a block of code.
@@ -133,6 +164,25 @@ fn run_action(kind: &EntityKind, text: &str) {
 pub fn selected_text() -> Option<String> {
     let view = SELECTED.with(|slot| slot.borrow().as_ref().and_then(WeakRef::upgrade))?;
     Some(view.selection_text()).filter(|text| !text.is_empty())
+}
+
+/// The link that the pointer is on, for a menu: what it is and how it is written.
+pub fn link_under_pointer() -> Option<(EntityKind, String)> {
+    LINK.with(|slot| {
+        let slot = slot.borrow();
+        let (view, kind, text) = slot.as_ref()?;
+        view.upgrade()?.is_pointer_over().then(|| (kind.clone(), text.clone()))
+    })
+}
+
+/// Whether a text says where its link leads.
+pub fn shows(text: &str, url: &str) -> bool {
+    let bare = |link: &str| {
+        let link = link.trim().trim_end_matches('/').to_lowercase();
+        let link = ["https://", "http://", "mailto:"].iter().find_map(|scheme| link.strip_prefix(scheme)).unwrap_or(&link).to_string();
+        link.strip_prefix("www.").map_or(link.clone(), str::to_string)
+    };
+    bare(text) == bare(url)
 }
 
 /// Ends the selection, wherever it is.
@@ -180,6 +230,9 @@ pub struct TextView {
     /// The press that may become a selection or a click.
     press: Cell<Option<(Place, bool)>>,
     over: Cell<u8>,
+    action: RefCell<Option<TextPress>>,
+    /// The address that the link under the pointer hides.
+    hint: RefCell<Option<String>>,
 }
 
 ferro_class!(TextView: Control);
@@ -221,7 +274,16 @@ impl InputElementImpl for TextView {
                 return;
             }
         }
-        let over = if this.entity_at(point).is_some() {
+        let found = this.entity_at(point);
+        let hint = match &found {
+            Some((EntityKind::TextUrl(url), text)) if !shows(text, url) => Some(url.clone()),
+            _ => None,
+        };
+        if *this.hint.borrow() != hint {
+            ToolTip::set_tip(this, hint.clone().map(|hint| Rc::new(hint) as BoxedValue));
+            *this.hint.borrow_mut() = hint;
+        }
+        let over = if found.is_some() {
             2
         } else {
             u8::from(this.place_at(point, false).is_some())
@@ -244,6 +306,8 @@ impl InputElementImpl for TextView {
     fn on_pointer_pressed(this: &Self, e: &PointerPressedEventArgs) {
         Self::parent_on_pointer_pressed(this, e);
         let point = e.get_current_point(Some(this));
+        let link = this.entity_at(point.position).filter(|(kind, _)| is_action(kind));
+        LINK.with(|slot| *slot.borrow_mut() = link.map(|(kind, text)| (this.to_ref().downgrade(), kind, text)));
         if !point.properties.is_left_button_pressed {
             return;
         }
@@ -301,7 +365,11 @@ impl InputElementImpl for TextView {
                     this.invalidate_measure();
                     this.invalidate_visual();
                 } else {
-                    run_action(&kind, &text);
+                    let own = this.action.borrow().clone();
+                    match own {
+                        Some(TextPress(action)) => action(&kind, &text),
+                        None => run_action(&kind, &text),
+                    }
                 }
             }
         }
@@ -322,6 +390,8 @@ impl TextView {
             selection: Cell::new(None),
             press: Cell::new(None),
             over: Cell::new(0),
+            hint: RefCell::default(),
+            action: RefCell::new(None),
         }
     }
 
@@ -332,6 +402,17 @@ impl TextView {
     /// Whether the text of this view is one of those.
     pub(crate) fn shows(&self, these: impl Fn(&str) -> bool) -> bool {
         these(&self.body.borrow().text)
+    }
+
+    /// Where a part of the text stands, for the checks.
+    pub fn place_of(&self, part: &str) -> Option<Rect> {
+        let body = self.body.borrow();
+        let at = body.text.find(part)?;
+        let blocks = self.blocks.borrow();
+        let block = blocks.iter().find(|block| block.range.contains(&at))?;
+        let start = utf16(&body.text[block.range.start..at]);
+        let rect = block.layout.as_ref()?.hit_test_text_range(start, utf16(part)).into_iter().next()?;
+        Some(Rect::new(rect.x + block.origin.x, rect.y + block.origin.y, rect.width, rect.height))
     }
 
     /// Lays the text out again, for fonts that have changed.
@@ -404,12 +485,17 @@ impl TextView {
             let inner = (width - left - right).max(20.0);
             let mut layout = self.layout(&body, look, block, inner, false);
             let mut text_width = layout.width_including_trailing_whitespace().ceil();
-            if block.right_to_left {
+            if look.whole.is_some() && block.kind == BlockKind::Plain {
+                text_width = inner;
+                if block.right_to_left {
+                    layout = self.layout(&body, look, block, inner, true);
+                }
+            } else if block.right_to_left {
                 layout = self.layout(&body, look, block, text_width + 1.0, true);
                 text_width += 1.0;
             }
             if let BlockKind::Code(name) = &block.kind {
-                text_width = text_width.max(name.len() as f64 * 7.0 + 30.0);
+                text_width = if look.whole.is_some() { inner } else { text_width.max(name.len() as f64 * 7.0 + 30.0) };
             }
             let mut height = layout.height().ceil();
             let mut full = left + text_width.min(inner) + right;
@@ -455,7 +541,7 @@ impl TextView {
             BlockKind::Code(_) => look.size - 1.0,
         };
         let text = &body.text[block.range.clone()];
-        let typeface = if code { mono() } else { Typeface::new(FontFamily::default_family()) };
+        let typeface = if code { mono() } else { face(FontStyle::Normal, look.weight) };
         TextLayout::new(
             text,
             typeface,
@@ -463,7 +549,12 @@ impl TextView {
                 font_size: size,
                 foreground: Some(Palette::brush(look.text)),
                 text_wrapping: TextWrapping::Wrap,
-                text_alignment: if right_to_left { TextAlignment::Right } else { TextAlignment::Left },
+                text_alignment: match look.whole {
+                    Some(TextAlignment::Center) => TextAlignment::Center,
+                    _ if right_to_left => TextAlignment::Right,
+                    _ => TextAlignment::Left,
+                },
+                line_height: if look.leading > 0.0 && !code { (size * look.leading).round() } else { f64::NAN },
                 flow_direction: FlowDirection::LeftToRight,
                 max_width: width,
                 text_style_overrides: self.styles(body, look, block, size),
@@ -519,23 +610,29 @@ impl TextView {
             let typeface = if code {
                 mono()
             } else {
-                Typeface::with_style(
-                    FontFamily::default_family(),
+                let bold = has(&EntityKind::Bold) && look.weight == FontWeight::Normal;
+                face(
                     if has(&EntityKind::Italic) { FontStyle::Italic } else { FontStyle::Normal },
-                    if has(&EntityKind::Bold) { FontWeight::SemiBold } else { FontWeight::Normal },
-                    FontStretch::Normal,
+                    if bold { FontWeight::SemiBold } else { look.weight },
                 )
             };
+            // Below and above the line the letters are smaller.
+            let (part, line) = match (has(&EntityKind::Lowered), has(&EntityKind::Raised)) {
+                (true, _) => (0.72, BaselineAlignment::Subscript),
+                (_, true) => (0.72, BaselineAlignment::Superscript),
+                _ => (1.0, BaselineAlignment::Baseline),
+            };
+            let marker = has(&EntityKind::Marked).then(|| Palette::brush(look.marker));
             let links_need_lines = look.link == look.text
                 && here().any(|entity| matches!(entity.kind, EntityKind::Url | EntityKind::TextUrl(_) | EntityKind::Email));
             let decorations = decorations(has(&EntityKind::Underline) || links_need_lines, has(&EntityKind::Strike));
             let properties: Rc<dyn TextRunProperties> = Rc::new(GenericTextRunProperties::with_all(
                 typeface,
-                if code { size - 0.5 } else { size },
+                if code { size - 0.5 } else { size * part },
                 decorations,
                 Some(Palette::brush(color)),
-                None,
-                BaselineAlignment::Baseline,
+                marker,
+                line,
                 None,
                 None,
             ));
@@ -570,6 +667,12 @@ impl TextView {
                     if !name.is_empty() {
                         let head = label(name, look.size - 2.5, look.link);
                         head.draw(context, Point::new(CODE_PAD, block.bounds.y + 5.0));
+                        let copy = label(COPY, look.size - 2.5, look.link);
+                        let at = block.bounds.width - CODE_PAD - copy.width();
+                        // A narrow block has room for the name alone.
+                        if at > CODE_PAD + head.width() + CODE_PAD {
+                            copy.draw(context, Point::new(at, block.bounds.y + 5.0));
+                        }
                     }
                 }
             }
@@ -676,8 +779,13 @@ impl TextView {
         })?;
         if let BlockKind::Code(name) = &block.kind {
             // The head of a code block opens it.
-            return (!name.is_empty() && point.y < block.bounds.y + CODE_HEAD && point.x < block.bounds.width)
-                .then(|| (EntityKind::Pre(name.clone()), body.text[block.range.clone()].to_string()));
+            let size = self.look.borrow().as_ref().map_or(14.0, |look| look.size) - 2.5;
+            let copy = block.bounds.width - CODE_PAD - label(COPY, size, 0).width();
+            let both = copy > CODE_PAD + label(name, size, 0).width() + CODE_PAD;
+            return (!name.is_empty() && point.y < block.bounds.y + CODE_HEAD && point.x < block.bounds.width).then(|| {
+                let kind = if both && point.x >= copy - 6.0 { EntityKind::Code } else { EntityKind::Pre(name.clone()) };
+                (kind, body.text[block.range.clone()].to_string())
+            });
         }
         let layout = block.layout.as_ref()?;
         let local = Point::new(point.x - block.origin.x, point.y - block.origin.y);
@@ -762,6 +870,10 @@ fn is_action(kind: &EntityKind) -> bool {
 
 fn utf16(text: &str) -> i32 {
     text.encode_utf16().count() as i32
+}
+
+fn face(style: FontStyle, weight: FontWeight) -> Typeface {
+    Typeface::with_style(FontFamily::default_family(), style, weight, FontStretch::Normal)
 }
 
 fn mono() -> Typeface {
@@ -881,8 +993,15 @@ fn is_right_to_left(text: &str) -> bool {
 
 /// A formatted text that can be read, selected and clicked.
 #[component(rerender)]
-pub fn FormattedText(body: RichText, look: TextLook, #[prop(default = String::new())] find: String) -> Element {
+pub fn FormattedText(
+    body: RichText,
+    look: TextLook,
+    #[prop(default = String::new())] find: String,
+    #[prop(default = None)] press: Option<TextPress>,
+) -> Element {
     let view = use_hook(TextView::new);
+    *view.action.borrow_mut() = press;
+    let look = TextLook { size: crate::reading::scaled(look.size), ..look };
     let pictures = pictures_of(&body);
     view.show(&body, &look, &find);
     view.show_pictures(pictures);
@@ -930,6 +1049,14 @@ mod tests {
         let text = body("quoted", &[(0, 6, EntityKind::Quote)]);
         assert_eq!(parts(&text), [("quoted", BlockKind::Quote)]);
         assert!(parts(&body("", &[])).is_empty());
+    }
+
+    #[test]
+    fn a_link_that_says_where_it_leads_needs_no_hint() {
+        assert!(shows("ferroui.com", "https://www.ferroui.com/"));
+        assert!(shows("Mail@ferroui.com", "mailto:mail@ferroui.com"));
+        assert!(!shows("ferroui.com", "https://ferroui.com.example"));
+        assert!(!shows("here", "https://ferroui.com"));
     }
 
     #[test]

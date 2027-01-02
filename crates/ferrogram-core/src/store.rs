@@ -3,9 +3,16 @@
 //! The service and the demo workspace change it through the same functions, so what the views show
 //! after an update does not depend on where the update came from.
 
+use crate::backdrop::{Backdrop, ChatStyle};
 use crate::model::*;
+use crate::notify::{NotifyBook, NotifyScope};
+use crate::saved::{SavedChat, SavedTag};
+use crate::shelf::{Shelf, StoryAlbum, StoryShelf};
+use crate::sponsored::{Sponsored, SponsoredList};
+use crate::stats::{Stats, StatsOf};
 use crate::time;
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
 /// Where loaded messages lie relative to what a thread holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +37,8 @@ pub struct Store {
     /// The links to join a chat, and the people who ask to.
     pub invites: HashMap<PeerId, Vec<InviteLink>>,
     pub requests: HashMap<PeerId, Vec<JoinRequest>>,
+    /// The settings of the notifications that belong to no single chat.
+    pub notify: NotifyBook,
     pub folders: Vec<Folder>,
     pub contacts: Vec<i64>,
     pub blocked: Vec<i64>,
@@ -42,11 +51,38 @@ pub struct Store {
     pub privacy: BTreeMap<PrivacyKey, PrivacyRule>,
     pub sticker_sets: Vec<StickerSet>,
     pub recent_stickers: Vec<Document>,
+    /// The apps of bots that the user has in the menus.
+    pub menu_apps: Vec<crate::MenuApp>,
     pub favorite_stickers: Vec<Document>,
     pub saved_gifs: Vec<Document>,
     pub stories: Vec<PeerStories>,
+    /// What advertisers show in channels and in the chats of bots.
+    pub sponsored: HashMap<PeerId, SponsoredList>,
     /// The texts that are shown in the language of the user.
     pub translations: HashMap<(PeerId, MessageId), RichText>,
+    /// Saved Messages by the chats they come from, and whether all of these are known.
+    pub saved_chats: Vec<SavedChat>,
+    pub saved_complete: bool,
+    pub saved_tags: Vec<SavedTag>,
+    pub similar: HashMap<PeerId, Similar>,
+    /// The themes for chats, and the backgrounds of the account.
+    pub styles: Vec<Rc<ChatStyle>>,
+    pub backdrops: Vec<Rc<Backdrop>>,
+    /// The effects a message can be sent with.
+    pub effects: Vec<Rc<crate::effect::Effect>>,
+    pub stats: HashMap<StatsOf, Stats>,
+    /// The channel that was joined last, until what is like it was hidden.
+    pub just_joined: Option<PeerId>,
+    /// Stories that stay, by whose they are and where they are shown.
+    pub shelves: HashMap<(PeerId, Shelf), StoryShelf>,
+    /// The albums of stories on a profile.
+    pub story_albums: HashMap<PeerId, Vec<StoryAlbum>>,
+    pub global_privacy: GlobalPrivacy,
+    /// The links to the folders of the user, and the new chats of folders that others shared.
+    pub folder_links: HashMap<i32, Vec<FolderLink>>,
+    pub folder_news: HashMap<i32, Vec<PeerId>>,
+    /// The voice messages that were written out.
+    pub spoken: HashMap<(PeerId, MessageId), Spoken>,
     /// Every chat of the list is loaded.
     pub list_complete: bool,
     pub list_loading: bool,
@@ -59,6 +95,12 @@ impl Store {
 
     pub fn self_peer(&self) -> PeerId {
         PeerId::user(self.me)
+    }
+
+    /// The theme of a chat, when it has one that is known.
+    pub fn style_of(&self, peer: PeerId) -> Option<&Rc<ChatStyle>> {
+        let emoji = &self.chats.get(&peer).filter(|chat| !chat.style.is_empty())?.style;
+        self.styles.iter().find(|style| style.emoji == *emoji)
     }
 
     pub fn self_user(&self) -> Option<&User> {
@@ -90,6 +132,7 @@ impl Store {
             } else {
                 user.bio = known.bio.clone();
                 user.commands = if user.commands.is_empty() { known.commands.clone() } else { user.commands };
+                user.menu = user.menu.or_else(|| known.menu.clone());
                 user.is_blocked = known.is_blocked;
                 if user.access_hash == 0 {
                     user.access_hash = known.access_hash;
@@ -111,7 +154,7 @@ impl Store {
     pub fn upsert_chat(&mut self, chat: Chat, partial: bool) {
         match self.chats.get_mut(&chat.id) {
             None => {
-                self.chats.insert(chat.id, chat);
+                self.insert_chat(chat);
             }
             Some(known) => {
                 known.title = chat.title;
@@ -156,9 +199,16 @@ impl Store {
             if let Some(user) = self.users.get(&id) {
                 apply_user_to_chat(user, &mut chat);
             }
-            self.chats.insert(peer, chat);
+            self.insert_chat(chat);
         }
         peer
+    }
+
+    /// A chat that is new here is muted when all chats of its kind are.
+    fn insert_chat(&mut self, mut chat: Chat) {
+        let scope = self.notify.scope(NotifyScope::of(chat.kind));
+        chat.muted_until = chat.notify.muted_until.or(scope.muted_until).unwrap_or(0);
+        self.chats.insert(chat.id, chat);
     }
 
     /// The name of a chat in a list: the chat with oneself is called the saved messages.
@@ -198,6 +248,11 @@ impl Store {
     }
 
     /// The peer with a public name.
+    /// Whether a chat can be part of a folder that is shared: others have to be able to join it.
+    pub fn can_share_in_folder(&self, peer: PeerId) -> bool {
+        self.chats.get(&peer).is_some_and(|chat| !peer.is_user() && !chat.left && (!chat.username.is_empty() || chat.can_invite()))
+    }
+
     pub fn find_username(&self, name: &str) -> Option<PeerId> {
         let name = name.trim_start_matches('@');
         if name.is_empty() {
@@ -296,23 +351,18 @@ impl Store {
         (count, loud)
     }
 
-    /// The unread messages of the chats that are not muted, for the title of the window.
-    pub fn total_unread(&self, now: i64) -> i32 {
-        self.chats
-            .values()
-            .filter(|chat| chat.listed && !chat.archived && !chat.is_muted(now))
-            .map(|chat| chat.unread.max(i32::from(chat.unread_mark)))
-            .sum()
-    }
-
     // ---- Messages ---------------------------------------------------------------------------
 
     pub fn thread(&self, key: ThreadKey) -> Option<&Thread> {
         self.threads.get(&key)
     }
 
-    /// What a part of a chat belongs to: the forum of a topic, or the channel with the post of comments.
+    /// What a part of a chat belongs to: the forum of a topic, the channel with the post of comments, or
+    /// Saved Messages.
     pub fn parent(&self, key: ThreadKey) -> Option<ThreadKey> {
+        if key.from.is_some() {
+            return Some(ThreadKey::chat(key.peer));
+        }
         key.topic?;
         let channel = self.comments.get(&key).and_then(|comments| comments.channel);
         let forum = self.chats.get(&key.peer).is_some_and(|chat| chat.forum).then_some(key.peer);
@@ -419,7 +469,8 @@ impl Store {
         let peer = message.peer;
         let message = MessageRef::new(message);
         let known = self.message(peer, message.id).is_some();
-        let keys = [Some(ThreadKey::chat(peer)), message.topic.map(|topic| ThreadKey { peer, topic: Some(topic) })];
+        let topic = message.topic.map(|topic| ThreadKey::part(peer, Some(topic)));
+        let keys = [Some(ThreadKey::chat(peer)), topic, message.saved_from.map(|from| ThreadKey::saved(peer, from))];
         for key in keys.into_iter().flatten() {
             if let Some(thread) = self.threads.get_mut(&key) {
                 if thread.loaded && !thread.has_newer {
@@ -427,6 +478,7 @@ impl Store {
                 }
             }
         }
+        self.note_saved(&message);
         if !self.chats.contains_key(&peer) && peer.is_user() {
             self.ensure_private_chat(peer.bare());
         }
@@ -468,7 +520,7 @@ impl Store {
         }
         self.link_replies(ThreadKey::chat(peer));
         if topic.is_some() {
-            self.link_replies(ThreadKey { peer, topic });
+            self.link_replies(ThreadKey::part(peer, topic));
         }
         !known
     }
@@ -483,6 +535,9 @@ impl Store {
     }
 
     fn replace_message(&mut self, peer: PeerId, id: MessageId, message: MessageRef) {
+        if message.saved_from.is_some() {
+            self.saved_chats.iter_mut().filter_map(|chat| chat.top.as_mut()).filter(|top| top.id == id).for_each(|top| *top = message.clone());
+        }
         for (key, thread) in &mut self.threads {
             if key.peer == peer && thread.messages.remove(&id).is_some() {
                 thread.messages.insert(message.id, message.clone());
@@ -586,6 +641,9 @@ impl Store {
                 }
             }
         }
+        if peer == self.self_peer() {
+            self.forget_saved(ids);
+        }
         let newest = self
             .threads
             .get(&ThreadKey::chat(peer))
@@ -605,7 +663,24 @@ impl Store {
         }
     }
 
+    /// Everything up to a message was deleted for this account.
+    pub fn forget_before(&mut self, peer: PeerId, last: MessageId) {
+        let known = self.threads.iter().filter(|(key, _)| key.peer == peer);
+        let ids: Vec<MessageId> = known.flat_map(|(_, thread)| thread.messages.range(..=last).map(|(id, _)| *id)).collect();
+        self.remove_messages(peer, &ids);
+    }
+
+    /// The chat that holds a message, when only its number is known. Channels count on their own, all
+    /// others together.
+    pub fn holder_of(&self, id: MessageId) -> Option<PeerId> {
+        self.chats.keys().copied().filter(|peer| !peer.is_channel()).find(|&peer| self.message(peer, id).is_some())
+    }
+
     pub fn clear_history(&mut self, peer: PeerId) {
+        if peer == self.self_peer() {
+            self.saved_chats.clear();
+            self.saved_tags.clear();
+        }
         for (key, thread) in &mut self.threads {
             if key.peer == peer {
                 thread.messages.clear();
@@ -643,6 +718,21 @@ impl Store {
             chat.unread = still_unread.or(rest).filter(|_| !at_end || still_unread.is_some()).unwrap_or(0);
             chat.unread_mark = false;
         }
+    }
+
+    /// Somebody has read what the user wrote in a topic.
+    pub fn read_topic_outbox(&mut self, peer: PeerId, topic: i32, max_id: i32) {
+        let topic = self.chats.get_mut(&peer).and_then(|chat| chat.topics.iter_mut().find(|known| known.id == topic));
+        if let Some(topic) = topic {
+            topic.read_outbox_max = topic.read_outbox_max.max(max_id);
+        }
+    }
+
+    /// The last message of a chat or a topic that somebody else has read.
+    pub fn read_by_others(&self, peer: PeerId, topic: Option<i32>) -> i32 {
+        let Some(chat) = self.chats.get(&peer) else { return 0 };
+        let topic = topic.filter(|_| chat.forum).and_then(|topic| chat.topics.iter().find(|known| known.id == topic));
+        topic.map_or(chat.read_outbox_max, |topic| topic.read_outbox_max)
     }
 
     pub fn read_outbox(&mut self, peer: PeerId, max_id: i32) {
@@ -786,7 +876,7 @@ impl Store {
         let mut found: Vec<MessageRef> = self
             .threads
             .iter()
-            .filter(|(key, _)| key.topic.is_none() && peer.is_none_or(|peer| peer == key.peer))
+            .filter(|(key, _)| !key.is_part() && peer.is_none_or(|peer| peer == key.peer))
             .flat_map(|(_, thread)| thread.messages.values())
             .filter(|message| {
                 message.service.is_none()
@@ -868,12 +958,16 @@ pub fn presence_text(user: &User, now: i64) -> String {
 /// What a conversation shows below each other.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Row {
+    /// What is known about somebody who wrote for the first time.
+    Stranger,
     Day { key: i64, title: String },
     Unread,
     Service(MessageRef),
     /// A message, or the messages of an album. The first and the last one of a run of messages of
     /// one sender carry the name and the picture.
     Bubble { messages: Vec<MessageRef>, first: bool, last: bool },
+    /// Not a message of the chat, but one that an advertiser shows there.
+    Sponsored(Rc<Sponsored>),
 }
 
 /// How long after a message another one still belongs to the same run.
@@ -1071,6 +1165,8 @@ mod tests {
                 Row::Day { .. } => "day".into(),
                 Row::Unread => "unread".into(),
                 Row::Service(_) => "service".into(),
+                Row::Stranger => "stranger".into(),
+                Row::Sponsored(_) => "sponsored".into(),
                 Row::Bubble { messages, first, last } => format!("{}{first}{last}", messages.len()),
             })
             .collect();

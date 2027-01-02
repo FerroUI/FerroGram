@@ -57,6 +57,7 @@ impl Client {
 
     pub(crate) fn begin_login(&self) {
         self.mode.set_if_changed(Mode::Login);
+        self.refresh_lock();
         if !self.net.has_credentials() {
             if let Some((id, hash)) = Self::built_in_credentials() {
                 let mut session = self.net.session.borrow_mut();
@@ -428,7 +429,10 @@ impl Client {
     /// Signs the account out on the server and forgets it on this device.
     pub fn sign_out(&self) {
         if self.is_demo() {
+            self.forget_notifications();
+            self.forget_web_apps();
             self.reset_store();
+            self.publish_unread();
             return self.begin_login();
         }
         self.try_ask(call("auth.logOut"), |client, _| {

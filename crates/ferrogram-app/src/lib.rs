@@ -4,27 +4,56 @@
 //! [`configure_ferrogram_fonts`] and starts [`FerroGramApp`].
 
 mod activity;
+mod article;
+mod backdrop;
 mod bubble;
 mod chat_list;
 mod chat_view;
+mod choose;
 mod common;
 mod composer;
 mod dialogs;
+mod effects;
+mod export;
 mod info;
+mod kept_stories;
+mod keyboard;
 mod invites;
+mod links;
+mod lock;
 mod login;
 mod media;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod menu_bar;
+mod menu_apps;
 mod message_list;
+mod mini_app;
+mod notifications;
 mod offers;
+mod passing;
 mod people;
+mod photo_editor;
+pub mod player;
+pub mod round;
+mod saved;
 mod settings;
+mod shared_folders;
 mod shell;
+mod sight;
+mod similar;
+mod sponsored;
+mod statistics;
+mod suggestions;
 mod swipe;
+mod system;
+mod taking;
 pub mod tour;
 mod ui;
 mod viewer;
+mod web;
 mod widgets;
 
+pub use sight::configure_sight;
 pub use ui::{ui, Ui};
 
 use crate::common::color;
@@ -33,7 +62,6 @@ use ferrogram_client::client;
 use ferrogram_client::host::{host, Decoded};
 use ferrogram_controls::text_font::inter_without_emoji;
 use ferrogram_controls::{device_fonts, Pixels};
-use ferrogram_core::{PeerId, ThreadKey};
 use ferroui_base::media::fonts::EmbeddedFontCollection;
 use ferroui_base::media::{FontFallback, FontFamily, FontManagerOptions, UnicodeRange};
 use ferroui_base::utilities::UriRef;
@@ -112,7 +140,10 @@ impl FerroGramApp {
     }
 
     pub fn new() -> Ref<Self> {
-        instantiate(Self::construct())
+        let app = instantiate(Self::construct());
+        // The menus of macOS have it: About, Hide and Quit.
+        app.set_name(Some("FerroGram".to_string()));
+        app
     }
 }
 
@@ -137,6 +168,33 @@ fn follow_theme(app: &Ref<FerroGramApp>) {
     });
 }
 
+/// The animations follow the settings, and the system where these leave it to that.
+fn follow_motion(app: &Ref<FerroGramApp>) {
+    use ferrogram_client::Motion;
+    use ferrogram_controls::motion::{self, Amount};
+    let less = signal(false);
+    if let Some(platform) = app.platform_settings() {
+        less.set(!platform.animations_enabled());
+        let weak = app.downgrade();
+        let changes = platform.accessibility_settings_changed(Rc::new(move || {
+            if let Some(platform) = weak.upgrade().and_then(|app| app.platform_settings()) {
+                less.set_if_changed(!platform.animations_enabled());
+            }
+        }));
+        on_cleanup(move || changes.dispose());
+    }
+    motion::buttons_give_way();
+    motion::set_flights();
+    effect(move || {
+        motion::set_amount(match client().settings.with(|settings| settings.motion) {
+            Motion::System if less.get() => Amount::Calm,
+            Motion::System | Motion::Full => Amount::Full,
+            Motion::Calm => Amount::Calm,
+            Motion::Off => Amount::Off,
+        });
+    });
+}
+
 impl ApplicationImpl for FerroGramApp {
     fn initialize(this: &Self) {
         ferrogram_theme::install(this, ui().theme.get_untracked());
@@ -148,20 +206,18 @@ impl ApplicationImpl for FerroGramApp {
             host().decode_image(bytes, side, Box::new(move |picture| done(picture.map(pixels))));
         })));
         ferrogram_controls::set_picture_source(media::small_sticker);
-        host().on_files(Rc::new(composer::files_dropped));
+        links::set_up();
         host().on_seen(Rc::new(|| ui().seen.update(|times| *times += 1)));
-        host().on_notification(Rc::new(|tag| {
-            if let Ok(peer) = tag.parse() {
-                ui().open_chat(ThreadKey::chat(PeerId(peer)));
-            }
-        }));
 
         let owner = Owner::new_root();
         let app: Ref<FerroGramApp> = this.to_ref();
         owner.with(|| {
             client().start();
             ui().follow_client();
+            notifications::follow();
             follow_theme(&app);
+            follow_motion(&app);
+            sight::follow();
         });
 
         let lifetime = this.application_lifetime();
@@ -179,6 +235,8 @@ impl ApplicationImpl for FerroGramApp {
                     .cast::<Window>()
                     .expect("the root is a window")
             });
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            owner.with(|| menu_bar::install(&app.clone().upcast(), &window));
             let owner = RefCell::new(Some(owner));
             window
                 .closed(move || {

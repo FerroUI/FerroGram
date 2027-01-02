@@ -37,16 +37,57 @@ jobs:
         -p ferrogram-markdown
         -p ferrogram-dock
         -p ferrogram-app --lib -- --test-threads=1
+        -p ferrogram-desktop -- --test-threads=1
+      # The video of the desktop is built with GStreamer, and its sound records and plays a tone.
+      apt-packages: >-
+        libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgles-dev
+        gstreamer1.0-plugins-base gstreamer1.0-plugins-good
       check: |
-        -p ferrogram-desktop
         -p ferrogram-browser
       browser-package: ferrogram-browser
       # GitHub Pages compresses with gzip only, so the module is a brotli file that the loader decodes.
       browser-brotli: true
-      # ProGPU stays the only renderer of the site.
-      browser-script: bash scripts/check-renderer.sh wasm32-unknown-emscripten
+      # ProGPU stays the only renderer of the site, and no component leaves before its last hook.
+      browser-script: bash scripts/check-renderer.sh wasm32-unknown-emscripten && python3 scripts/check-hooks.py
       smoke: true
       browser-tests-setup: ':'
-      browser-tests: node tests/browser-smoke.mjs "$SITE"
+      # Four machines take a share of the parts each.
+      browser-tests: |
+        node tests/browser-smoke.mjs "$SITE" --part=1/4
+        node tests/browser-smoke.mjs "$SITE" --part=2/4
+        node tests/browser-smoke.mjs "$SITE" --part=3/4
+        node tests/browser-smoke.mjs "$SITE" --part=4/4
       pages: true
       size-report: ${{ inputs.size-report || false }}
+
+  desktop:
+    name: Desktop (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      # The C++ library of the Windows image asks for a newer Clang than the image has.
+      CXXFLAGS: ${{ startsWith(matrix.os, 'windows') && '-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH' || '' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: true
+      - name: Initialize nested ProGPU submodule
+        run: git -C FerroUI submodule update --init third_party/ProGPU
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+      - name: Test
+        run: cargo test --locked -p ferrogram-desktop -- --test-threads=1

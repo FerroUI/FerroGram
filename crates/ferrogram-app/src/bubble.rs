@@ -2,6 +2,9 @@
 
 use crate::common::*;
 use crate::media::{inks, is_bare, is_wide, save_document, AlbumPart, LargePictures, MediaPart, ReactionFace};
+use crate::effects::{EffectMark, Shown};
+use ferrogram_client::WebAppDoor;
+use ferrogram_controls::reading::room;
 use ferrogram_controls::{clear_selection, selected_text};
 use ferrogram_core::{
     emoji, ButtonAction, Keyboard, KeyboardButton, Reaction, ReactionKind, ReplyInfo, RichText, SendState,
@@ -34,6 +37,7 @@ struct Meta {
     /// The state of an own message: waiting, sent, read or failed.
     state: Option<SendState>,
     read: bool,
+    effect: Option<Shown>,
 }
 
 impl Meta {
@@ -51,6 +55,7 @@ impl Meta {
             silent: message.silent && message.outgoing && !broadcast,
             state: (message.outgoing && !message.scheduled).then_some(message.state),
             read,
+            effect: (message.effect != 0).then_some(Shown { effect: message.effect, peer: message.peer, id: message.id, outgoing: message.outgoing }),
         }
     }
 
@@ -63,6 +68,7 @@ impl Meta {
         if !self.views.is_empty() {
             width += self.views.chars().count() as f64 * 6.3 + 20.0;
         }
+        width += if self.effect.is_some() { 20.0 } else { 0.0 };
         width += if self.pinned { 15.0 } else { 0.0 } + if self.silent { 15.0 } else { 0.0 };
         width + if self.state.is_some() { 19.0 } else { 0.0 }
     }
@@ -70,13 +76,26 @@ impl Meta {
 
 #[component(rerender)]
 fn MetaPart(meta: Meta, ink: u32, accent: u32, danger: u32, #[prop(default = false)] pill: bool) -> Element {
+    // The clock becomes a tick, and the tick two.
+    let mark: NodeRef<ferroui_controls::Decorator> = use_hook(NodeRef::new);
+    let last = use_hook(|| Rc::new(std::cell::Cell::new((meta.state, meta.read))));
+    if last.replace((meta.state, meta.read)) != (meta.state, meta.read) {
+        if let Some(mark) = mark.get() {
+            motion::changes(&mark);
+        }
+    }
+    let takes = meta.effect.is_some();
     let row = rsx! {
         StackPanel {
             orientation: Orientation::Horizontal,
             spacing: 3.0,
             horizontal_alignment: HorizontalAlignment::Right,
             vertical_alignment: VerticalAlignment::Bottom,
-            is_hit_test_visible: false,
+            // Only the mark of an effect takes presses.
+            is_hit_test_visible: meta.effect.is_some(),
+            if let Some(shown) = meta.effect {
+                EffectMark { shown }
+            }
             if meta.pinned {
                 Icon { path: icons::PIN, size: 12.0, color: ink }
             }
@@ -92,15 +111,18 @@ fn MetaPart(meta: Meta, ink: u32, accent: u32, danger: u32, #[prop(default = fal
             }
             { line(meta.text.clone(), Font::SMALL, ink) }
             if let Some(state) = meta.state {
-                Icon {
-                    path: match state {
-                        SendState::Sending => icons::CLOCK,
-                        SendState::Failed => icons::WARNING,
-                        SendState::Sent if meta.read => icons::CHECK_TWICE,
-                        SendState::Sent => icons::CHECK,
-                    },
-                    size: if state == SendState::Sending { 12.0 } else { 16.0 },
-                    color: if state == SendState::Failed { danger } else { accent },
+                Decorator {
+                    node_ref(mark),
+                    Icon {
+                        path: match state {
+                            SendState::Sending => icons::CLOCK,
+                            SendState::Failed => icons::WARNING,
+                            SendState::Sent if meta.read => icons::CHECK_TWICE,
+                            SendState::Sent => icons::CHECK,
+                        },
+                        size: if state == SendState::Sending { 12.0 } else { 16.0 },
+                        color: if state == SendState::Failed { danger } else { accent },
+                    }
                 }
             }
         }
@@ -114,7 +136,7 @@ fn MetaPart(meta: Meta, ink: u32, accent: u32, danger: u32, #[prop(default = fal
             corner_radius: 10.0,
             padding: (7.0, 2.0),
             margin: 7.0,
-            is_hit_test_visible: false,
+            is_hit_test_visible: takes,
             horizontal_alignment: HorizontalAlignment::Right,
             vertical_alignment: VerticalAlignment::Bottom,
             { row }
@@ -194,47 +216,89 @@ fn ReplyPart(peer: PeerId, thread: ThreadKey, reply: ReplyInfo, outgoing: bool, 
 
 /// The reactions of a message. A press adds or removes the own one.
 #[component(rerender)]
-fn ReactionsPart(peer: PeerId, id: MessageId, reactions: Vec<Reaction>, outgoing: bool, #[prop(default = false)] bare: bool) -> Element {
-    let theme = theme();
-    let p = theme.palette();
-    let i = inks(theme, outgoing);
+fn ReactionsPart(
+    peer: PeerId,
+    id: MessageId,
+    reactions: Vec<Reaction>,
+    outgoing: bool,
+    #[prop(default = false)] bare: bool,
+    /// The message was here before its first reaction.
+    #[prop(default = false)] late: bool,
+) -> Element {
+    let seen = use_hook(|| Rc::new(std::cell::Cell::new(late)));
+    let fresh = seen.replace(true);
     let chips: Vec<Element> = reactions
         .into_iter()
         .map(|reaction| {
-            let (surface, ink) = match (reaction.chosen, bare) {
-                (true, _) => (i.accent, i.on_accent),
-                (false, true) => (p.service_bg, p.service_text),
-                (false, false) => (i.part, i.accent),
-            };
             let key = format!("{:?}", reaction.kind);
-            let (kind, face) = (reaction.kind.clone(), reaction.kind);
-            rsx! {
-                Button {
-                    key: key,
-                    class: "veil",
-                    corner_radius: 13.0,
-                    on_click: move |_| client().react(peer, id, kind.clone()),
-                    on_context_requested: move |e| {
-                        e.set_handled(true);
-                        ui().show(Dialog::Reactions { peer, id });
-                    },
-                    Border {
-                        background: color(surface),
-                        corner_radius: 13.0,
-                        height: 26.0,
-                        padding: (8.0, 0.0, 9.0, 0.0),
-                        StackPanel {
-                            orientation: Orientation::Horizontal,
-                            spacing: 5.0,
-                            ReactionFace { kind: face, size: 15.0, ink }
-                            { strong(time::compact_count(reaction.count), Font::CAPTION, ink) }
-                        }
-                    }
-                }
-            }
+            rsx! { ReactionChip { key: key, peer, id, reaction, outgoing, bare, fresh } }
         })
         .collect();
     wrap_panel().item_spacing(5.0).line_spacing(5.0).children(chips).into_element()
+}
+
+/// A reaction and how many gave it. A `fresh` one is new, and a number that grows beats.
+#[component(rerender)]
+fn ReactionChip(peer: PeerId, id: MessageId, reaction: Reaction, outgoing: bool, bare: bool, fresh: bool) -> Element {
+    let theme = theme();
+    let p = theme.palette();
+    let i = inks(theme, outgoing);
+    let (surface, ink) = match (reaction.chosen, bare) {
+        (true, _) => (i.fill, i.on_fill),
+        (false, true) => (p.service_bg, p.service_text),
+        (false, false) => (i.part, i.accent),
+    };
+    let (kind, face) = (reaction.kind.clone(), reaction.kind);
+    let mark: NodeRef<ferroui_controls::Decorator> = use_hook(NodeRef::new);
+    let chip: NodeRef<ferroui_controls::Button> = use_hook(NodeRef::new);
+    let own = use_hook(move || peer == PeerId::user(client().me()));
+    let name = client().read(Part::ACCOUNT, |store| store.saved_tags.iter().find(|tag| own && tag.kind == kind).map(|tag| tag.title.clone()));
+    let text = if own { name.unwrap_or_default() } else { time::compact_count(reaction.count) };
+    let unnamed = text.is_empty();
+    let last = use_hook(|| Rc::new(std::cell::Cell::new(reaction.count)));
+    if last.replace(reaction.count) < reaction.count {
+        if let Some(mark) = mark.get() {
+            motion::beats(&mark);
+        }
+    }
+    rsx! {
+        Button {
+            class: "veil",
+            corner_radius: 13.0,
+            with(move |chip| {
+                if fresh {
+                    motion::arrives_once(chip, Way::Joy);
+                }
+            }),
+            node_ref(chip),
+            on_click: move |_| {
+                // In Saved Messages it is a tag, which leads to all the messages that have it.
+                if let (true, Some(chip)) = (own, chip.get()) {
+                    return show_menu(&chip.upcast(), false, crate::saved::tag_menu(peer, id, kind.clone()));
+                }
+                crate::system::feel(ferroui_controls::HapticFeedbackType::Confirm);
+                client().react(peer, id, kind.clone());
+            },
+            on_context_requested: move |e| {
+                e.set_handled(true);
+                if !own {
+                    ui().show(Dialog::Reactions { peer, id });
+                }
+            },
+            Border {
+                background: color(surface),
+                corner_radius: room(26.0, &[Font::CAPTION]) / 2.0,
+                height: room(26.0, &[Font::CAPTION]),
+                padding: (8.0, 0.0, 9.0, 0.0),
+                StackPanel {
+                    orientation: Orientation::Horizontal,
+                    spacing: 5.0,
+                    Decorator { node_ref(mark), ReactionFace { kind: face, size: 15.0, ink } }
+                    { strong(text, Font::CAPTION, ink).is_visible(!unnamed) }
+                }
+            }
+        }
+    }
 }
 
 /// The buttons a bot put below its message.
@@ -252,7 +316,8 @@ fn KeyboardPart(message: MessageRef, rows: Vec<Vec<KeyboardButton>>) -> Element 
                         ButtonAction::Url(_) => icons::OPEN,
                         ButtonAction::Copy(_) => icons::COPY,
                         ButtonAction::SwitchInline { .. } => icons::FORWARD,
-                        ButtonAction::WebApp(_) => icons::DEVICES,
+                        ButtonAction::WebApp { .. } => icons::DEVICES,
+                        ButtonAction::Game => icons::PLAY,
                         _ => "",
                     };
                     let (message, action) = (message.clone(), button.clone());
@@ -295,12 +360,11 @@ pub fn press_button(key: ThreadKey, message: Option<&MessageRef>, button: &Keybo
     let client = client();
     match &button.action {
         ButtonAction::Url(url) => {
-            let url = url.clone();
-            ui().ask("Open this link?", &url.clone(), "Open", false, move || ui().follow(&url));
+            crate::links::follow_hidden(url, "");
         }
         ButtonAction::Callback(data) => {
             if let Some(message) = message {
-                client.press_callback(message.peer, message.id, data.clone());
+                client.press_callback(message.peer, message.id, data.clone(), |link| crate::links::follow_hidden(link, ""));
             }
         }
         ButtonAction::SwitchInline { query, same_chat } => {
@@ -328,13 +392,18 @@ pub fn press_button(key: ThreadKey, message: Option<&MessageRef>, button: &Keybo
         }
         ButtonAction::RequestLocation => ui().show(Dialog::Location(key)),
         ButtonAction::RequestPoll => ui().show(Dialog::Poll(key)),
-        ButtonAction::WebApp(url) => {
+        ButtonAction::WebApp { url, keyboard } => {
             let bot = message.and_then(|message| message.sender.filter(|sender| sender.is_user())).unwrap_or(key.peer);
-            let (url, simple, name) = (url.clone(), message.is_some_and(|message| matches!(message.keyboard, Some(Keyboard::Reply { .. }))), client.chat_title(bot));
-            let text = format!("{name} opens a web page in your browser. It will see your name, your username and your profile photo.");
-            ui().ask("Open mini app?", &text, "Open", false, move || {
-                crate::common::client().open_web_app(key.peer, bot.bare(), &url, simple);
-            });
+            let door = match keyboard {
+                true => WebAppDoor::Keyboard { url: url.clone(), text: button.text.clone() },
+                false => WebAppDoor::Message { url: url.clone() },
+            };
+            crate::mini_app::open_button(key.peer, bot.bare(), door);
+        }
+        ButtonAction::Game => {
+            if let Some(message) = message {
+                crate::mini_app::play(message);
+            }
         }
         ButtonAction::Buy => client.complain("Payments are not supported in this app."),
         ButtonAction::Unsupported => client.complain("This button is not supported yet."),
@@ -366,6 +435,19 @@ pub fn MessageRow(messages: Vec<MessageRef>, first: bool, last: bool, look: Chat
     let (selecting, chosen) = (selecting.get(), chosen.get());
     let face = look.names && !outgoing;
     let sender = head.sender;
+    // The circles push what lies at the left aside.
+    let (beside, body): (NodeRef<Border>, NodeRef<StackPanel>) = use_hook(|| (NodeRef::new(), NodeRef::new()));
+    let chose = use_hook(|| Rc::new(std::cell::Cell::new(selecting)));
+    let turned = chose.replace(selecting) != selecting;
+    if turned && !outgoing {
+        let from = if selecting { -36.0 } else { 36.0 };
+        if let Some(body) = body.get() {
+            motion::moved_from(&body, from, 0.0);
+        }
+        if let Some(beside) = beside.get() {
+            motion::moved_from(&beside, from, 0.0);
+        }
+    }
     let narrow = look.most - if face { 44.0 } else { 0.0 } - if selecting { 36.0 } else { 0.0 };
 
     let for_menu = messages.clone();
@@ -377,16 +459,14 @@ pub fn MessageRow(messages: Vec<MessageRef>, first: bool, last: bool, look: Chat
     let open_menu = Rc::new(open_menu);
     let (menu, tools_menu) = (open_menu.clone(), open_menu);
     let (reply, all) = (head.clone(), ids.clone());
+    let (side, above) = (if look.phone { 8.0 } else { 16.0 }, if first { 5.0 } else { 1.0 });
 
     rsx! {
         Border {
             node_ref(row),
-            background: color(match (lit.get(), chosen) {
-                (true, _) | (_, true) => with_alpha(p.accent, 0x2E),
-                _ => 0x00000000,
-            }),
-            transitions: transitions([transition(Border::background_property(), ms(220))]),
-            padding: (if look.phone { 8.0 } else { 16.0 }, if first { 5.0 } else { 1.0 }, if look.phone { 8.0 } else { 16.0 }, 1.0),
+            background: color(if chosen { with_alpha(p.accent, 0x2E) } else { 0x00000000 }),
+            transitions: transitions([transition(Border::background_property(), motion::BLINK)]),
+            padding: (side, above, side, 1.0),
             on_pointer_entered: move |e| {
                 if e.pointer().type_() == ferroui_base::input::PointerType::Mouse {
                     hover.set_if_changed(true);
@@ -418,12 +498,31 @@ pub fn MessageRow(messages: Vec<MessageRef>, first: bool, last: bool, look: Chat
             },
             Grid {
                 column_definitions: "Auto,Auto,*",
+                if lit.get() {
+                    Border {
+                        Grid.column_span: 3,
+                        margin: (-side, -above, -side, -1.0),
+                        is_hit_test_visible: false,
+                        background: color(with_alpha(p.accent, 0x3A)),
+                        with(|light| motion::lights_up(light)),
+                    }
+                }
                 if selecting {
-                    Decorator { margin: (2.0, 0.0, 12.0, 6.0), vertical_alignment: VerticalAlignment::Bottom, CheckMark { on: chosen, size: 22.0 } }
+                    Decorator {
+                        margin: (2.0, 0.0, 12.0, 6.0),
+                        vertical_alignment: VerticalAlignment::Bottom,
+                        with(move |mark| {
+                            if turned {
+                                motion::arrives_once(mark, Way::Mark);
+                            }
+                        }),
+                        CheckMark { on: chosen, size: 22.0 }
+                    }
                 }
                 if face {
                     Border {
                         Grid.column: 1,
+                        node_ref(beside),
                         width: 44.0,
                         vertical_alignment: VerticalAlignment::Bottom,
                         horizontal_alignment: HorizontalAlignment::Left,
@@ -434,6 +533,7 @@ pub fn MessageRow(messages: Vec<MessageRef>, first: bool, last: bool, look: Chat
                 }
                 StackPanel {
                     Grid.column: 2,
+                    node_ref(body),
                     orientation: Orientation::Horizontal,
                     spacing: 4.0,
                     horizontal_alignment: if outgoing { HorizontalAlignment::Right } else { HorizontalAlignment::Left },
@@ -461,6 +561,7 @@ fn SenderFace(message: MessageRef) -> Element {
         Button {
             class: "veil",
             corner_radius: 17.0,
+            AutomationProperties.name: client().chat_title(sender),
             on_click: move |_| ui().show_person(sender),
             PeerFace { peer: sender, size: 34.0 }
         }
@@ -478,10 +579,9 @@ fn HoverTools(shown: Signal<bool>, message: MessageRef, look: ChatLook, menu: Ac
             vertical_alignment: VerticalAlignment::Bottom,
             margin: (6.0, 0.0),
             corner_radius: 14.0,
-            background: color(if shown { p.service_bg } else { 0 }),
-            opacity: if shown { 1.0 } else { 0.0 },
-            is_hit_test_visible: shown,
-            transitions: transitions([transition(ferroui_base::Visual::opacity_property(), ms(120))]),
+            background: color(p.service_bg),
+            with(|tools| motion::comes_and_goes(tools, Way::Fade)),
+            is_visible: shown,
             StackPanel {
                 orientation: Orientation::Horizontal,
                 if shown && look.can_send {
@@ -516,6 +616,8 @@ fn BubbleBody(
     let size = client().settings.with(|settings| settings.text_size as f64);
     let find = ui().found.get();
     let Some(head) = messages.first().cloned() else { return border().into_element() };
+    let known = use_hook(|| Rc::new(std::cell::Cell::new(false)));
+    let late = known.replace(true);
     let outgoing = head.outgoing && !look.broadcast;
     let album = messages.len() > 1;
     // The text of an album belongs to one of its pictures, and so do the reactions.
@@ -526,10 +628,8 @@ fn BubbleBody(
     let in_translation = translated.is_some();
     let body: RichText = translated.unwrap_or_else(|| speaker.body.clone());
     let i = inks(theme, outgoing);
-    let peer = look.key.peer;
-    let read = use_memo(move || {
-        client().read(Part::CHATS, |store| store.chats.get(&peer).map_or(0, |chat| chat.read_outbox_max))
-    });
+    let (peer, topic) = (look.key.peer, head.topic);
+    let read = use_memo(move || client().read(Part::CHATS, |store| store.read_by_others(peer, topic)));
     let read = end.id.server_id().is_some_and(|id| id <= read.get());
     let meta = Meta::of(&end, read, look.broadcast);
 
@@ -724,7 +824,7 @@ fn BubbleBody(
 
     let mut foot: Vec<Element> = Vec::new();
     if let Some((id, reactions)) = reactions {
-        let part = rsx! { ReactionsPart { peer, id, reactions, outgoing, bare } };
+        let part = rsx! { ReactionsPart { late, peer, id, reactions, outgoing, bare } };
         match bare {
             true => foot.push(border().margin((0.0, 5.0, 0.0, 0.0)).child(part).into_element()),
             false => parts.push(edge(
@@ -762,7 +862,7 @@ fn BubbleBody(
             Button {
                 class: "row",
                 corner_radius: (4.0, 4.0, corners.bottom_right, corners.bottom_left),
-                height: 38.0,
+                height: room(38.0, &[Font::BODY]),
                 margin: (0.0, 2.0, 0.0, 0.0),
                 border_thickness: (0.0, 1.0, 0.0, 0.0),
                 border_brush: color(i.part),
@@ -794,7 +894,7 @@ fn BubbleBody(
     } else {
         rsx! {
             Grid {
-                Surface { fill: if outgoing { p.bubble_out_bg } else { p.bubble_in_bg }, shadow: p.bubble_shadow, corners }
+                Surface { fill: if outgoing { p.bubble_out_bg } else { p.bubble_in_bg }, shadow: p.bubble_shadow, edge: p.bubble_edge, corners }
                 { content }
             }
         }
@@ -882,7 +982,12 @@ pub fn ServiceRow(message: MessageRef, look: ChatLook) -> Element {
                     show_menu(&row.upcast(), true, vec![danger(icons::TRASH, "Delete", move || ask_delete(peer, vec![id]))]);
                 }
             },
-            NotePart { text, press }
+            StackPanel {
+                NotePart { text, press }
+                if let Some(backdrop) = message.backdrop.clone() {
+                    crate::backdrop::BackdropNews { message: message.clone(), backdrop }
+                }
+            }
         }
     }
 }
@@ -893,7 +998,7 @@ pub fn UnreadRow() -> Element {
     rsx! {
         Border {
             margin: (16.0, 8.0),
-            height: 28.0,
+            height: room(28.0, &[Font::CAPTION]),
             corner_radius: Radius::CONTROL,
             background: color(p.service_bg),
             { strong("New messages", Font::CAPTION, p.service_text).horizontal_alignment(HorizontalAlignment::Center).vertical_alignment(VerticalAlignment::Center) }
@@ -949,6 +1054,7 @@ fn reaction_row(peer: PeerId, id: MessageId, p: Palette) -> Element {
                 on_click: move |e| {
                     e.set_handled(true);
                     close_menu();
+                    crate::system::feel(ferroui_controls::HapticFeedbackType::Confirm);
                     client().react(peer, id, ReactionKind::emoji(text));
                 },
                 { line(text, 20.0, p.text_primary).horizontal_alignment(HorizontalAlignment::Center) }
@@ -1015,6 +1121,7 @@ pub fn message_menu(messages: &[MessageRef], look: ChatLook) -> Vec<Entry> {
         entries.push(Entry::Own(Rc::new(move || reaction_row(peer, id, p))));
         entries.push(Entry::Line);
     }
+    entries.extend(crate::links::entries());
     let marked = selected_text().filter(|text| !text.trim().is_empty());
     if let Some(marked) = marked.clone() {
         entries.push(entry(icons::COPY, "Copy selected text", move || {
@@ -1049,11 +1156,19 @@ pub fn message_menu(messages: &[MessageRef], look: ChatLook) -> Vec<Entry> {
             crate::common::client().translate(from, text, !shown);
         }));
     }
+    spoken_entries(&message, protected, &mut entries);
     if let Some(link) = client.message_link(peer, id) {
         entries.push(entry(icons::LINK, "Copy link", move || crate::common::client().copy(&link, "The link")));
     }
+    let counted = sent && message.views > 0 && client.store.borrow().chats.get(&peer).is_some_and(|chat| chat.has_stats && chat.is_broadcast());
+    if counted {
+        entries.push(entry(icons::POLL, "Statistics", move || ui().show_right(vec![RightPage::Info(peer), RightPage::Statistics(StatsOf::Post(peer, id))])));
+    }
     if !protected {
         media_entries(messages, &mut entries);
+    }
+    if !protected && crate::system::can_share() {
+        entries.extend(share_entry(&message, &speaker, client.message_link(peer, id)));
     }
     if !protected {
         let chosen = ids.clone();
@@ -1120,6 +1235,48 @@ pub fn favorite_entry(document: &Document) -> Entry {
 }
 
 /// What can be done with the file of a message.
+/// Gives a message to another application: its text, its link, and its photo when that is loaded.
+fn share_entry(message: &MessageRef, speaker: &MessageRef, link: Option<String>) -> Option<Entry> {
+    let picture = match &message.media {
+        Some(Media::Photo(photo)) => match client().file(&photo.full.file).get_untracked() {
+            ferrogram_client::FileState::Ready(blob) => Some(blob.0),
+            _ => None,
+        },
+        _ => None,
+    };
+    let text = speaker.body.text.clone();
+    if text.is_empty() && link.is_none() && picture.is_none() {
+        return None;
+    }
+    let title = crate::ui::title_of(ThreadKey::chat(message.peer));
+    Some(entry(icons::OPEN, "Share...", move || {
+        crate::system::share(crate::system::Shared { title: title.clone(), text: text.clone(), link: link.clone(), picture: picture.clone() });
+    }))
+}
+
+/// What can be done with the words of a voice or video message.
+fn spoken_entries(message: &MessageRef, protected: bool, entries: &mut Vec<Entry>) {
+    let client = client();
+    if !client.can_write_out(message) {
+        return;
+    }
+    let (peer, id) = (message.peer, message.id);
+    let spoken = client.store.borrow().spoken.get(&(peer, id)).filter(|spoken| spoken.shown).cloned();
+    let shown = spoken.is_some();
+    entries.push(entry(icons::WORDS, if shown { "Hide the text" } else { "Show as text" }, move || {
+        crate::common::client().write_out(peer, id, !shown);
+    }));
+    let Some(spoken) = spoken.filter(|spoken| !spoken.pending && !spoken.text.is_empty()) else { return };
+    if !protected {
+        let text = spoken.text.clone();
+        entries.push(entry(icons::COPY, "Copy the text", move || crate::common::client().copy(&text, "The text")));
+    }
+    if !spoken.rated {
+        entries.push(entry(icons::LIKE, "The text is right", move || crate::common::client().rate_spoken(peer, id, true)));
+        entries.push(entry(icons::DISLIKE, "The text is wrong", move || crate::common::client().rate_spoken(peer, id, false)));
+    }
+}
+
 fn media_entries(messages: &[MessageRef], entries: &mut Vec<Entry>) {
     for message in messages.iter().take(1) {
         let origin = Some((message.peer, message.id));

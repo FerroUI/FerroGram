@@ -6,6 +6,7 @@ use crate::media::StickerPart;
 use crate::message_list::show_end;
 use crate::ui::Writing;
 use ferrogram_client::host::after;
+use ferrogram_controls::reading::room;
 use ferrogram_core::{text, InlineAnswer, InlineResult, WebPage};
 use std::cell::Cell;
 use std::time::Duration;
@@ -51,7 +52,7 @@ pub fn LinkOffer(writing: Signal<Writing>) -> Element {
         Grid {
             column_definitions: "Auto,*,Auto",
             margin: (14.0, 8.0, 8.0, 0.0),
-            height: 40.0,
+            height: room(40.0, &[Font::BODY, Font::CAPTION]),
             if picture.is_some() {
                 Decorator { width: 38.0, height: 38.0, Picture { source: picture, radius: CornerRadius::uniform(6.0) } }
             } else {
@@ -246,11 +247,17 @@ fn picture_of(result: &InlineResult, side: u32) -> (Option<PictureKey>, Option<P
 fn GalleryCell(result: InlineResult, press: Act) -> Element {
     let (source, small, shape) = picture_of(&result, 260);
     let sticker = result.document.clone().filter(|document| matches!(document.kind, DocumentKind::Sticker { .. }));
+    let spoken = match &result.document {
+        _ if !result.title.is_empty() => result.title.clone(),
+        Some(document) => document.spoken(),
+        None => "Photo".to_string(),
+    };
     let width = if sticker.is_some() { 96.0 } else { (shape * 110.0).clamp(80.0, 220.0) };
     let height = if sticker.is_some() { 96.0 } else { 110.0 };
     rsx! {
         Button {
             class: "veil",
+            AutomationProperties.name: spoken,
             width,
             height,
             corner_radius: Radius::CONTROL,
@@ -275,7 +282,7 @@ fn OfferRow(result: InlineResult, press: Act) -> Element {
     rsx! {
         Button {
             class: "row",
-            height: 54.0,
+            height: room(54.0, &[Font::BODY, Font::CAPTION]),
             corner_radius: Radius::SURFACE,
             on_click: move |_| press(),
             Grid {

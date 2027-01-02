@@ -3,6 +3,8 @@
 //! Nothing here knows the protocol. The service translates what the server sends into these types,
 //! and the demo workspace makes them directly.
 
+use crate::notify::NotifySettings;
+use crate::backdrop::Backdrop;
 use std::collections::BTreeMap;
 use std::ops::Deref;
 use std::rc::Rc;
@@ -86,16 +88,31 @@ impl MessageId {
     }
 }
 
-/// A chat, or one topic of a forum.
+/// A chat, one topic of a forum, or what was saved from one chat.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ThreadKey {
     pub peer: PeerId,
     pub topic: Option<i32>,
+    /// In Saved Messages: only what was saved from this chat.
+    pub from: Option<PeerId>,
 }
 
 impl ThreadKey {
     pub fn chat(peer: PeerId) -> Self {
-        Self { peer, topic: None }
+        Self { peer, topic: None, from: None }
+    }
+
+    pub fn part(peer: PeerId, topic: Option<i32>) -> Self {
+        Self { peer, topic, from: None }
+    }
+
+    pub fn saved(me: PeerId, from: PeerId) -> Self {
+        Self { peer: me, topic: None, from: Some(from) }
+    }
+
+    /// It is a part of a chat, and something lies above it.
+    pub fn is_part(self) -> bool {
+        self.topic.is_some() || self.from.is_some()
     }
 }
 
@@ -204,6 +221,27 @@ pub enum DocumentKind {
     Audio { title: String, performer: String },
 }
 
+/// The channels or bots that are like another one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Similar {
+    pub list: Vec<PeerId>,
+    /// How many more there are for Premium.
+    pub hidden: i32,
+}
+
+/// What is said in a voice or video message, written out by the server.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Spoken {
+    /// The number of the text, or 0 while it is asked for.
+    pub id: i64,
+    pub text: String,
+    /// More of it will come.
+    pub pending: bool,
+    pub shown: bool,
+    /// The user told whether it was right.
+    pub rated: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Document {
     pub id: i64,
@@ -247,6 +285,19 @@ pub enum PreviewKind {
 }
 
 impl Document {
+    /// What it is in words, for those who do not see its picture.
+    pub fn spoken(&self) -> String {
+        match &self.kind {
+            DocumentKind::Sticker { emoji, .. } => format!("{emoji} Sticker").trim_start().to_string(),
+            DocumentKind::Gif => "GIF".into(),
+            DocumentKind::Video { round: false } => "Video".into(),
+            DocumentKind::Video { round: true } => "Video message".into(),
+            DocumentKind::Voice { .. } => "Voice message".into(),
+            DocumentKind::Audio { title, .. } if !title.is_empty() => title.clone(),
+            _ => self.name.clone(),
+        }
+    }
+
     pub fn extension(&self) -> String {
         match self.name.rsplit_once('.') {
             Some((stem, ext)) if !stem.is_empty() && ext.len() <= 10 => ext.to_lowercase(),
@@ -316,6 +367,8 @@ pub struct WebPage {
     pub document: Option<Box<Document>>,
     /// Whether the picture is shown small beside the text.
     pub small: bool,
+    /// Whether it can be read here, as an article.
+    pub article: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -422,8 +475,109 @@ pub enum Media {
     Invoice { title: String, description: String, amount: String },
     Game { title: String, description: String, photo: Option<Photo> },
     Story { peer: PeerId, id: i32 },
+    /// A photo, a video or a voice message that is there for a short time only. It is a kind of its
+    /// own, so that whatever shows, saves, copies or forwards photos and files leaves it out.
+    Passing { media: Box<Media>, lasts: Lasts },
+    /// What was here and is no longer, with the words that say so.
+    Gone(String),
     /// Something this version cannot show, with the words that say what it is.
     Unsupported(String),
+}
+
+/// How long something is there after it was opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Lasts {
+    /// It is opened once, and gone when it is closed.
+    Once,
+    Seconds(i32),
+}
+
+impl Lasts {
+    /// The times the sender can choose.
+    pub const CHOICES: [Lasts; 4] = [Self::Once, Self::Seconds(3), Self::Seconds(10), Self::Seconds(30)];
+
+    /// What the server calls it.
+    pub fn from_seconds(seconds: i32) -> Option<Self> {
+        match seconds {
+            i32::MAX => Some(Self::Once),
+            1.. => Some(Self::Seconds(seconds)),
+            _ => None,
+        }
+    }
+
+    pub fn seconds(self) -> i32 {
+        match self {
+            Self::Once => i32::MAX,
+            Self::Seconds(seconds) => seconds,
+        }
+    }
+
+    /// As short as it stands on the cover.
+    pub fn mark(self) -> String {
+        match self {
+            Self::Once => "1".into(),
+            Self::Seconds(seconds) => format!("{seconds}s"),
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Once => "View once".into(),
+            Self::Seconds(1) => "1 second".into(),
+            Self::Seconds(seconds) => format!("{seconds} seconds"),
+        }
+    }
+}
+
+impl Media {
+    /// The name of what it is, or empty.
+    pub fn label(&self) -> String {
+        match self {
+            Media::WebPage(_) => String::new(),
+            Media::Photo(_) => "Photo".into(),
+            Media::Document(document) => match &document.kind {
+                DocumentKind::File => document.name.clone(),
+                DocumentKind::Video { round: true } => "Video message".into(),
+                DocumentKind::Video { .. } => "Video".into(),
+                DocumentKind::Gif => "GIF".into(),
+                DocumentKind::Sticker { emoji, .. } => format!("{emoji} Sticker").trim().to_string(),
+                DocumentKind::Voice { .. } => "Voice message".into(),
+                DocumentKind::Audio { title, performer } => match (title.is_empty(), performer.is_empty()) {
+                    (false, false) => format!("{performer} – {title}"),
+                    (false, true) => title.clone(),
+                    _ => document.name.clone(),
+                },
+            },
+            Media::Poll(poll) => format!("Poll: {}", poll.question),
+            Media::Checklist(list) => format!("Checklist: {}", list.title),
+            Media::Contact { first_name, last_name, .. } => {
+                format!("Contact: {}", format!("{first_name} {last_name}").trim())
+            }
+            Media::Location { live_until, .. } if *live_until > 0 => "Live location".into(),
+            Media::Location { title, .. } if !title.is_empty() => title.clone(),
+            Media::Location { .. } => "Location".into(),
+            Media::Dice { emoji, .. } => emoji.clone(),
+            Media::Invoice { title, .. } => format!("Invoice: {title}"),
+            Media::Game { title, .. } => format!("Game: {title}"),
+            Media::Story { .. } => "Story".into(),
+            Media::Passing { media, lasts } => {
+                let what = media.label();
+                let small = what.chars().take(1).flat_map(char::to_lowercase).chain(what.chars().skip(1));
+                let first = if *lasts == Lasts::Once { "View-once" } else { "Disappearing" };
+                format!("{first} {}", small.collect::<String>())
+            }
+            Media::Gone(what) | Media::Unsupported(what) => what.clone(),
+        }
+    }
+
+    /// The words that stay when something passed.
+    pub fn gone(&self) -> Media {
+        let what = match self.label() {
+            what if what.is_empty() => "File".to_string(),
+            what => what,
+        };
+        Media::Gone(format!("{what} has expired"))
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -450,6 +604,10 @@ pub enum EntityKind {
     Command,
     /// A picture stands in place of this emoji.
     CustomEmoji(i64),
+    /// Looks that only articles have: as with a marker, and below or above the line.
+    Marked,
+    Lowered,
+    Raised,
 }
 
 /// A part of a text with a meaning or a look. Offsets count bytes.
@@ -560,10 +718,13 @@ pub struct Reaction {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ButtonAction {
+    /// Starts the game of the message.
+    Game,
     Url(String),
     Callback(Vec<u8>),
     SwitchInline { query: String, same_chat: bool },
-    WebApp(String),
+    /// The page of a bot. One of its keyboard may send the bot data.
+    WebApp { url: String, keyboard: bool },
     Copy(String),
     Buy,
     /// A button of a reply keyboard: its text is sent.
@@ -595,6 +756,17 @@ pub enum SendState {
     Failed,
 }
 
+/// What a message tells apart from its text, where the notifications know a rule for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum News {
+    /// A message was pinned for everybody.
+    Pinned,
+    /// Somebody from the contacts uses Telegram now.
+    ContactJoined,
+    /// The user wrote it earlier, for this time.
+    Scheduled,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Message {
     pub id: MessageId,
@@ -618,6 +790,8 @@ pub struct Message {
     pub reply: Option<ReplyInfo>,
     pub forward: Option<ForwardInfo>,
     pub via_bot: String,
+    /// The chat a saved message comes from.
+    pub saved_from: Option<PeerId>,
     /// The album the message belongs to.
     pub album: Option<i64>,
     pub reactions: Vec<Reaction>,
@@ -630,12 +804,19 @@ pub struct Message {
     pub keyboard: Option<Keyboard>,
     /// The text of a message about the chat ("Ada joined the group").
     pub service: Option<String>,
+    pub news: Option<News>,
+    /// The effect that plays over it, or 0.
+    pub effect: i64,
+    /// The background that somebody chose for the chat.
+    pub backdrop: Option<Rc<Backdrop>>,
     pub state: SendState,
     /// What the message was sent with, to find it when the server confirms it.
     pub random_id: i64,
     pub scheduled: bool,
     /// Whether the chat forbids to copy and forward.
     pub protected: bool,
+    /// The number of the page that a link leads to and that the server is still looking at, or 0.
+    pub page_to_come: i64,
 }
 
 impl Message {
@@ -660,6 +841,7 @@ impl Message {
             reply: None,
             forward: None,
             via_bot: String::new(),
+            saved_from: None,
             album: None,
             reactions: Vec::new(),
             new_reaction: false,
@@ -668,16 +850,20 @@ impl Message {
             comments: None,
             keyboard: None,
             service: None,
+            news: None,
+            effect: 0,
+            backdrop: None,
             state: SendState::Sent,
             random_id: 0,
             scheduled: false,
             protected: false,
+            page_to_come: 0,
         }
     }
 
     /// The thread the message is in.
     pub fn key(&self) -> ThreadKey {
-        ThreadKey { peer: self.peer, topic: self.topic }
+        ThreadKey::part(self.peer, self.topic)
     }
 
     /// A voice message or a round video, which is heard rather than read.
@@ -703,36 +889,14 @@ impl Message {
 
     /// The name of what the message carries, or empty.
     pub fn media_label(&self) -> String {
-        match &self.media {
-            None | Some(Media::WebPage(_)) => String::new(),
-            Some(Media::Photo(_)) => "Photo".into(),
-            Some(Media::Document(document)) => match &document.kind {
-                DocumentKind::File => document.name.clone(),
-                DocumentKind::Video { round: true } => "Video message".into(),
-                DocumentKind::Video { .. } => "Video".into(),
-                DocumentKind::Gif => "GIF".into(),
-                DocumentKind::Sticker { emoji, .. } => format!("{emoji} Sticker").trim().to_string(),
-                DocumentKind::Voice { .. } => "Voice message".into(),
-                DocumentKind::Audio { title, performer } => match (title.is_empty(), performer.is_empty()) {
-                    (false, false) => format!("{performer} – {title}"),
-                    (false, true) => title.clone(),
-                    _ => document.name.clone(),
-                },
-            },
-            Some(Media::Poll(poll)) => format!("Poll: {}", poll.question),
-            Some(Media::Checklist(list)) => format!("Checklist: {}", list.title),
-            Some(Media::Contact { first_name, last_name, .. }) => {
-                format!("Contact: {}", format!("{first_name} {last_name}").trim())
-            }
-            Some(Media::Location { live_until, .. }) if *live_until > 0 => "Live location".into(),
-            Some(Media::Location { title, .. }) if !title.is_empty() => title.clone(),
-            Some(Media::Location { .. }) => "Location".into(),
-            Some(Media::Dice { emoji, .. }) => emoji.clone(),
-            Some(Media::Invoice { title, .. }) => format!("Invoice: {title}"),
-            Some(Media::Game { title, .. }) => format!("Game: {title}"),
-            Some(Media::Story { .. }) => "Story".into(),
-            Some(Media::Unsupported(what)) => what.clone(),
-        }
+        self.media.as_ref().map(Media::label).unwrap_or_default()
+    }
+
+    /// The message with what it lets be seen for a short time, for the place that shows it, and how
+    /// long that is. It is not to be kept, copied or passed on.
+    pub fn looked_into(&self) -> Option<(Message, Lasts)> {
+        let Some(Media::Passing { media, lasts }) = &self.media else { return None };
+        Some((Message { media: Some((**media).clone()), protected: true, ..self.clone() }, *lasts))
     }
 
     /// The message in one line, for the chat list, replies and notifications.
@@ -819,6 +983,12 @@ pub struct PeerPhoto {
     pub big: FileRef,
     pub tiny: Option<Blob>,
 }
+/// The button of a bot beside the input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BotMenu {
+    pub text: String,
+    pub url: String,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BotCommand {
@@ -850,6 +1020,14 @@ pub struct User {
     pub is_blocked: bool,
     pub is_support: bool,
     pub commands: Vec<BotCommand>,
+    /// The page that the button beside the input opens.
+    pub menu: Option<BotMenu>,
+    /// The bot has a main page.
+    pub has_page: bool,
+    /// The bot has an app for the menus.
+    pub has_menu_app: bool,
+    /// The bot cannot be added to groups.
+    pub stays_out: bool,
     /// What an inline bot expects after its name. Bots without inline answers have none.
     pub inline_hint: Option<String>,
     /// The index of the colour of the name.
@@ -939,7 +1117,7 @@ pub struct Restrictions {
     pub until: i64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Topic {
     pub id: i32,
     pub title: String,
@@ -951,6 +1129,8 @@ pub struct Topic {
     pub read_outbox_max: i32,
     pub top_message: Option<MessageRef>,
     pub draft: Option<Draft>,
+    /// The settings of its notifications, apart from those of the chat.
+    pub notify: NotifySettings,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1032,6 +1212,11 @@ pub struct Chat {
 
     // What the full information adds.
     pub full_loaded: bool,
+    /// There are stories on the profile.
+    pub kept_stories: bool,
+    /// The server counts for it, in the data centre with this number.
+    pub has_stats: bool,
+    pub stats_dc: i32,
     pub about: String,
     pub invite_link: String,
     /// How many people ask to join.
@@ -1048,13 +1233,22 @@ pub struct Chat {
     pub commands: Vec<BotCommand>,
     pub common_chats: i32,
     pub auto_delete: i32,
+    /// What Telegram suggests about it.
+    pub bar: crate::bar::PeerBar,
+    /// Its own background, which the other side may have chosen for both, and the emoji of its theme.
+    pub backdrop: Option<Rc<Backdrop>>,
+    pub backdrop_theirs: bool,
+    pub style: String,
 
     // The place in the list.
     pub listed: bool,
     pub pinned: bool,
     pub pin_order: i32,
     pub archived: bool,
+    /// Until when the chat is muted, by its own settings or by those of all chats of its kind.
     pub muted_until: i64,
+    /// The settings of its notifications, where they are not those of all chats of its kind.
+    pub notify: NotifySettings,
     pub unread: i32,
     pub unread_mark: bool,
     pub unread_mentions: i32,
@@ -1122,6 +1316,9 @@ impl Chat {
             username: String::new(),
             photo: None,
             color: (id.bare().rem_euclid(7)) as i32,
+            backdrop: None,
+            backdrop_theirs: false,
+            style: String::new(),
             verified: false,
             status: None,
             scam: false,
@@ -1139,6 +1336,9 @@ impl Chat {
             member_count: 0,
             online_count: 0,
             full_loaded: false,
+            kept_stories: false,
+            has_stats: false,
+            stats_dc: 0,
             about: String::new(),
             invite_link: String::new(),
             join_requests: 0,
@@ -1152,11 +1352,13 @@ impl Chat {
             commands: Vec::new(),
             common_chats: 0,
             auto_delete: 0,
+            bar: Default::default(),
             listed: false,
             pinned: false,
             pin_order: 0,
             archived: false,
             muted_until: 0,
+            notify: NotifySettings::default(),
             unread: 0,
             unread_mark: false,
             unread_mentions: 0,
@@ -1197,13 +1399,17 @@ impl Chat {
 
     /// Whether the user may write here.
     pub fn can_send(&self) -> bool {
-        self.can_send_in(None)
+        self.can_send_in(ThreadKey::chat(self.id))
     }
 
     /// Whether the user may write in this part of the chat. The comments of a post are open to
     /// people who are no members of the group, unless the group asks them to join.
-    pub fn can_send_in(&self, topic: Option<i32>) -> bool {
-        let comments = self.kind == ChatKind::Supergroup && !self.forum && topic.is_some();
+    pub fn can_send_in(&self, key: ThreadKey) -> bool {
+        // New notes belong to the user, and not to a chat that something was saved from.
+        if key.from.is_some_and(|from| from != key.peer) {
+            return false;
+        }
+        let comments = self.kind == ChatKind::Supergroup && !self.forum && key.topic.is_some();
         if self.left && self.kind != ChatKind::Private && !(comments && !self.join_to_send) {
             return false;
         }
@@ -1275,6 +1481,40 @@ pub struct Folder {
     pub pinned: Vec<PeerId>,
     pub include: Vec<PeerId>,
     pub exclude: Vec<PeerId>,
+    /// It is shared by a link, or came by one.
+    pub shared: bool,
+    /// The links are those of the user.
+    pub has_links: bool,
+}
+
+impl Folder {
+    /// Only chosen chats can be shared, and not rules about which chats belong to the folder.
+    pub fn can_be_shared(&self) -> bool {
+        let kinds = self.contacts || self.non_contacts || self.groups || self.channels || self.bots;
+        let rules = self.exclude_muted || self.exclude_read || self.exclude_archived || !self.exclude.is_empty();
+        !kinds && !rules
+    }
+}
+
+/// A link by which others can add a folder.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FolderLink {
+    pub title: String,
+    pub url: String,
+    pub peers: Vec<PeerId>,
+}
+
+/// The switches of privacy that hold for all chats.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GlobalPrivacy {
+    /// New chats with strangers are muted and archived.
+    pub archive_new: bool,
+    /// Archived chats stay in the archive when something new comes, even when they are not muted.
+    pub keep_unmuted: bool,
+    /// The same for chats that are in a folder.
+    pub keep_in_folders: bool,
+    /// Others do not see when their messages were read.
+    pub hide_read: bool,
 }
 
 /// The folder of every chat, and the one of the archive.
@@ -1428,7 +1668,7 @@ impl Audience {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Story {
     pub id: i32,
     pub date: i64,
@@ -1438,8 +1678,13 @@ pub struct Story {
     pub seen: bool,
     /// The list names some stories only by their numbers. Their content comes when they are opened.
     pub loaded: bool,
+    /// It stays on the profile after its time.
+    pub kept: bool,
     pub views: i32,
     pub reactions: i32,
+    pub shares: i32,
+    /// The albums on the profile it is in.
+    pub albums: Vec<i32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -1,4 +1,4 @@
-// What the page does for FerroGram: connections, storage, files, sound, video and notifications.
+// What the page does for FerroGram: connections, storage, files, sound and video.
 //
 // The application calls the functions of `globalThis.ferrogramHost`. What takes time gets a number,
 // and its answers go to the exported function `hostEvent(number, name, bytes, text, numbers)`, never
@@ -22,6 +22,40 @@ const out = document.getElementById("out");
 const say = (error) => String(error?.message || error);
 /** Bytes of the application are a view of its memory, which moves. */
 const own = (bytes) => bytes.slice();
+
+// ---- What this browser can do -----------------------------------------------------------------
+
+/** Two pictures of 16 by 16 points, VP9 with an alpha channel: what stickers made of video are. */
+const ASKED =
+    "GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQRChYECGFOAZwEAAAAAAAGXEU2bdLlNu4tTq4QVSalmU6yBbk27i1OrhBZUrmtTrIGT" +
+    "TbuLU6uEH0O2dVOsgdRNu4xTq4QcU7trU6yCAYXsrgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalm" +
+    "oCrXsYMPQkBEiYRCGmZmTYCGQ2hyb21lV0GGQ2hyb21lFlSua7yuuteBAXPFhxpK74TrKQyDgQFV7oEBhoVWX1ZQOeCdsIEQuoEQU8CBAVWw" +
+    "kFWxgQFVuYECVbqBDVW7gQEfQ7Z1AQAAAAAAAKXngQCg4aGrgQAAAIJJg0JQAPAA9gY4JBwYOgAAIEAAexx///5hqG3///7hIFQ0sOxsgHWh" +
+    "saav7oEBpaqCSYNCAADwAPYGOCQcGEYAACBAAHscf//+CTht///+qaEMz/dvL9gLwACgvaGTgQAmAIYAQJKcKEggAANwAABCQHWhoqag7oEB" +
+    "pZuGAECSnChIYAADcAAAeLAYOIFomuzqq7VZrQD7gQAcU7trjbuLs4EAt4b3gQHxgdQ=";
+
+/** Whether the pictures of such a video come with their alpha channel. Without it they have a black ground. */
+let clearVideos = false;
+const askForClearVideos = async () => {
+    const video = document.createElement("video");
+    if (typeof VideoFrame !== "function" || !video.requestVideoFrameCallback) { return; }
+    const address = URL.createObjectURL(new Blob([Uint8Array.from(atob(ASKED), (c) => c.charCodeAt(0))], { type: "video/webm" }));
+    try {
+        video.muted = true;
+        // A video that never played has no picture to ask.
+        await new Promise((done, fail) => {
+            video.requestVideoFrameCallback(done);
+            video.src = address;
+            video.play().catch(fail);
+        });
+        const frame = new VideoFrame(video, { timestamp: 0 });
+        clearVideos = (frame.format ?? "").includes("A");
+        frame.close();
+    } catch { /* It does not play them at all. */ }
+    video.removeAttribute("src");
+    URL.revokeObjectURL(address);
+};
+void askForClearVideos();
 
 // ---- Connections ---------------------------------------------------------------------------
 
@@ -150,120 +184,60 @@ async function hand(id, files) {
     answer(id, "done");
 }
 
-function listenForFiles() {
-    const files = (event) => {
-        const transfer = event.clipboardData ?? event.dataTransfer;
-        return transfer ? [...transfer.files] : [];
-    };
-    const carriesFiles = (event) => event.dataTransfer?.types.includes("Files");
-    const stop = (event) => {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-    };
-    window.addEventListener(
-        "paste",
-        (event) => {
-            const pasted = files(event);
-            if (pasted.length > 0) {
-                stop(event);
-                hand(0, pasted);
-            }
-        },
-        true,
-    );
-    // While something is dragged over a document, the document leaves the pointer to the page.
-    const press = (event) => document.body.classList.toggle("pressed", event.type === "pointerdown");
-    for (const event of ["pointerdown", "pointerup", "pointercancel"]) {
-        window.addEventListener(event, press, true);
-    }
-    let hide = 0;
-    window.addEventListener(
-        "dragover",
-        (event) => {
-            if (carriesFiles(event)) {
-                stop(event);
-                event.dataTransfer.dropEffect = "copy";
-                document.body.classList.add("dropping");
-                clearTimeout(hide);
-                hide = setTimeout(() => document.body.classList.remove("dropping"), 200);
-            }
-        },
-        true,
-    );
-    window.addEventListener(
-        "drop",
-        (event) => {
-            if (carriesFiles(event)) {
-                stop(event);
-                document.body.classList.remove("dropping");
-                hand(0, files(event));
-            }
-        },
-        true,
-    );
-}
-
 /** Kinds a browser shows in a page that cannot run scripts of the file. */
 const SHOWN = /^(application\/pdf|text\/plain|image\/(png|jpeg|gif|webp|avif|bmp)|(audio|video)\/[\w.+-]+)$/;
 
-const addressOf = (bytes, type) => URL.createObjectURL(new Blob([own(bytes)], { type }));
+/**
+ * An address of this page belongs to the site, and the kind of a file is what its sender wrote: as a
+ * page of text or a drawing it could run scripts here.
+ */
+const addressOf = (bytes, type) =>
+    URL.createObjectURL(new Blob([own(bytes)], { type: SHOWN.test(type) ? type : "application/octet-stream" }));
 
-// ---- What lies over the window --------------------------------------------------------------
+// ---- Pictures of notifications --------------------------------------------------------------
 
-/** An element that covers a part of the window. */
-class Layer {
-    constructor() {
-        this.element = null;
-        this.address = "";
-        this.least = 0;
+/** A file as an address that holds all of it: the address of a blob is unknown outside of the page. */
+function dataAddress(mime, bytes) {
+    let text = "";
+    for (let at = 0; at < bytes.length; at += 0x8000) {
+        text += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
     }
-    show(element, address, bounds) {
-        this.hide();
-        this.element = element;
-        this.address = address;
-        element.classList.add("layer");
-        this.move(bounds);
-        out.append(element);
-    }
-    move([x, y, width, height]) {
-        if (this.element) {
-            // An element that needs a certain width is made smaller as a whole.
-            const scale = this.least > width && width > 0 ? width / this.least : 1;
-            Object.assign(this.element.style, {
-                left: `${x}px`,
-                top: `${y}px`,
-                width: `${Math.max(0, width / scale)}px`,
-                height: `${Math.max(0, height / scale)}px`,
-                transform: scale < 1 ? `scale(${scale})` : "",
-            });
-        }
-    }
-    hide() {
-        this.element?.remove();
-        this.element = null;
-        if (this.address.startsWith("blob:")) {
-            URL.revokeObjectURL(this.address);
-        }
-        this.address = "";
-    }
+    return `data:${mime};base64,${btoa(text)}`;
 }
+
+/** The picture of somebody without a photo, as the avatars of the application look. */
+function faceAddress(initials, top, bottom) {
+    const side = 192;
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = side;
+    const context = canvas.getContext("2d");
+    const color = context.createLinearGradient(0, 0, 0, side);
+    color.addColorStop(0, top);
+    color.addColorStop(1, bottom);
+    context.fillStyle = color;
+    context.fillRect(0, 0, side, side);
+    context.fillStyle = "#fff";
+    context.font = `600 ${side * 0.37}px Inter, system-ui, sans-serif`;
+    context.textAlign = "center";
+    const { actualBoundingBoxAscent: above, actualBoundingBoxDescent: below } = context.measureText(initials);
+    context.fillText(initials, side / 2, (side + above - below) / 2);
+    return canvas.toDataURL("image/png");
+}
+
+// ---- Addresses of files -----------------------------------------------------------------------
 
 /** Safari on iOS shows the first page of a document in a page, in its real size. */
 const ON_IOS = "standalone" in navigator && navigator.maxTouchPoints > 1;
-/** The width of a sheet of paper, A4 or Letter. */
-const PAPER_WIDTH = 612;
+/** The pages around documents, with the address of the document in each. */
+const papers = new Map();
 
-const paper = new Layer();
-const screen = new Layer();
-
-/** Keys that the application waits for reach it even while a layer has the focus. */
-function passEscape(element) {
-    element.addEventListener("keydown", (event) => {
-        if (event.key === "Escape") {
-            event.preventDefault();
-            answer(0, "escape");
-        }
-    });
+/** A page that shows the first page of a document in the width it has. */
+function paperOf(address) {
+    const style = "html{background:#525659}body{margin:0}img{display:block;width:100%}";
+    const page = `<!DOCTYPE html><meta name="viewport" content="width=device-width"><style>${style}</style><img alt="" src="${address}">`;
+    const around = URL.createObjectURL(new Blob([page], { type: "text/html" }));
+    papers.set(around, address);
+    return around;
 }
 
 // ---- Sound ---------------------------------------------------------------------------------
@@ -286,11 +260,60 @@ function tellPlayer(ended = false) {
     answer(id, "playing", { numbers: [ended || sound.paused ? 0 : 1, sound.currentTime, length, ended ? 1 : 0] });
 }
 
+/** What plays the sounds of the application. It only exists once the user pressed something. */
 let speaker = null;
+let playing = null;
+let resting = 0;
+
+/** A browser lets a page sound only from a press on, so the first one opens the speaker. */
+async function openSpeaker() {
+    if (speaker || !globalThis.AudioContext) {
+        return;
+    }
+    const opened = new AudioContext();
+    try {
+        await opened.resume();
+        if (!speaker && opened.state === "running") {
+            speaker = opened;
+            await speaker.suspend();
+            return;
+        }
+    } catch {
+        // There is no device for sound.
+    }
+    opened.close().catch(() => {});
+}
+
+/** The speaker sleeps again after a sound. */
+function restAfter(seconds) {
+    clearTimeout(resting);
+    resting = setTimeout(() => void speaker.suspend().catch(() => {}), seconds * 1000 + 400);
+}
+
+/** Plays a sound of the account, or the one of the application when there is none or it cannot be read. */
+async function playTone(bytes) {
+    if (!speaker) {
+        return;
+    }
+    playing?.stop();
+    playing = null;
+    clearTimeout(resting);
+    await speaker.resume();
+    const sound = bytes.length > 0 ? await speaker.decodeAudioData(bytes.buffer).catch(() => null) : null;
+    if (!sound) {
+        chime();
+        restAfter(0.5);
+        return;
+    }
+    playing = speaker.createBufferSource();
+    playing.buffer = sound;
+    playing.connect(speaker.destination);
+    playing.start();
+    restAfter(sound.duration);
+}
 
 function chime() {
-    speaker ??= new AudioContext();
-    const start = speaker.currentTime;
+    const start = speaker.currentTime + 0.02;
     for (const [pitch, delay] of [[784, 0], [1175, 0.09]]) {
         const tone = speaker.createOscillator();
         const volume = speaker.createGain();
@@ -306,15 +329,14 @@ function chime() {
 }
 
 const RECORDED = ["audio/ogg;codecs=opus", "audio/webm;codecs=opus", "audio/mp4"];
+const HEARD = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
 let recorder = null;
 
 async function record(id) {
     const mine = { id, parts: [], levels: [], stopped: false };
     recorder = mine;
     try {
-        mine.stream = await navigator.mediaDevices.getUserMedia({
-            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        });
+        mine.stream = await navigator.mediaDevices.getUserMedia({ audio: HEARD });
     } catch (error) {
         if (recorder === mine) {
             recorder = null;
@@ -379,6 +401,165 @@ async function endRecording(id, keep) {
     const type = mine.media.mimeType.split(";")[0];
     const bytes = new Uint8Array(await new Blob(mine.parts).arrayBuffer());
     answer(id, "recording", { bytes, text: type, numbers: [length, ...waveform(mine.levels)] });
+}
+
+// ---- Video messages -------------------------------------------------------------------------
+
+/** What every application of Telegram plays. A browser that writes neither makes no video messages. */
+const FILMED = ["video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/mp4"];
+const filmedType = () => globalThis.MediaRecorder && FILMED.find((type) => MediaRecorder.isTypeSupported(type));
+
+/** The camera and the microphone for one video message: a square of `side` pixels, `most` seconds at most. */
+class Film {
+    #closed = false;
+    #draw = null;
+
+    constructor(side, most) {
+        Object.assign(this, { side, most, shots: 0, shot: null });
+        this.opened = this.#open();
+        this.opened.catch(() => this.close());
+    }
+
+    async #open() {
+        const stream = await navigator.mediaDevices.getUserMedia({
+            audio: HEARD,
+            video: {
+                facingMode: "user",
+                width: { ideal: this.side },
+                height: { ideal: this.side },
+                aspectRatio: { ideal: 1 },
+                frameRate: { ideal: 30, max: 30 },
+            },
+        });
+        this.stream = stream;
+        if (this.#closed) {
+            this.#release();
+            throw new DOMException("The camera is not wanted any more", "AbortError");
+        }
+        this.track = stream.getVideoTracks()[0];
+        this.video = Object.assign(document.createElement("video"), { muted: true, playsInline: true, srcObject: stream });
+        const next = (_, { mediaTime }) => {
+            this.shots += 1;
+            // The size that comes with a picture is the one before the browser cut it.
+            const { videoWidth: width, videoHeight: height } = this.video;
+            this.shot = { image: this.video, sequence: this.shots, timestamp: mediaTime, width, height };
+            this.#draw?.();
+            this.waits = this.video.requestVideoFrameCallback(next);
+        };
+        this.waits = this.video.requestVideoFrameCallback(next);
+        await this.video.play();
+    }
+
+    /** The newest picture, which the graphics card takes from the video. */
+    sample() {
+        if (this.#closed || this.track?.readyState !== "live") {
+            throw new DOMException("The camera was taken away", "NotReadableError");
+        }
+        return this.shot;
+    }
+
+    get front() {
+        return this.track?.getSettings().facingMode !== "environment";
+    }
+
+    /** A canvas with the middle of the picture, and what draws it there. */
+    #square() {
+        const canvas = Object.assign(document.createElement("canvas"), { width: this.side, height: this.side });
+        const context = canvas.getContext("2d", { alpha: false });
+        const draw = () => {
+            const { videoWidth: width, videoHeight: height } = this.video;
+            const part = Math.min(width, height);
+            context.drawImage(this.video, (width - part) / 2, (height - part) / 2, part, part, 0, 0, this.side, this.side);
+        };
+        draw();
+        return [canvas, draw];
+    }
+
+    /** One picture of it as a JPEG: what is seen before the video is loaded. */
+    async still() {
+        const [canvas] = this.#square();
+        const blob = await new Promise((done) => canvas.toBlob(done, "image/jpeg", 0.85));
+        return new Uint8Array(await blob.arrayBuffer());
+    }
+
+    start() {
+        let track = this.track;
+        const { width, height } = track.getSettings();
+        if (width !== height || width > this.side) {
+            // This camera gives no square of that size by itself.
+            const [canvas, draw] = this.#square();
+            this.#draw = draw;
+            [track] = canvas.captureStream(30).getVideoTracks();
+        }
+        this.parts = [];
+        this.media = new MediaRecorder(new MediaStream([track, ...this.stream.getAudioTracks()]), {
+            mimeType: filmedType(),
+            videoBitsPerSecond: 1_000_000,
+            audioBitsPerSecond: 64_000,
+        });
+        this.media.ondataavailable = ({ data }) => this.parts.push(data);
+        this.ended = new Promise((done) => {
+            this.media.onstop = () => {
+                this.seconds = (performance.now() - this.started) / 1000;
+                done();
+            };
+        });
+        this.started = performance.now();
+        this.media.start(1000);
+        // Also in a tab that is not seen, where the application draws nothing and counts no seconds.
+        this.limit = setTimeout(() => this.#stop(), this.most * 1000);
+    }
+
+    #stop() {
+        clearTimeout(this.limit);
+        if (this.media && this.media.state !== "inactive") {
+            this.media.stop();
+        }
+    }
+
+    /** A browser may write the picture larger than it says, so the file is asked. */
+    async #sizeOf(file) {
+        const video = Object.assign(document.createElement("video"), { preload: "metadata", muted: true });
+        const address = URL.createObjectURL(file);
+        try {
+            await new Promise((done, failed) => Object.assign(video, { onloadedmetadata: done, onerror: failed, src: address }));
+            return [video.videoWidth || this.side, video.videoHeight || this.side];
+        } catch {
+            return [this.side, this.side];
+        } finally {
+            video.removeAttribute("src");
+            URL.revokeObjectURL(address);
+        }
+    }
+
+    async finish() {
+        this.#stop();
+        await this.ended;
+        const mime = this.media.mimeType.split(";")[0];
+        const file = new Blob(this.parts, { type: mime });
+        const [width, height] = await this.#sizeOf(file);
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        return { bytes, mime, width, height, seconds: Math.min(this.seconds, this.most) };
+    }
+
+    #release() {
+        this.stream?.getTracks().forEach((track) => track.stop());
+    }
+
+    close() {
+        if (this.#closed) {
+            return;
+        }
+        this.#closed = true;
+        this.#stop();
+        this.#draw = null;
+        if (this.video) {
+            this.video.cancelVideoFrameCallback(this.waits);
+            this.video.pause();
+            this.video.srcObject = null;
+        }
+        this.#release();
+    }
 }
 
 // ---- Glyphs --------------------------------------------------------------------------------
@@ -515,6 +696,10 @@ globalThis.ferrogramHost = {
         input.oncancel = () => answer(id, "done");
         input.click();
     },
+    async measureFile(id, mime, bytes) {
+        answer(id, "measured", { numbers: await measure(new Blob([own(bytes)], { type: mime })) });
+    },
+    largestFile: () => LARGEST_FILE,
     saveFile(name, mime, bytes) {
         const link = document.createElement("a");
         link.href = addressOf(bytes, mime);
@@ -558,33 +743,22 @@ globalThis.ferrogramHost = {
 
     hasDocuments: () => navigator.pdfViewerEnabled === true,
     showsOnePage: () => ON_IOS,
-    documentShow(bytes, x, y, width, height) {
-        const frame = document.createElement("iframe");
-        const address = addressOf(bytes, "application/pdf");
-        frame.title = "Document";
-        frame.src = `${address}#navpanes=0&view=FitH`;
-        paper.least = ON_IOS ? PAPER_WIDTH : 0;
-        paper.show(frame, address, [x, y, width, height]);
+    playsClearVideos: () => clearVideos,
+    fileAddress(mime, bytes) {
+        const address = addressOf(bytes, mime);
+        if (mime !== "application/pdf") {
+            return address;
+        }
+        return ON_IOS ? paperOf(address) : `${address}#navpanes=0&view=FitH`;
     },
-    documentMove: (...bounds) => paper.move(bounds),
-    documentHide: () => paper.hide(),
-
-    videoShow(bytes, mime, url, looped, ...bounds) {
-        const video = document.createElement("video");
-        const address = url || addressOf(bytes, mime);
-        video.src = address;
-        video.controls = !looped;
-        video.loop = looped;
-        video.muted = looped;
-        video.playsInline = true;
-        video.autoplay = true;
-        video.onerror = () => answer(0, "video-failed");
-        passEscape(video);
-        screen.show(video, address, bounds);
-        video.play().catch(() => {});
+    releaseAddress(address) {
+        const [file] = address.split("#");
+        URL.revokeObjectURL(file);
+        if (papers.has(file)) {
+            URL.revokeObjectURL(papers.get(file));
+            papers.delete(file);
+        }
     },
-    videoMove: (...bounds) => screen.move(bounds),
-    videoHide: () => screen.hide(),
 
     audioPlay(id, bytes, mime, rate) {
         stopPlayer();
@@ -618,32 +792,20 @@ globalThis.ferrogramHost = {
         }
     },
     audioStop: stopPlayer,
+    keepSystemKeyboard,
     canRecord: () => Boolean(navigator.mediaDevices?.getUserMedia && globalThis.MediaRecorder),
     recordStart: (id) => void record(id),
     recordStop: (id, keep) => void endRecording(id, keep),
+    canFilm: () => Boolean(navigator.mediaDevices?.getUserMedia && HTMLVideoElement.prototype.requestVideoFrameCallback && filmedType()),
+    film: (side, most) => new Film(side, most),
 
-    async notificationsAllowed(id, ask) {
-        let allowed = globalThis.Notification?.permission === "granted";
-        if (!allowed && ask && globalThis.Notification?.permission === "default") {
-            allowed = (await Notification.requestPermission()) === "granted";
-        }
-        answerLater(id, allowed ? "yes" : "no");
-    },
-    notify(title, body, tag) {
-        quietly(() => {
-            const note = new Notification(title, { body, tag, icon: "./favicon.svg", silent: true });
-            note.onclick = () => {
-                window.focus();
-                note.close();
-                answer(0, "notification", { text: tag });
-            };
-        });
-    },
     setUnread(count) {
         document.title = count > 0 ? `(${count > 999 ? "999+" : count}) ${TITLE}` : TITLE;
-        quietly(() => (count > 0 ? navigator.setAppBadge?.(count) : navigator.clearAppBadge?.())?.catch(() => {}));
     },
-    playMessageSound: () => quietly(chime),
+    playsTones: () => speaker !== null,
+    playTone: (bytes) => void playTone(own(bytes)).catch(() => {}),
+    dataAddress,
+    faceAddress: (...look) => quietly(() => faceAddress(...look)),
     hasScreenKeyboard: () => matchMedia("(hover: none) and (pointer: coarse)").matches,
     setDark(dark) {
         document.documentElement.dataset.theme = dark ? "dark" : "light";
@@ -673,11 +835,46 @@ globalThis.ferrogramHost = {
     },
 };
 
+let keyboardGuard;
+
+/** The keyboard of a phone stays closed while the app shows its own: the inputs ask for none. */
+function keepSystemKeyboard(closed) {
+    const page = document.getElementById("out");
+    const mark = "ferrogramInput";
+    if (!closed) {
+        keyboardGuard?.disconnect();
+        keyboardGuard = undefined;
+        for (const input of page.querySelectorAll("[data-ferrogram-input]")) {
+            const before = input.dataset[mark];
+            delete input.dataset[mark];
+            before ? input.setAttribute("inputmode", before) : input.removeAttribute("inputmode");
+        }
+        return;
+    }
+    const close = () => {
+        for (const input of page.querySelectorAll("input, textarea, [contenteditable], [inputmode]")) {
+            const now = input.getAttribute("inputmode") ?? "";
+            if (now !== "none") {
+                input.dataset[mark] = now;
+                input.setAttribute("inputmode", "none");
+            }
+        }
+    };
+    close();
+    if (!keyboardGuard) {
+        keyboardGuard = new MutationObserver(close);
+        keyboardGuard.observe(page, { subtree: true, childList: true, attributeFilter: ["inputmode"] });
+    }
+    navigator.virtualKeyboard?.hide?.();
+}
+
 /** Connects the page with the application, before it starts. */
 export function attachHost(runtime) {
     send = (...rest) => runtime.hostEvent(...rest);
-    listenForFiles();
     const seen = () => globalThis.ferrogramHost.isVisible() && answer(0, "seen");
     window.addEventListener("focus", seen);
     document.addEventListener("visibilitychange", seen);
+    for (const press of ["pointerup", "keydown"]) {
+        window.addEventListener(press, () => void openSpeaker(), { capture: true, passive: true });
+    }
 }

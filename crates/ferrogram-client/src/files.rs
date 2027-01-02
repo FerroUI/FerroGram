@@ -71,7 +71,7 @@ struct Job {
 }
 
 pub struct Files {
-    owner: Owner,
+    pub(crate) owner: Owner,
     entries: RefCell<HashMap<Rc<str>, Entry>>,
     clock: Cell<u64>,
     waiting: RefCell<VecDeque<Rc<Job>>>,
@@ -322,7 +322,7 @@ impl Client {
             if bytes.is_empty() {
                 self.file(&job.file).set(FileState::Failed("The file is empty.".into()));
             } else {
-                self.file_ready(&job.file, bytes, true);
+                self.file_ready(&job.file, bytes, !self.is_passing(job.origin));
             }
             self.next_files();
             return;
@@ -339,30 +339,32 @@ impl Client {
 
     /// Loads the message of a file again: the server renews the reference of the file with it.
     fn renew_reference(&self, job: &Rc<Job>) {
-        let Some((peer, message)) = job.origin else {
-            return self.file_failed(job, "The file has expired. Open its chat again.");
-        };
-        let (client, job) = (self.rc(), job.clone());
-        self.fetch_messages(peer, vec![message], move |messages| {
-            let file = messages.iter().find_map(|message| file_of(message, &job.file.key));
-            match file {
-                Some(file) if client.is_running(&job) => {
-                    let fresh = Rc::new(Job {
-                        dc: Cell::new(file.dc),
-                        file,
-                        origin: job.origin,
-                        parts: RefCell::default(),
-                        next: Cell::new(0),
-                        open: Cell::new(0),
-                        end: Cell::new(None),
-                        renewed: Cell::new(true),
-                    });
-                    client.files.running.borrow_mut().insert(fresh.file.key.clone(), fresh.clone());
-                    client.more_parts(&fresh);
-                }
-                _ => client.file_failed(&job, "The file is no longer available."),
+        let (client, old) = (self.rc(), job.clone());
+        let go_on = move |file: Option<FileRef>| match file {
+            Some(file) if client.is_running(&old) => {
+                let fresh = Rc::new(Job {
+                    dc: Cell::new(file.dc),
+                    file,
+                    origin: old.origin,
+                    parts: RefCell::default(),
+                    next: Cell::new(0),
+                    open: Cell::new(0),
+                    end: Cell::new(None),
+                    renewed: Cell::new(true),
+                });
+                client.files.running.borrow_mut().insert(fresh.file.key.clone(), fresh.clone());
+                client.more_parts(&fresh);
             }
-        });
+            _ => client.file_failed(&old, "The file is no longer available."),
+        };
+        let key = job.file.key.clone();
+        match job.origin {
+            Some((peer, message)) => self.fetch_messages(peer, vec![message], move |messages| {
+                go_on(messages.iter().find_map(|message| file_of(message, &key)));
+            }),
+            None if self.renew_article_file(&key, go_on) => {}
+            None => self.file_failed(job, "The file has expired. Open its chat again."),
+        }
     }
 
     fn file_location(&self, source: &FileSource) -> Option<Tl> {
@@ -513,7 +515,11 @@ pub fn files_of(message: &Message) -> Vec<FileRef> {
         files.extend(document.thumb.iter().map(|thumb| thumb.file.clone()));
     }
     let mut files = Vec::new();
-    match &message.media {
+    let media = match &message.media {
+        Some(Media::Passing { media, .. }) => Some(&**media),
+        media => media.as_ref(),
+    };
+    match media {
         Some(Media::Photo(photo)) => files.extend([photo.preview.file.clone(), photo.full.file.clone()]),
         Some(Media::Document(document)) => of_document(document, &mut files),
         Some(Media::WebPage(page)) => {

@@ -3,6 +3,7 @@
 use crate::chat_list::seen_rank;
 use crate::common::*;
 use ferrogram_client::host::{host, PickKind, PickedFile};
+use ferrogram_controls::reading::room;
 
 /// What a press on the row of a peer does.
 #[derive(Clone)]
@@ -50,7 +51,7 @@ pub fn PeerRow(
         Button {
             node_ref(row),
             class: "row",
-            height: 54.0,
+            height: room(54.0, &[Font::BODY, Font::CAPTION]),
             corner_radius: Radius::SURFACE,
             on_click: move |_| (press.0)(peer),
             on_context_requested: move |e| {
@@ -164,7 +165,7 @@ pub fn ContactsPage() -> Element {
                 if empty {
                     Empty { icon: icons::PEOPLE, title: "No contacts", text: "Add people by phone number or from their profile." }
                 } else {
-                    Rows { count, row_height: 56.0, row, end_space: 8.0 }
+                    Rows { count, row_height: room(56.0, &[Font::BODY, Font::CAPTION]), row, end_space: 8.0 }
                 }
             }
         }
@@ -232,7 +233,7 @@ pub fn PeoplePicker(
                 if empty {
                     Empty { icon: icons::PEOPLE, title: "No results" }
                 } else {
-                    Rows { count, row_height: 56.0, row, end_space: 72.0 }
+                    Rows { count, row_height: room(56.0, &[Font::BODY, Font::CAPTION]), row, end_space: 72.0 }
                 }
             }
         }
@@ -256,10 +257,15 @@ pub fn PhotoButton(
             corner_radius: size / 2.0,
             horizontal_alignment: HorizontalAlignment::Center,
             ToolTip.tip: "Choose a photo",
+            AutomationProperties.name: "Choose a photo",
             on_click: move |_| {
                 host().pick_files(PickKind::Image, false, Box::new(move |files| {
-                    if let (Some(picked), true) = (files.into_iter().next(), file.is_alive()) {
-                        file.set(Some(picked));
+                    if let Some(picked) = files.into_iter().next() {
+                        crate::photo_editor::edit_face(picked, move |made| {
+                            if file.is_alive() {
+                                file.set(Some(made));
+                            }
+                        });
                     }
                 }));
             },
@@ -282,7 +288,7 @@ pub fn PhotoButton(
                 }
                 Border {
                     width: 30.0,
-                    height: 30.0,
+                    height: room(30.0, &[Font::CAPTION]),
                     corner_radius: 15.0,
                     background: color(p.accent_fill),
                     border_brush: color(p.sidebar_bg),

@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>New build</title>
+<style>
+  :root { --bg: #fff; --text: #111; --hint: #777; --link: #2a7fd4; --button: #2a7fd4; --button-text: #fff; --section: #f3f4f6; --danger: #d33; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; padding: 18px 16px 28px; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, sans-serif; user-select: none; }
+  h1 { font-size: 21px; margin: 4px 0 2px; }
+  p { margin: 0 0 16px; color: var(--hint); }
+  h2 { font-size: 13px; font-weight: 600; margin: 18px 4px 7px; color: var(--link); }
+  .card { background: var(--section); border-radius: 12px; overflow: hidden; }
+  .row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 14px; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+  .row + .row { border-top: 1px solid color-mix(in srgb, var(--hint) 18%, transparent); }
+  .row:hover { background: color-mix(in srgb, var(--hint) 9%, transparent); }
+  .row:focus-visible, input:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
+  .row span { flex: 1; }
+  .row small { display: block; color: var(--hint); font-size: 13px; }
+  .mark { width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--hint); flex: none; }
+  [aria-checked="true"] .mark { border: 6px solid var(--button); }
+  .switch { width: 40px; height: 24px; border-radius: 12px; background: color-mix(in srgb, var(--hint) 45%, transparent); position: relative; transition: background .15s; flex: none; }
+  .switch::after { content: ""; position: absolute; left: 3px; top: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: left .15s; }
+  [aria-checked="true"] .switch { background: var(--button); }
+  [aria-checked="true"] .switch::after { left: 19px; }
+  input { width: 100%; padding: 12px 14px; border: 0; background: none; color: inherit; font: inherit; user-select: text; }
+  input::placeholder { color: var(--hint); }
+  progress { width: 100%; height: 6px; margin-top: 14px; accent-color: var(--button); }
+  #log { white-space: pre-wrap; padding: 12px 14px; font: 13px/1.5 ui-monospace, monospace; user-select: text; }
+</style>
+</head>
+<body>
+<main id="form">
+  <h1>New build</h1>
+  <p>Choose what is built. The bot writes when it is ready.</p>
+  <h2>Branch</h2>
+  <div class="card" role="radiogroup" aria-label="Branch" id="branches"></div>
+  <h2>Options</h2>
+  <div class="card">
+    <button class="row" role="switch" aria-checked="true" data-option="tests"><span>Run the tests<small>About four minutes more</small></span><i class="switch"></i></button>
+    <button class="row" role="switch" aria-checked="false" data-option="clean"><span>Start clean<small>Without what the last build left</small></span><i class="switch"></i></button>
+  </div>
+  <h2>Note</h2>
+  <div class="card"><input id="note" placeholder="What is this build for?" maxlength="120" aria-label="Note"></div>
+</main>
+<main id="running" hidden>
+  <h1>Build 1484</h1>
+  <p id="what"></p>
+  <div class="card"><div id="log"></div></div>
+  <progress id="bar" max="100" value="0"></progress>
+</main>
+<script>
+  // The same messages that the script of Telegram for these pages sends and hears.
+  const post = (type, data = {}) => window.TelegramWebviewProxy
+    ? window.TelegramWebviewProxy.postEvent(type, JSON.stringify(data))
+    : parent.postMessage(JSON.stringify({ eventType: type, eventData: data }), "*");
+  const heard = {};
+  const receiveEvent = (type, data) => heard[type]?.(data ?? {});
+  window.Telegram = { WebView: { receiveEvent } };
+  if (!window.TelegramWebviewProxy) {
+    addEventListener("message", (e) => {
+      if (e.source !== parent || typeof e.data !== "string") return;
+      try { const { eventType, eventData } = JSON.parse(e.data); receiveEvent(eventType, eventData); } catch { /* not for this page */ }
+    });
+  }
+
+  const element = (id) => document.getElementById(id);
+  const colors = { bg_color: "--bg", text_color: "--text", hint_color: "--hint", link_color: "--link", button_color: "--button", button_text_color: "--button-text", secondary_bg_color: "--section", destructive_text_color: "--danger" };
+  heard.theme_changed = ({ theme_params = {} }) => {
+    for (const [name, variable] of Object.entries(colors)) {
+      if (theme_params[name]) document.documentElement.style.setProperty(variable, theme_params[name]);
+    }
+  };
+
+  const branches = [["main", "Last build 6 minutes, passed"], ["text-menu", "Last build 2 minutes, failed"], ["release", "Built three days ago"]];
+  let branch = "main", changed = false, timer = 0;
+  const change = () => { if (!changed) { changed = true; post("web_app_setup_closing_behavior", { need_confirmation: true }); } };
+  for (const [name, about] of branches) {
+    const row = document.createElement("button");
+    row.className = "row";
+    row.setAttribute("role", "radio");
+    row.setAttribute("aria-checked", String(name === branch));
+    row.innerHTML = `<i class="mark"></i><span>${name}<small>${about}</small></span>`;
+    row.onclick = () => {
+      branch = name;
+      change();
+      for (const other of element("branches").children) other.setAttribute("aria-checked", String(other === row));
+      post("web_app_trigger_haptic_feedback", { type: "selection_change" });
+      button();
+    };
+    element("branches").append(row);
+  }
+  for (const option of document.querySelectorAll("[data-option]")) {
+    option.onclick = () => {
+      change();
+      option.setAttribute("aria-checked", String(option.getAttribute("aria-checked") !== "true"));
+      post("web_app_trigger_haptic_feedback", { type: "impact", impact_style: "light" });
+    };
+  }
+  element("note").oninput = change;
+
+  const button = (more = {}) => post("web_app_setup_main_button", { is_visible: true, is_active: true, is_progress_visible: false, text: `Build ${branch}`, ...more });
+  const isOn = (name) => document.querySelector(`[data-option=${name}]`).getAttribute("aria-checked") === "true";
+
+  heard.main_button_pressed = () => {
+    if (!element("running").hidden) return post("web_app_close");
+    post("web_app_open_popup", { title: "Start the build?", message: `The branch ${branch} is built${isOn("tests") ? " and tested" : ""}.`, buttons: [{ id: "go", type: "default", text: "Start" }, { id: "no", type: "cancel" }] });
+  };
+  heard.popup_closed = ({ button_id }) => {
+    if (button_id === "go") run();
+    if (button_id === "stop") form();
+  };
+  heard.back_button_pressed = () => post("web_app_open_popup", { message: "Stop this build?", buttons: [{ id: "stop", type: "destructive", text: "Stop" }, { id: "no", type: "cancel" }] });
+  heard.settings_button_pressed = () => post("web_app_open_popup", { title: "New build", message: "A page of the demo. It talks to the application as the pages of bots do.", buttons: [{ id: "ok", type: "ok" }] });
+
+  function form() {
+    clearInterval(timer);
+    element("form").hidden = false;
+    element("running").hidden = true;
+    post("web_app_setup_back_button", { is_visible: false });
+    button();
+  }
+
+  function run() {
+    const steps = ["Fetching the sources", isOn("clean") ? "Starting clean" : "Using the last build", "Compiling", ...(isOn("tests") ? ["Running 412 tests"] : []), "Packing", "Done"];
+    element("form").hidden = true;
+    element("running").hidden = false;
+    element("what").textContent = `${branch}${element("note").value ? " – " + element("note").value : ""}`;
+    element("log").textContent = "";
+    element("bar").value = 0;
+    post("web_app_setup_back_button", { is_visible: true });
+    button({ text: "Building", is_active: false, is_progress_visible: true });
+    let at = 0;
+    timer = setInterval(() => {
+      element("log").textContent += (at ? "\n" : "") + steps[at++];
+      element("bar").value = 100 * at / steps.length;
+      if (at === steps.length) {
+        clearInterval(timer);
+        changed = false;
+        post("web_app_setup_closing_behavior", { need_confirmation: false });
+        post("web_app_setup_back_button", { is_visible: false });
+        post("web_app_trigger_haptic_feedback", { type: "notification", notification_type: "success" });
+        button({ text: "Close" });
+      }
+    }, 900);
+  }
+
+  post("iframe_ready", { reload_supported: true });
+  post("web_app_request_theme");
+  post("web_app_setup_settings_button", { is_visible: true });
+  form();
+  post("web_app_ready");
+</script>
+</body>
+</html>

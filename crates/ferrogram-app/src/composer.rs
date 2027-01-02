@@ -5,11 +5,15 @@ use crate::bubble::press_button;
 use crate::common::*;
 use crate::media::StickerPart;
 use crate::message_list::show_end;
+use crate::mini_app::MenuPageButton;
 use crate::offers::{BotOffers, LinkOffer};
+use crate::passing::{can_pass, OnceSwitch};
+use crate::round::{self, can_film, Filming, Step};
 use crate::ui::Writing;
 use ferrogram_client::host::{after, Recording};
+use ferrogram_controls::reading::room;
 use ferrogram_core::text::{byte_offset, utf16_len};
-use ferrogram_core::{emoji, BotCommand, Keyboard, StickerSet};
+use ferrogram_core::{emoji, BotCommand, Keyboard, Lasts, StickerSet};
 use ferroui_base::input::KeyModifiers;
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
@@ -40,13 +44,14 @@ fn ending(store: &Store, key: ThreadKey, now: i64) -> Ending {
             return Ending::Start;
         }
     }
-    let may_write = chat.can_send_in(key.topic);
+    let may_write = chat.can_send_in(key);
     if chat.left && !key.peer.is_user() && !may_write {
         return Ending::Join;
     }
     if !may_write {
         return match chat.is_broadcast() {
             true => Ending::Reader { muted: chat.is_muted(now) },
+            false if key.from.is_some() => Ending::Closed("Messages that were saved from this chat".into()),
             false => Ending::Closed("You can't send messages in this group.".into()),
         };
     }
@@ -68,7 +73,11 @@ pub fn Composer(thread: ThreadKey) -> Element {
     let p = theme().palette();
     let ending = use_memo(move || {
         let now = client().minute.get();
-        client().read(Part::CHATS.and(Part::MESSAGES).and(Part::ACCOUNT), |store| ending(store, thread, now))
+        let waits = ui().starts.with(|starts| starts.contains_key(&thread.peer));
+        client().read(Part::CHATS.and(Part::MESSAGES).and(Part::ACCOUNT), |store| match ending(store, thread, now) {
+            Ending::Write { .. } if waits => Ending::Start,
+            ending => ending,
+        })
     });
     let peer = thread.peer;
     let wide = |text: &str, press: Act| {
@@ -79,7 +88,7 @@ pub fn Composer(thread: ThreadKey) -> Element {
                 border_thickness: (0.0, 1.0, 0.0, 0.0),
                 Button {
                     class: "row",
-                    height: 50.0,
+                    height: room(50.0, &[Font::BODY]),
                     corner_radius: 0.0,
                     on_click: move |_| press(),
                     { strong(text, Font::BODY, p.accent_light).horizontal_alignment(HorizontalAlignment::Center) }
@@ -91,16 +100,20 @@ pub fn Composer(thread: ThreadKey) -> Element {
         Ending::Write { hint } => rsx! { Writer { thread, hint } },
         Ending::Join => wide("Join", act(move || client().join(peer))),
         Ending::Reader { muted } => wide(if muted { "Unmute" } else { "Mute" }, act(move || {
-            client().mute(peer, if muted { 0 } else { crate::chat_list::FOREVER });
+            client().mute(peer, if muted { 0 } else { ferrogram_core::FOREVER });
         })),
-        Ending::Start => wide("Start", act(move || client().start_bot(peer.bare(), ""))),
+        Ending::Start => wide("Start", act(move || {
+            let mut start = String::new();
+            ui().starts.update(|starts| start = starts.remove(&peer).unwrap_or_default());
+            client().start_bot(peer.bare(), &start);
+        })),
         Ending::Unblock => wide("Unblock", act(move || client().block(peer, false))),
         Ending::Closed(text) => rsx! {
             Border {
                 background: color(p.composer_bg),
                 border_brush: color(p.divider),
                 border_thickness: (0.0, 1.0, 0.0, 0.0),
-                height: 50.0,
+                height: room(50.0, &[Font::BODY]),
                 { line(text, Font::BODY, p.text_secondary).horizontal_alignment(HorizontalAlignment::Center) }
             }
         },
@@ -163,6 +176,8 @@ struct Pen {
     /// The place in the offers.
     at: Signal<usize>,
     recording: Signal<Option<(f64, f64)>>,
+    /// What is recorded can be heard only once.
+    once: Signal<bool>,
     picker: Signal<bool>,
     /// What the picker shows, and what is looked for in it.
     tab: Signal<PickerTab>,
@@ -175,15 +190,28 @@ ferroui_base::ferro_thread_local! {
     static RECORDING: Cell<Option<ThreadKey>> = const { Cell::new(None) };
 }
 
-/// Starts a voice message in a chat that is open, or ends and sends it, for the checks.
-pub fn record_in(thread: ThreadKey, start: bool) -> bool {
-    let pen = PENS.with(|pens| pens.borrow().iter().find(|pen| pen.thread == thread).copied());
-    match pen {
-        Some(pen) if start => record(pen),
-        Some(pen) => finish_recording(pen, true),
-        None => return false,
+/// Starts a voice or a video message in a chat that is open, sends it or throws it away, for the checks.
+pub fn record_in(thread: ThreadKey, what: &str) -> bool {
+    let Some(pen) = PENS.with(|pens| pens.borrow().iter().find(|pen| pen.thread == thread).copied()) else { return false };
+    match what {
+        "start" => record(pen),
+        "video" if can_film() => round::begin(thread),
+        "send" => finish_recording(pen, true),
+        "cancel" => finish_recording(pen, false),
+        _ => return false,
     }
     true
+}
+
+/// The input of a chat that is seen.
+pub fn input_of(thread: ThreadKey) -> Option<Ref<TextBox>> {
+    let pen = PENS.with(|pens| pens.borrow().iter().find(|pen| pen.thread == thread).copied())?;
+    pen.input.get().filter(|input| input.is_effectively_visible())
+}
+
+/// The chat an input belongs to.
+pub fn thread_of(input: &Ref<TextBox>) -> Option<ThreadKey> {
+    PENS.with(|pens| pens.borrow().iter().find(|pen| pen.input.get().is_some_and(|known| known.ptr_eq(input))).map(|pen| pen.thread))
 }
 
 /// Opens the emoji, stickers or GIFs of a chat, with what is looked for after a colon.
@@ -207,11 +235,21 @@ impl PartialEq for Pen {
 }
 
 /// Whether an input takes the focus by itself. A keyboard on the screen would cover the messages.
-fn types_at_once() -> bool {
+pub fn types_at_once() -> bool {
     !ui().is_phone() && !host().has_screen_keyboard()
 }
 
 impl Pen {
+    /// The answer is on its way.
+    fn forget_reply(&self) {
+        if self.writing.is_alive() {
+            self.writing.update(|writing| {
+                writing.reply = None;
+                writing.quote.clear();
+            });
+        }
+    }
+
     fn text(&self) -> String {
         self.writing.with_untracked(|writing| writing.text.clone())
     }
@@ -227,6 +265,36 @@ impl Pen {
             input.focus();
         }
         self.caret.set(caret);
+    }
+
+    /// Answers the message above or below the one that is answered now. Below the newest one it is none.
+    fn reply_beside(&self, up: bool) {
+        let now = self.writing.with_untracked(|writing| writing.reply.as_ref().map(|message| message.id));
+        let next = {
+            let client = client();
+            let store = client.store.borrow();
+            let Some(thread) = store.thread(self.thread) else { return };
+            let mut messages = thread.messages.values().filter(|message| message.id.server_id().is_some() && message.service.is_none());
+            match (now, up) {
+                (None, true) => messages.next_back().cloned(),
+                (None, false) => return,
+                (Some(now), true) => match messages.rfind(|message| message.id < now) {
+                    Some(message) => Some(message.clone()),
+                    None => return,
+                },
+                (Some(now), false) => messages.find(|message| message.id > now).cloned(),
+            }
+        };
+        match next {
+            Some(message) => {
+                ui().reply_to(self.thread, &message, String::new());
+                ui().open_message(self.thread, message.id);
+            }
+            None => self.writing.update(|writing| {
+                writing.reply = None;
+                writing.quote.clear();
+            }),
+        }
     }
 
     fn insert(&self, part: &str) {
@@ -325,31 +393,23 @@ impl Pen {
     }
 }
 
-/// Files that were pasted or dropped on the window go to the chat in front, or to the open dialog.
-pub fn files_dropped(files: Vec<ferrogram_client::host::PickedFile>) {
-    let Some(thread) = untrack(|| ui().current()) else { return };
-    let may = client().store.borrow().chats.get(&thread.peer).is_some_and(ferrogram_core::Chat::can_send);
-    if !may {
-        return;
-    }
-    let before = match ui().dialog.get_untracked() {
-        Some(Dialog::Files { key, files }) if key == thread => files,
-        Some(_) => return,
-        None => Vec::new(),
-    };
-    take_files(thread, before.into_iter().chain(files).collect());
+/// Empties the input of a chat after a dialog has sent what was in it.
+pub fn forget_draft(thread: ThreadKey) {
+    ui().writing(thread).update(|writing| *writing = Writing { version: writing.version + 1, ..Writing::default() });
+    client().save_draft(thread, "", None);
+    show_end(thread);
 }
 
 /// Opens the dialog that sends files.
-pub fn take_files(thread: ThreadKey, files: Vec<ferrogram_client::host::PickedFile>) {
+pub fn take_files(thread: ThreadKey, files: Vec<ferrogram_client::host::PickedFile>, as_files: bool) {
     if !files.is_empty() {
-        ui().show(Dialog::Files { key: thread, files });
+        ui().show(Dialog::Files { key: thread, files, as_files });
     }
 }
 
 fn attach_menu(thread: ThreadKey) -> Vec<Entry> {
     let pick = move |kind: PickKind| {
-        host().pick_files(kind, true, Box::new(move |files| take_files(thread, files)));
+        host().pick_files(kind, true, Box::new(move |files| take_files(thread, files, kind == PickKind::Any)));
     };
     let polls = client().store.borrow().chats.get(&thread.peer).is_some_and(|chat| chat.is_group() || chat.is_broadcast() || chat.kind == ChatKind::Bot);
     let broadcast = client().store.borrow().chats.get(&thread.peer).is_some_and(|chat| chat.is_broadcast());
@@ -363,8 +423,15 @@ fn attach_menu(thread: ThreadKey) -> Vec<Entry> {
     if !broadcast {
         entries.push(entry(icons::CHECKLIST, "Checklist", move || ui().show(Dialog::Checklist(thread))));
     }
+    if can_film() {
+        entries.push(entry(icons::FILM, "Video message", move || {
+            ui().films.set_if_changed(true);
+            round::begin(thread);
+        }));
+    }
     entries.push(entry(icons::PERSON, "Contact", move || ui().show(Dialog::Contact(thread))));
     entries.push(entry(icons::PLACE, "Location", move || ui().show(Dialog::Location(thread))));
+    entries.extend(crate::menu_apps::attach_entries(thread.peer));
     entries
 }
 
@@ -378,6 +445,7 @@ fn Writer(thread: ThreadKey, hint: String) -> Element {
             caret: signal(0),
             at: signal(0),
             recording: signal(None),
+            once: signal(false),
             picker: signal(false),
             tab: signal(PickerTab::Emoji),
             query: signal(String::new()),
@@ -405,7 +473,8 @@ fn Writer(thread: ThreadKey, hint: String) -> Element {
         pen
     });
     let p = theme().palette();
-    let recording = pen.recording.with(Option::is_some);
+    let filming = use_memo(move || films_in(thread).is_some());
+    let recording = pen.recording.with(Option::is_some) || filming.get();
     rsx! {
         Border {
             background: color(p.composer_bg),
@@ -459,8 +528,9 @@ fn AboveInput(pen: Pen) -> Element {
     rsx! {
         Grid {
             column_definitions: "Auto,*,Auto",
+            with(|bar| motion::comes_and_goes(bar, Way::Rise)),
             margin: (14.0, 8.0, 8.0, 0.0),
-            height: 40.0,
+            height: room(40.0, &[Font::BODY, Font::CAPTION]),
             Icon { path: if editing { icons::EDIT } else { icons::REPLY }, size: 21.0, color: p.accent }
             Button {
                 Grid.column: 1,
@@ -516,7 +586,7 @@ fn Offers(pen: Pen) -> Element {
                     // The picture belongs to who is offered, and not to the place in the list.
                     key: format!("{index}:{first}:{second}"),
                     class: "row",
-                    height: 38.0,
+                    height: room(38.0, &[Font::BODY]),
                     corner_radius: Radius::CONTROL,
                     background: color(if index == at { p.accent_subtle } else { 0 }),
                     on_click: move |_| pen.accept(&offer),
@@ -536,6 +606,7 @@ fn Offers(pen: Pen) -> Element {
         .collect();
     rsx! {
         ScrollViewer {
+            with(|offers| motion::comes_and_goes(offers, Way::Rise)),
             max_height: 230.0,
             horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
             StackPanel { margin: 6.0, { in_order(rows) } }
@@ -555,6 +626,11 @@ fn InputRow(pen: Pen, hint: String) -> Element {
             let chat = store.chats.get(&pen.thread.peer);
             let user = store.users.get(&pen.thread.peer.bare()).filter(|_| pen.thread.peer.is_user());
             chat.is_some_and(|chat| !chat.commands.is_empty()) || user.is_some_and(|user| !user.commands.is_empty())
+        })
+    });
+    let page = use_memo(move || {
+        client().read(Part::CHATS, |store| {
+            store.users.get(&pen.thread.peer.bare()).filter(|_| pen.thread.peer.is_user()).and_then(|user| user.menu.clone())
         })
     });
     let version = use_memo(move || pen.writing.with(|writing| writing.version));
@@ -602,6 +678,11 @@ fn InputRow(pen: Pen, hint: String) -> Element {
             if ui().is_phone() {
                 pen.picker.set_if_changed(false);
             }
+            if let Some(input) = pen.input.get() {
+                // A phone has a button for that, and Enter starts a line.
+                let sends = client().settings.with_untracked(|settings| settings.enter_sends) && !ui().is_phone();
+                crate::keyboard::enter_sends(&input, sends);
+            }
         })
         .with(move |input| {
             // Keys are looked at before the input uses them.
@@ -622,7 +703,8 @@ fn InputRow(pen: Pen, hint: String) -> Element {
             Some(chat.writes_as.unwrap_or_else(|| store.self_peer()))
         })
     });
-    let can_record = host().can_record();
+    let films = can_film() && (ui().films.get() || !host().can_record());
+    let records = empty && !editing && (films || host().can_record());
     let picker = pen.picker.get();
     rsx! {
         Grid {
@@ -643,7 +725,14 @@ fn InputRow(pen: Pen, hint: String) -> Element {
                     entries: Rc::new(move || attach_menu(pen.thread)) as Rc<dyn Fn() -> Vec<Entry>>,
                 }
             }
-            if bot.get() && empty {
+            if let Some(menu) = page.get().filter(|_| empty && !editing) {
+                Decorator {
+                    Grid.column: 1,
+                    vertical_alignment: VerticalAlignment::Bottom,
+                    margin: (2.0, 4.0),
+                    MenuPageButton { peer: pen.thread.peer, menu, narrow: ui().is_phone() }
+                }
+            } else if bot.get() && empty {
                 Decorator {
                     Grid.column: 1,
                     vertical_alignment: VerticalAlignment::Bottom,
@@ -671,29 +760,51 @@ fn InputRow(pen: Pen, hint: String) -> Element {
                 margin: (2.0, 1.0, 0.0, 1.0),
                 on_context_requested: move |e| {
                     e.set_handled(true);
+                    if let Some(button) = send_button.get().filter(|_| records && can_film() && host().can_record()) {
+                        // It goes on with what was chosen last.
+                        let choose = move |films: bool| {
+                            ui().films.set_if_changed(films);
+                            record(pen);
+                        };
+                        show_menu(&button.upcast(), false, vec![
+                            entry(icons::MICROPHONE, "Record voice message", move || choose(false)),
+                            entry(icons::FILM, "Record video message", move || choose(true)),
+                        ]);
+                        return;
+                    }
                     if empty || editing {
                         return;
                     }
                     if let Some(button) = send_button.get() {
-                        show_menu(&button.upcast(), false, vec![
+                        let mut entries = vec![
                             entry(icons::BELL_OFF, "Send without sound", move || pen.send(true, None)),
                             entry(icons::CLOCK, "Schedule message", move || {
                                 ui().show(Dialog::Schedule { key: pen.thread, text: pen.text() });
                             }),
-                        ]);
+                        ];
+                        // Effects are for two.
+                        if pen.thread.peer.is_user() && pen.thread.peer != client().store.borrow().self_peer() {
+                            entries.push(entry(icons::STAR, "Send with an effect", move || {
+                                ui().show(Dialog::Effect { key: pen.thread, text: pen.text() });
+                            }));
+                        }
+                        show_menu(&button.upcast(), false, entries);
                     }
                 },
-                if empty && !editing && can_record {
-                    IconButton { icon: icons::MICROPHONE, tip: "Record voice message", size: 38.0, press: act(move || record(pen)) }
-                } else {
-                    IconButton {
-                        icon: if editing { icons::CHECK } else { icons::SEND },
-                        tip: if editing { "Save" } else { "Send (right-click for options)" },
-                        size: 38.0,
-                        glyph_size: 22.0,
-                        active: !empty || editing,
-                        press: act(move || pen.send(false, None)),
-                    }
+                // One button, whose icon changes with what it does.
+                IconButton {
+                    icon: if records { if films { icons::FILM } else { icons::MICROPHONE } } else if editing { icons::CHECK } else { icons::SEND },
+                    tip: match (records, films) {
+                        (true, true) => "Record video message (right-click for voice)",
+                        (true, false) if can_film() => "Record voice message (right-click for video)",
+                        (true, false) => "Record voice message",
+                        _ if editing => "Save",
+                        _ => "Send (right-click for options)",
+                    },
+                    size: 38.0,
+                    glyph_size: if records { 20.0 } else { 22.0 },
+                    active: !empty || editing,
+                    press: act(move || if records { record(pen) } else { pen.send(false, None) }),
                 }
             }
         }
@@ -736,6 +847,7 @@ fn SpeakerButton(peer: PeerId, speaker: PeerId) -> Element {
                 padding: 0.0,
                 corner_radius: 16.0,
                 ToolTip.tip: "Choose who you write as",
+                AutomationProperties.name: "Choose who you write as",
                 on_click: move |_| choose(),
                 PeerFace { peer: speaker, size: 30.0, own: true }
             }
@@ -747,6 +859,10 @@ fn key_down(pen: Pen, e: &ferroui_base::input::KeyEventArgs) {
     let modifiers = e.key_modifiers;
     let control = modifiers.contains(KeyModifiers::CONTROL) || modifiers.contains(KeyModifiers::META);
     let shift = modifiers.contains(KeyModifiers::SHIFT);
+    if modifiers.contains(KeyModifiers::ALT) && matches!(e.key, KeyName::Up | KeyName::Down) {
+        // These lead to the other chats.
+        return;
+    }
     let list = untrack(|| {
         let text = pen.text();
         client().store.borrow().chats.get(&pen.thread.peer)?;
@@ -768,8 +884,7 @@ fn key_down(pen: Pen, e: &ferroui_base::input::KeyEventArgs) {
             true
         }
         KeyName::Enter => {
-            let plain = client().settings.with_untracked(|settings| settings.enter_sends) && !ui().size.with_untracked(|size| size.0 < crate::ui::PHONE);
-            if (plain && !shift) || control {
+            if sends(e.key_modifiers) {
                 pen.send(false, None);
                 true
             } else {
@@ -809,6 +924,16 @@ fn key_down(pen: Pen, e: &ferroui_base::input::KeyEventArgs) {
                 false
             }
         }
+        KeyName::End if !shift && (control || pen.text().is_empty()) => {
+            crate::message_list::show_end(pen.thread);
+            true
+        }
+        KeyName::PageUp | KeyName::PageDown => crate::message_list::turn_page(pen.thread, e.key == KeyName::PageUp),
+        // With Command these go through the text, where there is one.
+        KeyName::Up | KeyName::Down if modifiers.contains(KeyModifiers::CONTROL) || (control && pen.text().is_empty()) => {
+            pen.reply_beside(e.key == KeyName::Up);
+            true
+        }
         KeyName::B if control => {
             pen.wrap("**", "**");
             true
@@ -840,9 +965,18 @@ fn key_down(pen: Pen, e: &ferroui_base::input::KeyEventArgs) {
     }
 }
 
-// ---- Voice ----------------------------------------------------------------------------------
+// ---- Voice and video messages ---------------------------------------------------------------
+
+/// The video message that is made in a chat.
+fn films_in(thread: ThreadKey) -> Option<Filming> {
+    ui().filming.get().filter(|filming| filming.thread == thread)
+}
 
 fn record(pen: Pen) {
+    pen.once.set_if_changed(false);
+    if can_film() && (ui().films.get_untracked() || !host().can_record()) {
+        return round::begin(pen.thread);
+    }
     ui().stop_playing();
     RECORDING.set(Some(pen.thread));
     pen.recording.set(Some((0.0, 0.0)));
@@ -863,7 +997,17 @@ fn record(pen: Pen) {
 }
 
 fn finish_recording(pen: Pen, keep: bool) {
-    let options = pen.options();
+    let options = SendOptions { lasts: pen.once.get_untracked().then_some(Lasts::Once), ..pen.options() };
+    if untrack(|| films_in(pen.thread)).is_some() {
+        if !keep {
+            return round::cancel();
+        }
+        return round::finish(move |film| {
+            client().send_round(pen.thread, film.file, film.still, options);
+            pen.forget_reply();
+            show_end(pen.thread);
+        });
+    }
     let sent = Rc::new(Cell::new(false));
     RECORDING.set(None);
     host().record_stop(keep, Box::new(move |recording: Option<Recording>| {
@@ -872,12 +1016,7 @@ fn finish_recording(pen: Pen, keep: bool) {
         }
         if let Some(recording) = recording.filter(|recording| keep && recording.duration > 0.4) {
             client().send_voice(pen.thread, recording, options);
-            if pen.writing.is_alive() {
-                pen.writing.update(|writing| {
-                    writing.reply = None;
-                    writing.quote.clear();
-                });
-            }
+            pen.forget_reply();
             show_end(pen.thread);
         }
     }));
@@ -887,25 +1026,40 @@ fn finish_recording(pen: Pen, keep: bool) {
 #[component(rerender)]
 fn RecordingBar(pen: Pen) -> Element {
     let p = theme().palette();
+    let film = films_in(pen.thread);
     let (seconds, level) = pen.recording.get().unwrap_or_default();
+    let seconds = film.map_or(seconds, |film| f64::from(film.seconds));
     let dot = 10.0 + level.clamp(0.0, 1.0) * 10.0;
+    let text = match film.map(|film| film.step) {
+        Some(Step::Opening) => "Turning the camera on",
+        None | Some(Step::Running) if ui().is_phone() => "Recording",
+        None => "Recording voice message",
+        Some(Step::Running) => "Recording video message",
+        Some(Step::Full) => "This is as long as it can be",
+    };
     rsx! {
         Grid {
-            column_definitions: "Auto,Auto,*,Auto,Auto",
+            with(|bar| motion::arrives(bar, Way::Fade)),
+            column_definitions: "Auto,Auto,*,Auto,Auto,Auto",
             margin: (8.0, 5.0),
-            height: 40.0,
+            height: room(40.0, &[Font::BODY]),
             Border {
                 width: 38.0,
-                Border { width: dot, height: dot, corner_radius: dot / 2.0, background: color(p.danger), horizontal_alignment: HorizontalAlignment::Center, vertical_alignment: VerticalAlignment::Center }
+                if film.is_none_or(|film| film.step != Step::Full) {
+                    Border { with(|point| motion::breathes(point)), width: dot, height: dot, corner_radius: dot / 2.0, background: color(p.danger), horizontal_alignment: HorizontalAlignment::Center, vertical_alignment: VerticalAlignment::Center }
+                }
             }
             { strong(time::duration(seconds), Font::BODY, p.text_primary).grid_column(1).margin((6.0, 0.0)) }
-            { line("Recording voice message", Font::CAPTION + 0.5, p.text_secondary).grid_column(2).margin((8.0, 0.0)) }
-            Decorator {
-                Grid.column: 3,
-                WordButton { text: "Cancel", look: "link", press: act(move || finish_recording(pen, false)) }
+            { line(text, Font::CAPTION + 0.5, p.text_secondary).grid_column(2).margin((8.0, 0.0)) }
+            if can_pass(pen.thread.peer) {
+                Decorator { Grid.column: 3, vertical_alignment: VerticalAlignment::Center, OnceSwitch { on: pen.once } }
             }
             Decorator {
                 Grid.column: 4,
+                WordButton { text: "Cancel", look: "link", press: act(move || finish_recording(pen, false)) }
+            }
+            Decorator {
+                Grid.column: 5,
                 margin: (6.0, 0.0, 0.0, 0.0),
                 IconButton { icon: icons::SEND, tip: "Send", size: 38.0, glyph_size: 22.0, active: true, press: act(move || finish_recording(pen, true)) }
             }
@@ -967,6 +1121,7 @@ fn ReplyKeyboard(thread: ThreadKey) -> Element {
         .collect();
     rsx! {
         ScrollViewer {
+            with(|keys| motion::comes_and_goes(keys, Way::Rise)),
             max_height: 220.0,
             horizontal_scroll_bar_visibility: ScrollBarVisibility::Disabled,
             StackPanel {
@@ -1024,6 +1179,7 @@ fn Picker(pen: Pen) -> Element {
         .collect();
     rsx! {
         Border {
+            with(|picker| motion::comes_and_goes(picker, Way::Rise)),
             height: if phone { 332.0 } else { 300.0 },
             border_brush: color(p.divider),
             border_thickness: (0.0, 1.0, 0.0, 0.0),
@@ -1211,6 +1367,7 @@ fn StickerPage(pen: Pen) -> Element {
                             Button {
                                 key: document.id,
                                 class: "plain",
+                                AutomationProperties.name: document.spoken(),
                                 on_context_requested: move |e| {
                                     e.set_handled(true);
                                     if let Some(scroll) = scroll.get() {
@@ -1361,6 +1518,7 @@ fn FoundStickers(pen: Pen, query: Signal<String>) -> Element {
                 Button {
                     key: document.id,
                     class: "plain",
+                    AutomationProperties.name: document.spoken(),
                     width: 84.0,
                     height: 84.0,
                     padding: 0.0,
@@ -1403,6 +1561,7 @@ fn GifPage(pen: Pen) -> Element {
                 Button {
                     key: document.id,
                     class: "veil",
+                    AutomationProperties.name: "GIF",
                     width: (shape * 110.0).clamp(80.0, 220.0),
                     height: 110.0,
                     corner_radius: Radius::CONTROL,

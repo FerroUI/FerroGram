@@ -2,13 +2,13 @@
 
 use crate::convert::{self, objects, peer_of};
 use crate::host::PickedFile;
+use crate::notify::notify_settings;
 use crate::updates::pin_chat;
 use crate::{explain, Client, Part, Unseen};
 use ferrogram_core::*;
 use ferrogram_mtproto::{call, random_i64, tl, Tl, TlObject, TlValue};
 
 /// "Forever", as the server counts it.
-pub(crate) const FOREVER: i64 = i32::MAX as i64;
 
 impl Client {
     // ---- The list ---------------------------------------------------------------------------
@@ -70,23 +70,6 @@ impl Client {
                 order.iter().map(|&peer| tl("inputDialogPeer").arg("peer", self.input_peer(peer))).collect();
             let query =
                 call("messages.reorderPinnedDialogs").flag("force", true).arg("folder_id", 0).arg("order", order);
-            self.ask(query, |_, _| {});
-        }
-    }
-
-    /// Mutes a chat until a time; zero lets it sound again.
-    pub fn mute(&self, peer: PeerId, until: i64) {
-        let until = until.clamp(0, FOREVER);
-        self.change(Part::CHATS, |store| {
-            if let Some(chat) = store.chats.get_mut(&peer) {
-                chat.muted_until = until;
-            }
-        });
-        self.publish_unread();
-        if self.is_live() {
-            let query = call("account.updateNotifySettings")
-                .arg("peer", tl("inputNotifyPeer").arg("peer", self.input_peer(peer)))
-                .arg("settings", tl("inputPeerNotifySettings").arg("mute_until", until as i32));
             self.ask(query, |_, _| {});
         }
     }
@@ -223,6 +206,7 @@ impl Client {
                 Ok(value) => {
                     client.apply_updates(&value);
                     client.refresh_chat(peer);
+                    client.joined_channel(peer);
                 }
                 Err(error) => {
                     client.change(Part::CHATS, |store| {
@@ -235,6 +219,8 @@ impl Client {
                     client.complain(explain(&error));
                 }
             });
+        } else {
+            self.joined_channel(peer);
         }
     }
 
@@ -273,24 +259,31 @@ impl Client {
         }
         let value = {
             let peers = |list: &[PeerId]| list.iter().map(|&peer| self.input_peer(peer)).collect::<Vec<Tl>>();
-            tl("dialogFilter")
+            let name = if folder.shared { "dialogFilterChatlist" } else { "dialogFilter" };
+            let value = tl(name)
                 .arg("id", folder.id)
                 .arg(
                     "title",
                     tl("textWithEntities").arg("text", folder.title.trim()).arg("entities", Vec::<Tl>::new()),
                 )
                 .arg("emoticon", (!folder.emoji.is_empty()).then(|| folder.emoji.clone()))
-                .flag("contacts", folder.contacts)
-                .flag("non_contacts", folder.non_contacts)
-                .flag("groups", folder.groups)
-                .flag("broadcasts", folder.channels)
-                .flag("bots", folder.bots)
-                .flag("exclude_muted", folder.exclude_muted)
-                .flag("exclude_read", folder.exclude_read)
-                .flag("exclude_archived", folder.exclude_archived)
                 .arg("pinned_peers", peers(&folder.pinned))
-                .arg("include_peers", peers(&folder.include))
-                .arg("exclude_peers", peers(&folder.exclude))
+                .arg("include_peers", peers(&folder.include));
+            // A shared folder is a list of chats and has no rules.
+            if folder.shared {
+                value.flag("has_my_invites", folder.has_links)
+            } else {
+                value
+                    .flag("contacts", folder.contacts)
+                    .flag("non_contacts", folder.non_contacts)
+                    .flag("groups", folder.groups)
+                    .flag("broadcasts", folder.channels)
+                    .flag("bots", folder.bots)
+                    .flag("exclude_muted", folder.exclude_muted)
+                    .flag("exclude_read", folder.exclude_read)
+                    .flag("exclude_archived", folder.exclude_archived)
+                    .arg("exclude_peers", peers(&folder.exclude))
+            }
         };
         let id = folder.id;
         self.change(Part::ACCOUNT.and(Part::CHATS), |store| {
@@ -397,13 +390,7 @@ impl Client {
                         id,
                         title,
                         color: 0x6FB9F0,
-                        unread: 0,
-                        pinned: false,
-                        closed: false,
-                        read_inbox_max: 0,
-                        read_outbox_max: 0,
-                        top_message: None,
-                        draft: None,
+                        ..Topic::default()
                     });
                 }
             });
@@ -452,7 +439,7 @@ impl Client {
             let Some((peer, topic)) = messages.first().and_then(|first| Some((first.peer, first.id.server_id()?))) else {
                 return;
             };
-            let key = ThreadKey { peer, topic: Some(topic) };
+            let key = ThreadKey::part(peer, Some(topic));
             // The group holds a copy of the post. It is shown as the post itself, above its comments.
             let posts = messages.into_iter().map(|message| MessageRef::new(Message { forward: None, ..message })).collect();
             let read = object.int("read_inbox_max_id").unwrap_or(0);
@@ -888,11 +875,14 @@ impl Client {
         let commands = full.obj("bot_info").map(convert::bot_commands).unwrap_or_default();
         let about = convert::text(full, "about");
         let description = full.obj("bot_info").map(|info| convert::text(info, "description")).unwrap_or_default();
+        let bar = full.obj("settings").map(crate::peer_bar::bar_of);
+        let menu = full.obj("bot_info").and_then(|info| info.obj("menu_button")).and_then(convert::bot_menu);
         self.change(Part::ALL, |store| {
             crate::updates::set_blocked(store, peer, full.flag("blocked"));
             if let Some(user) = store.users.get_mut(&peer.bare()) {
                 user.bio.clone_from(&about);
                 user.commands.clone_from(&commands);
+                user.menu = menu;
             }
             if peer.is_user() {
                 store.ensure_private_chat(peer.bare());
@@ -901,11 +891,17 @@ impl Client {
                 chat.about = if description.is_empty() { about } else { description };
                 chat.commands = commands;
                 chat.common_chats = full.int("common_chats_count").unwrap_or(0);
-                chat.muted_until = convert::muted_until(full.obj("notify_settings"));
+                chat.notify = notify_settings(full.obj("notify_settings"));
                 chat.auto_delete = full.int("ttl_period").unwrap_or(0);
+                if let Some(bar) = bar {
+                    chat.bar = bar;
+                }
                 chat.full_loaded = true;
+                chat.kept_stories = full.flag("stories_pinned_available");
             }
+            store.settle_mutes();
         });
+        self.take_look(peer, full);
     }
 
     fn take_full_chat(&self, peer: PeerId, full: &TlObject) {
@@ -927,7 +923,7 @@ impl Client {
             chat.writes_as = peer_of(full, "default_send_as");
             chat.online_count = full.int("online_count").unwrap_or(0);
             chat.auto_delete = full.int("ttl_period").unwrap_or(0);
-            chat.muted_until = convert::muted_until(full.obj("notify_settings"));
+            chat.notify = notify_settings(full.obj("notify_settings"));
             if let Some(count) = full.int("participants_count") {
                 chat.member_count = count;
             }
@@ -936,7 +932,12 @@ impl Client {
                 chat.members = members;
             }
             chat.full_loaded = true;
+            chat.kept_stories = full.flag("stories_pinned_available");
+            chat.has_stats = full.flag("can_view_stats");
+            chat.stats_dc = full.int("stats_dc").unwrap_or(0);
+            store.settle_mutes();
         });
+        self.take_look(peer, full);
         self.load_send_as(peer);
     }
 

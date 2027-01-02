@@ -1,10 +1,12 @@
 //! The settings: the account, notifications, privacy, data, looks, folders and devices.
 
 use crate::common::*;
+use crate::keyboard;
+use crate::notifications::{AddExceptionPage, NotificationsPage, PlacePage, ReactionNotices, ScopePage, StoryNotices};
 use crate::people::{PeerAction, PeerRow, PhotoButton};
 use ferrogram_client::host::PickedFile;
-use ferrogram_client::{PasswordState, Settings, ThemeChoice, LANGUAGES};
-use ferrogram_core::{Folder, PrivacyKey, PrivacyRule};
+use ferrogram_client::{Contrast, Motion, PasswordState, Settings, ThemeChoice, LANGUAGES};
+use ferrogram_core::{Folder, GlobalPrivacy, PrivacyKey, PrivacyRule};
 use ferrogram_theme::{ACCENTS, WALLPAPERS};
 use std::time::Duration;
 
@@ -14,17 +16,110 @@ pub fn SettingsPage(section: Section) -> Element {
         Section::Main => rsx! { MainPage {} },
         Section::Profile => rsx! { ProfilePage {} },
         Section::Notifications => rsx! { NotificationsPage {} },
+        Section::NoticeScope(scope) => rsx! { ScopePage { key: format!("{scope:?}"), scope } },
+        Section::StoryNotices => rsx! { StoryNotices {} },
+        Section::ReactionNotices => rsx! { ReactionNotices {} },
+        Section::AddException(scope) => rsx! { AddExceptionPage { key: format!("{scope:?}"), scope } },
+        Section::NoticesOf(place) => rsx! { PlacePage { key: format!("{place:?}"), place, left: true } },
         Section::Privacy => rsx! { PrivacyPage {} },
         Section::Blocked => rsx! { BlockedPage {} },
         Section::Password => rsx! { PasswordPage {} },
+        Section::Passcode => rsx! { crate::lock::PasscodePage {} },
         Section::Language => rsx! { LanguagePage {} },
         Section::Data => rsx! { DataPage {} },
         Section::Appearance => rsx! { AppearancePage {} },
         Section::Folders => rsx! { FoldersPage {} },
+        Section::Stories => rsx! { crate::kept_stories::OwnStoriesPage {} },
         Section::Sessions => rsx! { SessionsPage {} },
         Section::Sites => rsx! { SitesPage {} },
         Section::Stickers => rsx! { StickersPage {} },
+        Section::Keyboard => rsx! { KeyboardPage {} },
+        Section::Shortcuts => rsx! { ShortcutsPage {} },
         Section::About => rsx! { AboutPage {} },
+    }
+}
+
+/// What the keys do. The names of the keys are those of the system.
+#[component(rerender)]
+fn ShortcutsPage() -> Element {
+    let apple = crate::system::uses_command();
+    let groups = [
+        (
+            "Chats",
+            vec![
+                ("Search", "@K"),
+                ("Search in this chat", "@F"),
+                ("Next chat", "Alt Down"),
+                ("Previous chat", "Alt Up"),
+                ("Saved Messages", "@0"),
+                ("Folders, from the first", "@1 \u{2013} 8"),
+                ("The last folder", "@9"),
+                ("Settings", "@,"),
+                ("Back, or close", "Esc"),
+            ],
+        ),
+        (
+            "Messages",
+            vec![
+                ("Scroll", "Page Up / Down"),
+                ("The newest message", "End"),
+                ("Edit your last message", "Up"),
+                ("Reply to the one above", "Ctrl Up"),
+                ("Reply to the one below", "Ctrl Down"),
+            ],
+        ),
+        (
+            "Writing",
+            vec![
+                ("New line", "Shift Enter"),
+                ("Bold", "@B"),
+                ("Italic", "@I"),
+                ("Code", "@^M"),
+                ("Strikethrough", "@^X"),
+                ("Spoiler", "@^P"),
+                ("Link", "@^K"),
+            ],
+        ),
+    ];
+    let p = theme().palette();
+    let cards: Vec<Element> = groups
+        .into_iter()
+        .map(|(title, keys)| {
+            let rows: Vec<Element> = keys
+                .into_iter()
+                .map(|(what, keys)| {
+                    rsx! {
+                        Grid {
+                            key: what,
+                            column_definitions: "*,Auto",
+                            margin: (14.0, 7.0),
+                            min_height: 26.0,
+                            { line(what, Font::BODY, p.text_primary) }
+                            Border {
+                                Grid.column: 1,
+                                corner_radius: Radius::CONTROL,
+                                padding: (8.0, 3.0),
+                                background: color(p.part_in),
+                                { line(key_names(keys, apple), Font::CAPTION + 0.5, p.text_secondary) }
+                            }
+                        }
+                    }
+                })
+                .collect();
+            rsx! { Card { key: title, title, StackPanel { margin: (0.0, 4.0), { in_order(rows) } } } }
+        })
+        .collect();
+    rsx! { Page { title: "Shortcuts", back: back(), StackPanel { { in_order(cards) } } } }
+}
+
+/// The keys as the system writes them: `@` is the key for commands, `^` is Shift.
+fn key_names(keys: &str, apple: bool) -> String {
+    let (command, shift) = if apple { ("\u{2318}", "\u{21E7}") } else { ("Ctrl+", "Shift+") };
+    let named = keys.replace('@', command).replace('^', shift);
+    if apple {
+        named.replace("Alt ", "\u{2325}").replace("Shift ", shift).replace("Ctrl ", "\u{2303}").replace("Down", "\u{2193}").replace("Up", "\u{2191}")
+    } else {
+        named.replace("Alt ", "Alt+").replace("Shift ", "Shift+").replace("Ctrl ", "Ctrl+")
     }
 }
 
@@ -63,6 +158,7 @@ fn MainPage() -> Element {
     });
     let demo = client().mode.get() == Mode::Demo;
     let language = client().settings.with(|settings| language_name(&settings.translate_to));
+    let keyboard = client().settings.with(|settings| settings.keyboard);
     let leave = act(move || {
         let (title, text, yes) = match demo {
             true => ("Leave demo", "You will return to the login screen.", "Leave"),
@@ -101,11 +197,16 @@ fn MainPage() -> Element {
                         LinkRow { icon: icons::LOCK, title: "Privacy", leads: true, press: open(Section::Privacy) }
                         LinkRow { icon: icons::DOWNLOAD, title: "Data and storage", leads: true, press: open(Section::Data) }
                         LinkRow { icon: icons::PALETTE, title: "Appearance", leads: true, press: open(Section::Appearance) }
+                        LinkRow { icon: icons::KEYBOARD, title: "On-screen keyboard", value: if keyboard { "On" } else { "Off" }, leads: true, press: open(Section::Keyboard) }
+                        if !ui().is_phone() {
+                            LinkRow { icon: icons::QUICK, title: "Shortcuts", leads: true, press: open(Section::Shortcuts) }
+                        }
                         LinkRow { icon: icons::LANGUAGE, title: "Translate to", value: language, leads: true, press: open(Section::Language) }
                     }
                 }
                 Card {
                     StackPanel {
+                        LinkRow { icon: icons::CAMERA, title: "My stories", leads: true, press: open(Section::Stories) }
                         LinkRow { icon: icons::FOLDER, title: "Folders", leads: true, press: open(Section::Folders) }
                         LinkRow { icon: icons::STICKER, title: "Stickers", leads: true, press: open(Section::Stickers) }
                         LinkRow { icon: icons::DEVICES, title: "Devices", leads: true, press: open(Section::Sessions) }
@@ -206,67 +307,6 @@ fn ProfilePage() -> Element {
     }
 }
 
-// ---- Notifications --------------------------------------------------------------------------
-
-#[component(rerender)]
-fn NotificationsPage() -> Element {
-    let p = theme().palette();
-    let allowed = use_signal(|| None::<bool>);
-    use_hook(move || {
-        host().notifications_allowed(false, Box::new(move |yes| {
-            if allowed.is_alive() {
-                allowed.set(Some(yes));
-            }
-        }));
-    });
-    let on = client().settings.with(|settings| settings.notifications);
-    let change: Rc<dyn Fn(bool)> = Rc::new(move |on| {
-        client().set(|settings| settings.notifications = on);
-        if on {
-            host().notifications_allowed(true, Box::new(move |yes| {
-                if allowed.is_alive() {
-                    allowed.set(Some(yes));
-                }
-            }));
-        }
-    });
-    let refused = on && allowed.get() == Some(false);
-    rsx! {
-        Page {
-            title: "Notifications and sounds",
-            back: back(),
-            StackPanel {
-                Card {
-                    StackPanel {
-                        SwitchRow { title: "Notifications", below: "Show new messages when the app is in the background", on, change }
-                        { device_switch("Message preview", "Show the message text in notifications", |s| s.notification_text, |s, on| s.notification_text = on) }
-                        { device_switch("Sounds", "Play a sound for new messages", |s| s.sounds, |s, on| s.sounds = on) }
-                    }
-                }
-                if refused {
-                    Card {
-                        StackPanel {
-                            margin: (14.0, 12.0),
-                            spacing: 10.0,
-                            { words("Notifications are blocked by your browser or system. Allow them there, then try again.", Font::BODY - 0.5, p.text_primary) }
-                            WordButton {
-                                text: "Try again",
-                                look: "soft",
-                                press: act(move || host().notifications_allowed(true, Box::new(move |yes| {
-                                    if allowed.is_alive() {
-                                        allowed.set(Some(yes));
-                                    }
-                                }))),
-                            }
-                        }
-                    }
-                }
-                { words("Right-click or hold a chat in the list to mute it.", Font::CAPTION, p.text_secondary).margin((12.0, 0.0)) }
-            }
-        }
-    }
-}
-
 // ---- Privacy --------------------------------------------------------------------------------
 
 /// The times after which an unused account ends, in days.
@@ -287,9 +327,12 @@ fn PrivacyPage() -> Element {
         client().load_blocked();
         client().load_sites();
         client().load_timers();
+        client().load_global_privacy();
     });
     let (rules, blocked, sites) = client().read(Part::ACCOUNT, |store| (store.privacy.clone(), store.blocked.len(), store.sites.len()));
     let (days, period) = client().read(Part::ACCOUNT, |store| (store.account_days, store.new_chats_delete));
+    let passcode = client().has_passcode();
+    let global = client().read(Part::ACCOUNT, |store| store.global_privacy);
     let timers: NodeRef<ferroui_controls::StackPanel> = use_hook(NodeRef::new);
     let choose = move |entries: Vec<Entry>| {
         if let Some(timers) = timers.get() {
@@ -332,10 +375,39 @@ fn PrivacyPage() -> Element {
                 Card {
                     StackPanel {
                         LinkRow { icon: icons::BLOCK, title: "Blocked users", value: blocked.to_string(), leads: true, press: open(Section::Blocked) }
-                        LinkRow { icon: icons::LOCK, title: "Two-step verification", leads: true, press: open(Section::Password) }
+                        LinkRow { icon: icons::LOCK, title: "Passcode", value: if passcode { "On" } else { "Off" }, leads: true, press: open(Section::Passcode) }
+                        LinkRow { icon: icons::KEY, title: "Two-step verification", leads: true, press: open(Section::Password) }
                         LinkRow { icon: icons::DEVICES, title: "Devices", leads: true, press: open(Section::Sessions) }
                         if sites > 0 {
                             LinkRow { icon: icons::GLOBE, title: "Connected websites", value: sites.to_string(), leads: true, press: open(Section::Sites) }
+                        }
+                    }
+                }
+                Card {
+                    StackPanel {
+                        SwitchRow {
+                            title: "Hide when I read",
+                            below: "Others don't see the time at which you read their messages",
+                            on: global.hide_read,
+                            change: Rc::new(move |on| client().set_global_privacy(GlobalPrivacy { hide_read: on, ..global })) as Rc<dyn Fn(bool)>,
+                        }
+                        SwitchRow {
+                            title: "Archive chats with strangers",
+                            below: "New chats with people who are not your contacts are muted and go to the archive",
+                            on: global.archive_new,
+                            change: Rc::new(move |on| client().set_global_privacy(GlobalPrivacy { archive_new: on, ..global })) as Rc<dyn Fn(bool)>,
+                        }
+                        SwitchRow {
+                            title: "Keep archived chats archived",
+                            below: "They stay in the archive when a message comes, even if they are not muted",
+                            on: global.keep_unmuted,
+                            change: Rc::new(move |on| client().set_global_privacy(GlobalPrivacy { keep_unmuted: on, ..global })) as Rc<dyn Fn(bool)>,
+                        }
+                        SwitchRow {
+                            title: "Also those in folders",
+                            on: global.keep_unmuted || global.keep_in_folders,
+                            enabled: !global.keep_unmuted,
+                            change: Rc::new(move |on| client().set_global_privacy(GlobalPrivacy { keep_in_folders: on, ..global })) as Rc<dyn Fn(bool)>,
                         }
                     }
                 }
@@ -424,6 +496,114 @@ fn LanguagePage() -> Element {
             Card {
                 note: "To translate a message, right-click or hold it and choose Translate. Telegram translates it.",
                 StackPanel { { in_order(rows) } }
+            }
+        }
+    }
+}
+
+// ---- The on-screen keyboard -----------------------------------------------------------------
+
+#[component(rerender)]
+fn KeyboardPage() -> Element {
+    let p = theme().palette();
+    let on = client().settings.with(|settings| settings.keyboard);
+    let sample = use_signal(String::new);
+    let all = use_signal(|| false);
+    let look = on.then(keyboard::look).flatten();
+    let switches = |list: &[(&'static str, &'static str, keyboard::Switch)]| {
+        let rows: Vec<Element> = list
+            .iter()
+            .map(|(title, below, switch)| {
+                let switch = *switch;
+                rsx! {
+                    SwitchRow {
+                        key: *title,
+                        title: title.to_string(),
+                        below: below.to_string(),
+                        on: look.as_ref().is_some_and(|look| look.has(switch)),
+                        change: Rc::new(move |on: bool| keyboard::turn(switch, on)) as Rc<dyn Fn(bool)>,
+                    }
+                }
+            })
+            .collect();
+        in_order(rows)
+    };
+    use keyboard::Switch;
+    let layout = switches(&[
+        ("Number row", "", Switch::Numbers),
+        ("Floating", "Drag it by its handle to where it is in nobody's way", Switch::Floats),
+        ("In two halves", "For two thumbs on a wide window", Switch::Split),
+        ("Show the pressed key", "", Switch::Preview),
+    ]);
+    let typing = switches(&[
+        ("Suggestions", "", Switch::Suggestions),
+        ("Correct words", "", Switch::Corrections),
+        ("Capital letters", "At the start of a sentence", Switch::Capitals),
+        ("Swipe over the letters", "Write a word without lifting the finger", Switch::Glide),
+    ]);
+    let languages: Vec<Element> = look
+        .as_ref()
+        .map(|look| look.languages.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|language| language.chosen || all.get())
+        .map(|language| {
+            let id = language.id.clone();
+            rsx! {
+                ChoiceRow {
+                    key: language.id.clone(),
+                    title: language.name,
+                    below: language.layout,
+                    chosen: language.chosen,
+                    press: act(move || keyboard::turn_language(&id)),
+                }
+            }
+        })
+        .collect();
+    let size = look.as_ref().map_or(1.0, |look| look.size);
+    rsx! {
+        Page {
+            title: "Keyboard",
+            back: back(),
+            StackPanel {
+                Card {
+                    note: "It opens when you write, and types into the field you are in. Hold a key for more letters.",
+                    { device_switch("On-screen keyboard", "", |s| s.keyboard, |s, on| s.keyboard = on) }
+                }
+                if on {
+                    Card { Border { padding: (14.0, 12.0), Field { value: sample, hint: "Try it here" } } }
+                    Card { title: "Layout", StackPanel { { layout } } }
+                    Card {
+                        title: "Size",
+                        Grid {
+                            column_definitions: "Auto,*,Auto",
+                            margin: (14.0, 12.0),
+                            { line("Small", Font::CAPTION, p.text_secondary) }
+                            Slider {
+                                Grid.column: 1,
+                                margin: (12.0, 0.0),
+                                minimum: 0.7,
+                                maximum: 1.4,
+                                tick_frequency: 0.05,
+                                is_snap_to_tick_enabled: true,
+                                value: size,
+                                on_value_changed: move |e| keyboard::set_size(e.new_value()),
+                            }
+                            { line("Large", Font::CAPTION, p.text_secondary).grid_column(2) }
+                        }
+                    }
+                    Card { title: "Typing", StackPanel { { typing } } }
+                    Card {
+                        title: "Languages",
+                        note: "With more than one, the key with the globe goes to the next.",
+                        StackPanel {
+                            { in_order(languages) }
+                            if !all.get() {
+                                LinkRow { icon: icons::PLUS, title: "Add a language", press: act(move || all.set(true)) }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -534,10 +714,10 @@ fn PasswordPage() -> Element {
                 spacing: 14.0,
                 { words(about, Font::BODY, p.text_secondary) }
                 if set {
-                    Field { value: current, label: "Current password", secret: true }
+                    Field { value: current, label: "Current password", kind: Some(Asked::Password), secret: true }
                 }
-                Field { value: first, label: "New password", secret: true }
-                Field { value: second, label: "New password again", secret: true }
+                Field { value: first, label: "New password", kind: Some(Asked::NewPassword), secret: true }
+                Field { value: second, label: "New password again", kind: Some(Asked::NewPassword), secret: true }
                 Field { value: hint, label: "Hint (optional)", most: 255 }
                 StackPanel {
                     spacing: 5.0,
@@ -674,6 +854,7 @@ fn AppearancePage() -> Element {
                     height: 36.0,
                     corner_radius: 18.0,
                     ToolTip.tip: ACCENTS[index].name,
+                    AutomationProperties.name: ACCENTS[index].name,
                     on_click: move |_| client().set(|settings| settings.accent = index),
                     Border {
                         width: 36.0,
@@ -704,6 +885,7 @@ fn AppearancePage() -> Element {
                     class: "veil",
                     corner_radius: Radius::SURFACE,
                     ToolTip.tip: WALLPAPERS[index].name,
+                    AutomationProperties.name: WALLPAPERS[index].name,
                     horizontal_alignment: HorizontalAlignment::Stretch,
                     horizontal_content_alignment: HorizontalAlignment::Stretch,
                     on_click: move |_| client().set(|settings| settings.wallpaper = index),
@@ -713,11 +895,29 @@ fn AppearancePage() -> Element {
                         clip_to_bounds: true,
                         border_thickness: 2.0,
                         border_brush: color(if chosen { p.accent } else { p.border_subtle }),
-                        ferrogram_controls::Wallpaper { theme: theme.with_wallpaper(index) }
+                        ferrogram_controls::Wallpaper { theme: Theme { strong: false, ..theme.with_wallpaper(index) } }
                     }
                 }
             }
         })
+        .collect();
+    let moves = now.motion;
+    let amounts: Vec<Element> = [
+        (Motion::System, "Like the system"),
+        (Motion::Full, "Full"),
+        (Motion::Calm, "Calm: things fade and nothing moves"),
+        (Motion::Off, "Off"),
+    ]
+    .into_iter()
+    .map(|(amount, title)| rsx! { ChoiceRow { key: title, title, chosen: moves == amount, press: act(move || client().set(|settings| settings.motion = amount)) } })
+    .collect();
+    let contrasts: Vec<Element> = [(Contrast::System, "Like the system"), (Contrast::Usual, "Usual"), (Contrast::More, "More")]
+        .into_iter()
+        .map(|(contrast, title)| rsx! { ChoiceRow { key: title, title, chosen: now.contrast == contrast, press: act(move || client().set(|settings| settings.contrast = contrast)) } })
+        .collect();
+    let sizes: Vec<Element> = [(100, "Usual"), (115, "Large"), (130, "Larger"), (150, "Largest")]
+        .into_iter()
+        .map(|(size, title)| rsx! { ChoiceRow { key: title, title, chosen: now.interface_size == size, press: act(move || client().set(|settings| settings.interface_size = size)) } })
         .collect();
     let size = now.text_size;
     let sample_look = TextLook::bubble(theme, size as f64, false);
@@ -744,7 +944,21 @@ fn AppearancePage() -> Element {
                 }
                 Card {
                     title: "Chat background",
+                    note: if theme.strong { "With more contrast the background is plain." } else { "" },
                     UniformGrid { columns: 3, column_spacing: 10.0, row_spacing: 10.0, margin: 12.0, { in_order(wallpapers) } }
+                }
+                Card { title: "Contrast", StackPanel { { in_order(contrasts) } } }
+                Card {
+                    title: "Size of all text",
+                    note: "It comes on top of the text size of the system.",
+                    StackPanel { { in_order(sizes) } }
+                }
+                Card { title: "Animations", StackPanel { { in_order(amounts) } } }
+                if cfg!(any(target_os = "macos", target_os = "ios", target_os = "android")) {
+                    Card {
+                        title: "Menus and questions",
+                        { device_switch("Of the system", "What has pictures or choices in it stays drawn by the app", |settings| settings.system_menus, |settings, on| settings.system_menus = on) }
+                    }
                 }
                 Card {
                     title: "Message text size",
@@ -793,9 +1007,10 @@ fn AppearancePage() -> Element {
                     }
                 }
                 Card {
-                    title: "Stickers",
+                    title: "Stickers and GIFs",
                     StackPanel {
                         { device_switch("Play animated stickers", "Otherwise they show their still picture", |s| s.move_stickers, |s, on| s.move_stickers = on) }
+                        { device_switch("Play GIFs and video messages in the chat", "Without sound, and only while they can be seen", |s| s.play_gifs, |s, on| s.play_gifs = on) }
                     }
                 }
                 PanelsCard {}
@@ -885,6 +1100,8 @@ fn FoldersPage() -> Element {
 pub fn FolderPage(id: i32) -> Element {
     let start = client().store.borrow().folders.iter().find(|folder| folder.id == id).cloned();
     let fresh = start.is_none();
+    let shared = start.as_ref().is_some_and(|folder| folder.shared);
+    let foreign = start.as_ref().is_some_and(|folder| folder.shared && !folder.has_links);
     let folder = use_signal(move || start.unwrap_or_default());
     let title = use_signal(|| folder.with_untracked(|folder| folder.title.clone()));
     let query = use_signal(String::new);
@@ -924,11 +1141,18 @@ pub fn FolderPage(id: i32) -> Element {
     let has_any = now.contacts || now.non_contacts || now.groups || now.channels || now.bots || !now.include.is_empty() || !now.pinned.is_empty();
     let save = act(move || {
         let mut folder = folder.get_untracked();
+        // A link may have been made while the page was open.
+        if let Some(known) = client().store.borrow().folders.iter().find(|known| known.id == id) {
+            (folder.shared, folder.has_links) = (known.shared, known.has_links);
+        }
         folder.title = title.get_untracked().trim().to_string();
         client().save_folder(folder);
         ui().pop_left();
     });
     let remove = act(move || {
+        if foreign {
+            return ui().show(Dialog::LeaveFolder(id));
+        }
         ui().ask("Delete folder", "The chats in this folder will not be deleted.", "Delete", true, move || {
             client().delete_folder(id);
             if ui().folder.get_untracked() == id {
@@ -943,8 +1167,13 @@ pub fn FolderPage(id: i32) -> Element {
             back: back(),
             StackPanel {
                 Decorator { margin: (0.0, 0.0, 0.0, 14.0), Field { value: title, label: "Name", focus: fresh, most: 12 } }
-                Card { title: "Included chat types", StackPanel { { in_order(kinds) } } }
-                Card { title: "Excluded chats", StackPanel { { in_order(without) } } }
+                if !shared {
+                    Card { title: "Included chat types", StackPanel { { in_order(kinds) } } }
+                    Card { title: "Excluded chats", StackPanel { { in_order(without) } } }
+                }
+                if !fresh {
+                    crate::shared_folders::FolderLinks { folder: id }
+                }
                 Card {
                     title: "Included chats",
                     StackPanel {
@@ -1214,5 +1443,18 @@ fn AboutPage() -> Element {
                 { words("FerroGram is not affiliated with Telegram. It uses the official Telegram API for third-party apps.", Font::CAPTION, p.text_tertiary).margin((12.0, 0.0)) }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::key_names;
+
+    #[test]
+    fn keys_are_named_as_the_system_does() {
+        assert_eq!(key_names("@^K", false), "Ctrl+Shift+K");
+        assert_eq!(key_names("Alt Down", false), "Alt+Down");
+        assert_eq!(key_names("@^K", true), "\u{2318}\u{21E7}K");
+        assert_eq!(key_names("Ctrl Up", true), "\u{2303}\u{2191}");
     }
 }

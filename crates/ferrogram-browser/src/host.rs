@@ -4,8 +4,9 @@
 use ferrogram_app::ui;
 use ferrogram_client::client;
 use ferrogram_client::host::{
-    set_host, Decoded, Host, PickKind, PickedFile, PlayState, Recording, SocketEvents, VideoSource,
+    may_open, set_host, Decoded, Host, PickKind, PickedFile, PlayState, Recording, SocketEvents,
 };
+use ferrogram_controls::avatar::gradient;
 use ferrogram_controls::device_fonts::{Drawer, Wanted};
 use ferrogram_core::voice;
 use ferrogram_mtproto::dc_endpoint;
@@ -43,6 +44,10 @@ extern "C" {
     fn open_url(url: &str);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = pickFiles)]
     fn pick_files(id: u32, kinds: &str, multiple: bool);
+    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = measureFile)]
+    fn measure_file(id: u32, mime: &str, bytes: &[u8]);
+    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = largestFile)]
+    fn largest_file() -> f64;
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = saveFile)]
     fn save_file(name: &str, mime: &str, bytes: &[u8]);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = openFile)]
@@ -55,18 +60,12 @@ extern "C" {
     fn has_documents() -> bool;
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = showsOnePage)]
     fn shows_one_page() -> bool;
-    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = documentShow)]
-    fn document_show(bytes: &[u8], x: f64, y: f64, width: f64, height: f64);
-    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = documentMove)]
-    fn document_move(x: f64, y: f64, width: f64, height: f64);
-    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = documentHide)]
-    fn document_hide();
-    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = videoShow)]
-    fn video_show(bytes: &[u8], mime: &str, url: &str, looped: bool, x: f64, y: f64, width: f64, height: f64);
-    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = videoMove)]
-    fn video_move(x: f64, y: f64, width: f64, height: f64);
-    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = videoHide)]
-    fn video_hide();
+    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = playsClearVideos)]
+    fn plays_clear_videos() -> bool;
+    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = fileAddress)]
+    fn file_address(mime: &str, bytes: &[u8]) -> String;
+    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = releaseAddress)]
+    fn release_address(address: &str);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = audioPlay)]
     fn audio_play(id: u32, bytes: &[u8], mime: &str, rate: f64);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = audioPause)]
@@ -77,24 +76,28 @@ extern "C" {
     fn audio_rate(rate: f64);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = audioStop)]
     fn audio_stop();
+    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = keepSystemKeyboard)]
+    fn keep_system_keyboard(closed: bool);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = canRecord)]
     fn can_record() -> bool;
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = recordStart)]
     fn record_start(id: u32);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = recordStop)]
     fn record_stop(id: u32, keep: bool);
-    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = notificationsAllowed)]
-    fn notifications_allowed(id: u32, ask: bool);
-    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = notify)]
-    fn notify(title: &str, text: &str, tag: &str);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = setUnread)]
     fn set_unread(count: i32);
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = hasScreenKeyboard)]
     fn has_screen_keyboard() -> bool;
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = setDark)]
     fn set_dark(dark: bool);
-    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = playMessageSound)]
-    fn play_message_sound();
+    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = playsTones)]
+    fn plays_tones() -> bool;
+    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = playTone)]
+    fn play_tone(bytes: &[u8]);
+    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = dataAddress)]
+    fn data_address(mime: &str, bytes: &[u8]) -> Option<String>;
+    #[wasm_bindgen(js_namespace = ferrogramHost, js_name = faceAddress)]
+    fn face_address(initials: &str, top: &str, bottom: &str) -> Option<String>;
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = utcOffset)]
     fn utc_offset() -> f64;
     #[wasm_bindgen(js_namespace = ferrogramHost, js_name = isVisible)]
@@ -176,17 +179,30 @@ fn collect_files(files: &RefCell<Vec<PickedFile>>, event: Event) -> Option<Vec<P
     None
 }
 
+/// Measures one file after the other, from the one at `at`.
+fn measure_from(mut files: Vec<PickedFile>, at: usize, done: Box<dyn FnOnce(Vec<PickedFile>)>) {
+    let Some(file) = files.get(at) else { return done(files) };
+    let (mime, bytes) = (file.mime.clone(), file.bytes.clone());
+    if !["image/", "video/", "audio/"].iter().any(|kind| mime.starts_with(kind)) {
+        return measure_from(files, at + 1, done);
+    }
+    let id = listen_once(move |event| {
+        let file = &mut files[at];
+        (file.width, file.height, file.duration) = (event.number(0) as i32, event.number(1) as i32, event.number(2));
+        measure_from(files, at + 1, done);
+    });
+    measure_file(id, &mime, &bytes);
+}
+
 #[derive(Default)]
 struct Page {
     sockets: RefCell<HashMap<u64, u32>>,
-    files: RefCell<Option<Rc<dyn Fn(Vec<PickedFile>)>>>,
     seen: RefCell<Option<Rc<dyn Fn()>>>,
-    notification: RefCell<Option<Rc<dyn Fn(&str)>>>,
 }
 
 impl Page {
     /// What the page tells without being asked.
-    fn told(&self, dropped: &RefCell<Vec<PickedFile>>, event: Event) {
+    fn told(&self, event: Event) {
         match event.name.as_str() {
             "seen" => {
                 let seen = self.seen.borrow().clone();
@@ -194,23 +210,11 @@ impl Page {
                     seen();
                 }
             }
-            "notification" => {
-                let opened = self.notification.borrow().clone();
-                if let Some(opened) = opened {
-                    opened(&event.text);
-                }
-            }
             "escape" => {
                 ui().back();
             }
-            "video-failed" => client().complain("This browser cannot play the video. Save it to watch it."),
             "sound-failed" => client().complain("This browser cannot play the sound. Save it to listen to it."),
-            _ => {
-                let taken = self.files.borrow().clone();
-                if let (Some(files), Some(taken)) = (collect_files(dropped, event), taken) {
-                    taken(files);
-                }
-            }
+            _ => {}
         }
     }
 }
@@ -272,7 +276,9 @@ impl Host for Page {
         copy_text(text);
     }
     fn open_url(&self, url: &str) {
-        open_url(url);
+        if may_open(url) {
+            open_url(url);
+        }
     }
     fn pick_files(&self, kind: PickKind, multiple: bool, done: Box<dyn FnOnce(Vec<PickedFile>)>) {
         let (files, done) = (RefCell::default(), Cell::new(Some(done)));
@@ -298,8 +304,11 @@ impl Host for Page {
     fn open_file(&self, _name: &str, mime: &str, bytes: Rc<[u8]>) -> bool {
         open_file(mime, &bytes)
     }
-    fn on_files(&self, taken: Rc<dyn Fn(Vec<PickedFile>)>) {
-        *self.files.borrow_mut() = Some(taken);
+    fn largest_file(&self) -> Option<u64> {
+        Some(largest_file() as u64)
+    }
+    fn measure(&self, files: Vec<PickedFile>, done: Box<dyn FnOnce(Vec<PickedFile>)>) {
+        measure_from(files, 0, done);
     }
 
     fn decode_image(&self, bytes: Rc<[u8]>, side: u32, done: Box<dyn FnOnce(Option<Decoded>)>) {
@@ -316,15 +325,15 @@ impl Host for Page {
     fn shows_one_page(&self) -> bool {
         shows_one_page()
     }
+    fn plays_clear_videos(&self) -> bool {
+        plays_clear_videos()
+    }
 
-    fn document_show(&self, bytes: Rc<[u8]>, _mime: &str, [x, y, width, height]: [f64; 4]) {
-        document_show(&bytes, x, y, width, height);
+    fn address_of(&self, _name: &str, mime: &str, bytes: Rc<[u8]>) -> Option<String> {
+        Some(file_address(mime, &bytes))
     }
-    fn document_move(&self, [x, y, width, height]: [f64; 4]) {
-        document_move(x, y, width, height);
-    }
-    fn document_hide(&self) {
-        document_hide();
+    fn release_address(&self, address: &str) {
+        release_address(address);
     }
 
     fn has_audio(&self) -> bool {
@@ -355,6 +364,9 @@ impl Host for Page {
     fn audio_stop(&self) {
         audio_stop();
     }
+    fn keep_system_keyboard(&self, closed: bool) {
+        keep_system_keyboard(closed);
+    }
     fn can_record(&self) -> bool {
         can_record()
     }
@@ -383,42 +395,28 @@ impl Host for Page {
         record_stop(id, keep);
     }
 
-    fn has_video(&self) -> bool {
-        true
-    }
-    fn video_show(&self, source: VideoSource, [x, y, width, height]: [f64; 4], looped: bool) {
-        match source {
-            VideoSource::Bytes { bytes, mime } => video_show(&bytes, &mime, "", looped, x, y, width, height),
-            VideoSource::Url(url) => video_show(&[], "", &url, looped, x, y, width, height),
-        }
-    }
-    fn video_move(&self, [x, y, width, height]: [f64; 4]) {
-        video_move(x, y, width, height);
-    }
-    fn video_hide(&self) {
-        video_hide();
-    }
-
-    fn notifications_allowed(&self, ask: bool, done: Box<dyn FnOnce(bool)>) {
-        notifications_allowed(listen_once(|event| done(event.name == "yes")), ask);
-    }
-    fn notify(&self, title: &str, text: &str, tag: &str) {
-        notify(title, text, tag);
-    }
     fn set_unread(&self, count: i32) {
         set_unread(count);
+    }
+    fn plays_tones(&self) -> bool {
+        plays_tones()
+    }
+    fn play_tone(&self, sound: Option<(Rc<[u8]>, &str)>) {
+        play_tone(sound.as_ref().map_or(&[], |(bytes, _)| bytes));
+    }
+    fn notice_address(&self, _name: &str, mime: &str, bytes: &[u8]) -> Option<String> {
+        data_address(mime, bytes)
+    }
+    fn face_address(&self, initials: &str, color: i32) -> Option<String> {
+        let css = |argb: u32| format!("#{:06x}", argb & 0x00FF_FFFF);
+        let (top, bottom) = gradient(color);
+        face_address(initials, &css(top), &css(bottom))
     }
     fn has_screen_keyboard(&self) -> bool {
         has_screen_keyboard()
     }
     fn set_dark(&self, dark: bool) {
         set_dark(dark);
-    }
-    fn play_message_sound(&self) {
-        play_message_sound();
-    }
-    fn on_notification(&self, opened: Rc<dyn Fn(&str)>) {
-        *self.notification.borrow_mut() = Some(opened);
     }
 
     fn utc_offset(&self) -> i64 {
@@ -441,9 +439,8 @@ impl Host for Page {
 pub fn install() {
     let page = Rc::new(Page::default());
     set_host(page.clone());
-    let dropped = RefCell::default();
     let listener: Listener = Rc::new(move |event| {
-        page.told(&dropped, event);
+        page.told(event);
         true
     });
     LISTENERS.with(|all| all.borrow_mut().insert(0, listener));

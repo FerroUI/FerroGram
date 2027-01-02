@@ -1,10 +1,20 @@
 //! A workspace with invented people that shows what the client can do without an account.
 
 use crate::art::{self, Art, Mood};
+use crate::backdrop::Backdrop;
+use crate::bar::{HelperBot, PeerBar, Stranger};
 use crate::model::*;
+use crate::saved::{SavedTag, HIDDEN_AUTHOR};
+use crate::notify::{NotifyPlace, NotifySettings};
 use crate::sample_pdfs;
+use crate::shelf::{Shelf, StoryAlbum, StoryShelf};
+use crate::sponsored::{SponsorInfo, Sponsored, SponsoredList};
 use crate::store::{LoadedPart, Store};
 use crate::text::parse_markup;
+use std::rc::Rc;
+
+mod articles;
+pub use articles::article;
 
 const MINUTE: i64 = 60;
 const HOUR: i64 = 60 * MINUTE;
@@ -25,6 +35,8 @@ const YUKI: i64 = 1008;
 const ASKS_FIRST: i64 = 1009;
 const ASKS_SECOND: i64 = 1010;
 pub const DEMO_BOT: i64 = 1020;
+/// The bot that answers in a chat for the user.
+const DEMO_HELPER: i64 = 1012;
 const SERVICE: i64 = 777_000;
 
 pub const DEMO_TEAM: PeerId = PeerId::channel(2001);
@@ -46,6 +58,45 @@ pub fn picture(key: &str, art: Art) -> Picture {
 fn photo(seed: u32, width: usize, height: usize) -> Photo {
     let preview = picture(&format!("photo-{seed}-{width}x{height}"), art::landscape(seed, width, height));
     Photo { id: 5000 + seed as i64, full: preview.clone(), preview, spoiler: false }
+}
+
+/// A photo with the small picture that is shown before it is opened.
+fn covered(mut photo: Photo, seed: u32) -> Photo {
+    photo.preview.tiny = Some(Blob(art::landscape(seed, 24, 18).png.into()));
+    photo
+}
+
+/// A sponsored message as a channel could have one. Nobody pays for it: it leads to the site of the
+/// library this application is made with.
+pub fn advert() -> Sponsored {
+    Sponsored {
+        id: std::rc::Rc::from(*b"demo"),
+        url: "https://ferroui.com".into(),
+        title: "FerroUI".into(),
+        body: parse_markup("One interface in Rust for the desktop, the phone and the browser. This is how a **sponsored message** looks in the demo."),
+        button: "Open the site".into(),
+        recommended: false,
+        can_report: true,
+        sponsor: SponsorInfo { who: "The demo of FerroGram.".into(), more: "Nobody paid for this message. https://ferroui.com".into() },
+        photo: Some(photo(3, 120, 120)),
+        media: None,
+        color: None,
+        seconds: (4, 20),
+    }
+}
+
+/// The sponsored messages of the demo: one in its channel.
+pub fn sponsored(peer: PeerId, now: i64) -> Option<SponsoredList> {
+    (peer == NEWS).then(|| SponsoredList { loaded: now, delays: (2, 10), messages: vec![std::rc::Rc::new(advert())], ..SponsoredList::default() })
+}
+
+/// The same with a picture or with a video.
+pub fn advert_with(video: bool) -> Sponsored {
+    let media = match video {
+        false => Media::Photo(photo(4, 640, 320)),
+        true => Media::Document(film(6031, "sintel-sample.mp4", 423_728, (640, 360), 12.0, DocumentKind::Video { round: false })),
+    };
+    Sponsored { id: std::rc::Rc::from([video as u8, 1]), media: Some(media), ..advert() }
 }
 
 fn document(id: i64, name: &str, mime: &str, bytes: impl Into<std::rc::Rc<[u8]>>) -> Document {
@@ -89,6 +140,22 @@ pub fn sticker(mood: Mood) -> Document {
         format: StickerFormat::Animated,
     };
     document
+}
+
+/// A file that lies beside the application.
+fn beside(name: &str, size: i64) -> FileRef {
+    FileRef { key: format!("demo/{name}").into(), source: FileSource::Url(format!("media/{name}").into()), dc: 0, size }
+}
+
+/// A sticker made of video, with an alpha channel.
+pub fn planet() -> Document {
+    let mut planet = document(7100, "sticker.webm", "video/webm", Vec::new());
+    planet.file = beside("planet.webm", 60_556);
+    (planet.width, planet.height) = (320, 320);
+    planet.duration = 2.0;
+    planet.thumb = Some(Picture { width: 320, height: 320, file: beside("planet.webp", 8_066), tiny: None });
+    planet.kind = DocumentKind::Sticker { emoji: "🪐".into(), set_id: 2, set_hash: 0, format: StickerFormat::Video };
+    planet
 }
 
 fn voice(id: i64, notes: &[u32], seconds: f32) -> Media {
@@ -141,6 +208,16 @@ impl Talk {
     fn event(&mut self, ago: i64, text: &str) -> &mut Message {
         let message = self.say(0, ago, "");
         message.service = Some(text.into());
+        message
+    }
+
+    /// Something that was forwarded to Saved Messages.
+    fn saved(&mut self, from: PeerId, name: &str, ago: i64, text: &str) -> &mut Message {
+        let date = self.now - ago - HOUR;
+        let message = self.say(DEMO_ME, ago, text);
+        message.outgoing = false;
+        message.saved_from = Some(from);
+        message.forward = Some(ForwardInfo { name: name.into(), peer: Some(from).filter(|&from| from != HIDDEN_AUTHOR), message: None, date });
         message
     }
 
@@ -290,6 +367,9 @@ pub fn fill(store: &mut Store, now: i64) {
     bot.is_contact = false;
     bot.bio = "Starts builds and reports their results.".into();
     bot.inline_hint = Some("Number or branch of a build".into());
+    bot.menu = Some(BotMenu { text: "New build".into(), url: String::new() });
+    bot.has_page = true;
+    bot.has_menu_app = true;
     bot.commands = [
         ("start", "Show what the bot can do"),
         ("build", "Start a build of the main branch"),
@@ -299,6 +379,10 @@ pub fn fill(store: &mut Store, now: i64) {
     .map(|(command, description)| BotCommand { command: command.into(), description: description.into() })
     .to_vec();
     store.upsert_user(bot);
+    let mut helper = user(DEMO_HELPER, "Order Desk", "order_desk_bot", Presence::Hidden);
+    (helper.is_bot, helper.is_contact) = (true, false);
+    helper.bio = "Answers questions about orders while you are away.".into();
+    store.upsert_user(helper);
     let mut service = user(SERVICE, "Telegram", "", Presence::Hidden);
     service.is_contact = false;
     service.is_verified = true;
@@ -320,6 +404,19 @@ pub fn fill(store: &mut Store, now: i64) {
     add_bot_talk(store, now);
     add_small_talks(store, now);
     add_account_data(store, now);
+    store.notify.top = [MAYA, ADA].map(PeerId::user).to_vec();
+    store.notify.ringtones = [("Bells", [784, 988, 1175].as_slice(), 1.2), ("Two notes", &[587, 880], 0.7)]
+        .into_iter()
+        .enumerate()
+        .map(|(at, (name, notes, seconds))| {
+            let (wav, _) = art::melody(notes, seconds);
+            let mut tone = document(6900 + at as i64, &format!("{name}.wav"), "audio/wav", wav);
+            tone.duration = seconds as f64;
+            tone.kind = DocumentKind::Audio { title: name.into(), performer: String::new() };
+            tone
+        })
+        .collect();
+    store.notify.loaded = true;
 }
 
 fn add_groups(store: &mut Store, now: i64) {
@@ -349,6 +446,7 @@ fn add_groups(store: &mut Store, now: i64) {
         member(YUKI, MemberRole::Member, ""),
     ];
     team.join_requests = 2;
+    team.has_stats = true;
     let link = |link: &str, title: &str, used: i32| InviteLink {
         link: format!("https://t.me/+{link}"),
         title: title.into(),
@@ -384,6 +482,7 @@ fn add_groups(store: &mut Store, now: i64) {
     news.linked_chat = Some(TALK);
     news.admin = Some(AdminRights::ALL);
     news.signatures = true;
+    news.has_stats = true;
     store.upsert_chat(news, false);
 
     let mut talk = Chat::new(TALK, ChatKind::Supergroup, "FerroUI Talk");
@@ -436,8 +535,29 @@ fn add_groups(store: &mut Store, now: i64) {
     photos.username = "landscape_of_the_day".into();
     photos.member_count = 48_900;
     photos.full_loaded = true;
-    photos.muted_until = now + 365 * DAY;
+    photos.notify.muted_until = Some(now + 365 * DAY);
     store.upsert_chat(photos, false);
+    add_similar(store);
+}
+
+/// Channels the user has not joined, and that are like those they have.
+fn add_similar(store: &mut Store) {
+    let others = [
+        (2011, "Rust in Practice", "rust_in_practice", "Small programs, explained line by line.", 61_200),
+        (2012, "Letters and Layout", "letters_and_layout", "Typography for people who build interfaces.", 23_800),
+        (2013, "Open Source Weekly", "open_source_weekly", "What was released this week.", 118_000),
+        (2014, "Colour of the Day", "colour_of_the_day", "One palette every morning.", 9_400),
+    ];
+    for (id, title, username, about, members) in others {
+        let mut chat = Chat::new(PeerId::channel(id), ChatKind::Channel, title);
+        (chat.username, chat.about, chat.member_count) = (username.into(), about.into(), members);
+        (chat.left, chat.listed, chat.full_loaded) = (true, false, true);
+        store.upsert_chat(chat, false);
+    }
+    let of = |ids: &[i64], hidden| Similar { list: ids.iter().map(|&id| PeerId::channel(id)).collect(), hidden };
+    store.similar.insert(NEWS, of(&[2011, 2012, 2013], 24));
+    store.similar.insert(PHOTOS, of(&[2014, 2012], 0));
+    store.similar.insert(PeerId::channel(2011), of(&[2013, 2012, 2014, 2002], 0));
 }
 
 fn add_team_talk(store: &mut Store, now: i64) {
@@ -508,6 +628,7 @@ fn add_team_talk(store: &mut Store, now: i64) {
         photo: None,
         document: None,
         small: false,
+        article: true,
     }));
     let named = talk.say(NOAH, 26 * MINUTE, "@alex_morgan can you look at the scroll test? It fails once in ~~ten~~ fifty runs. #flaky");
     named.mentioned = true;
@@ -593,7 +714,7 @@ fn add_comments(store: &mut Store, posts: &mut [Message], now: i64) {
     for (post, comments) in posts.iter_mut().zip(all) {
         post.comments = Some(comments.len() as i32);
         let topic = post.id.server_id().unwrap_or(0) * TOPIC_STEP;
-        let key = ThreadKey { peer: TALK, topic: Some(topic) };
+        let key = ThreadKey::part(TALK, Some(topic));
         let copy = Message { id: MessageId::server(topic), peer: TALK, sender: Some(NEWS), comments: None, reactions: Vec::new(), ..post.clone() };
         store.comments.insert(key, Comments { posts: vec![MessageRef::new(copy.clone())], read: topic, channel: Some(NEWS) });
         group.next = topic + 1;
@@ -618,7 +739,7 @@ const TOPIC_STEP: i32 = 1000;
 
 /// The thread with the comments of a post.
 pub fn comments_of(store: &Store, peer: PeerId, id: MessageId) -> Option<ThreadKey> {
-    let key = ThreadKey { peer: TALK, topic: Some(id.server_id()? * TOPIC_STEP) };
+    let key = ThreadKey::part(TALK, Some(id.server_id()? * TOPIC_STEP));
     (peer == NEWS && store.comments.contains_key(&key)).then_some(key)
 }
 
@@ -687,7 +808,7 @@ fn add_forum(store: &mut Store, now: i64) {
             all.push(message);
         }
         let own: Vec<Message> = all.iter().filter(|message| message.topic == Some(id)).cloned().collect();
-        store.load(ThreadKey { peer: FORUM, topic: Some(id) }, own, LoadedPart::Latest { complete: true });
+        store.load(ThreadKey::part(FORUM, Some(id)), own, LoadedPart::Latest { complete: true });
         made.push(Topic {
             id,
             title: title.into(),
@@ -698,7 +819,7 @@ fn add_forum(store: &mut Store, now: i64) {
             read_inbox_max: id + 5 - unread.min(4),
             read_outbox_max: id + 5,
             top_message: last,
-            draft: None,
+            ..Topic::default()
         });
     }
     all.sort_by_key(|message| message.id);
@@ -709,9 +830,20 @@ fn add_forum(store: &mut Store, now: i64) {
         chat.unread = made.iter().map(|topic| topic.unread).sum();
         chat.topics = made;
         chat.top_message = newest;
-        chat.muted_until = now + 30 * DAY;
         chat.read_outbox_max = 100;
     }
+    store.set_notify(NotifyPlace::Chat(FORUM), NotifySettings { muted_until: Some(now + 30 * DAY), ..NotifySettings::default() });
+}
+
+/// A scene of the sample film.
+fn film(id: i64, name: &str, size: i64, (width, height): (i32, i32), duration: f64, kind: DocumentKind) -> Document {
+    let mut film = document(id, name, "video/mp4", Vec::new());
+    film.file = beside(name, size);
+    (film.width, film.height) = (width, height);
+    film.duration = duration;
+    film.thumb = Some(picture("film-thumb", art::landscape(2, 480, 270)));
+    film.kind = kind;
+    film
 }
 
 fn add_private_talks(store: &mut Store, now: i64) {
@@ -719,7 +851,9 @@ fn add_private_talks(store: &mut Store, now: i64) {
     talk.say(ADA, 2 * DAY, "Hi! Do you have the numbers from the last run?");
     talk.say(DEMO_ME, 2 * DAY - 200, "Here they are.").media =
         Some(Media::Document(document(6020, "settings.json", "application/json", SAMPLE_CONFIG.as_bytes())));
-    talk.say(ADA, 2 * DAY - 400, "Perfect, thank you 🙏").reactions = vec![reaction("❤️", 1, true)];
+    let thanks = talk.say(ADA, 2 * DAY - 400, "Perfect, thank you 🙏");
+    thanks.reactions = vec![reaction("❤️", 1, true)];
+    thanks.effect = 1;
     talk.say(ADA, 31 * MINUTE, "").media = Some(Media::Photo(photo(0, 420, 560)));
     talk.say(ADA, 30 * MINUTE, "View from the office today");
     talk.say(DEMO_ME, 28 * MINUTE, "Wow. I only see the car park.");
@@ -732,21 +866,17 @@ fn add_private_talks(store: &mut Store, now: i64) {
     talk.say(DEMO_ME, DAY + 2 * HOUR, "Done, two small changes. The rest reads well.");
     talk.say(MAYA, DAY + HOUR, "").media = Some(voice(6030, &[523, 494, 440, 392, 440, 523], 3.6));
     let trailer = talk.say(MAYA, 80 * MINUTE, "This is the film I told you about: Sintel, © Blender Foundation, CC BY 3.0. https://durian.blender.org/");
-    let mut film = document(6031, "sintel-sample.mp4", "video/mp4", Vec::new());
-    film.file = FileRef {
-        key: "demo/sintel-sample.mp4".into(),
-        source: FileSource::Url("media/sintel-sample.mp4".into()),
-        dc: 0,
-        size: 423_728,
-    };
-    film.width = 640;
-    film.height = 360;
-    film.duration = 12.0;
-    film.thumb = Some(picture("film-thumb", art::landscape(2, 480, 270)));
-    film.kind = DocumentKind::Video { round: false };
-    trailer.media = Some(Media::Document(film));
+    trailer.media = Some(Media::Document(film(
+        6031,
+        "sintel-sample.mp4",
+        423_728,
+        (640, 360),
+        12.0,
+        DocumentKind::Video { round: false },
+    )));
     talk.say(DEMO_ME, 70 * MINUTE, "Watching it tonight!");
     talk.say(MAYA, 66 * MINUTE, "").media = Some(Media::Document(sticker(Mood::Love)));
+    talk.say(DEMO_ME, 64 * MINUTE, "").media = Some(Media::Document(planet()));
     talk.finish(store, 0);
 
     let mut talk = Talk::new(PeerId::user(NOAH), now);
@@ -767,6 +897,12 @@ fn add_private_talks(store: &mut Store, now: i64) {
     });
     talk.say(NOAH, 2 * HOUR + 40 * MINUTE, "").media = Some(Media::Dice { emoji: "🎲".into(), value: 5 });
     talk.say(NOAH, 2 * HOUR + 39 * MINUTE, "You pay for the coffee");
+    for (ago, seed, lasts) in [(70 * MINUTE, 7, Lasts::Once), (69 * MINUTE, 8, Lasts::Seconds(10))] {
+        let passing = talk.say(NOAH, ago, "");
+        passing.media = Some(Media::Passing { media: Box::new(Media::Photo(covered(photo(seed, 480, 360), seed))), lasts });
+        passing.protected = true;
+        passing.unheard = true;
+    }
     talk.finish(store, 0);
     if let Some(chat) = store.chats.get_mut(&PeerId::user(NOAH)) {
         chat.draft = Some(Draft { body: RichText::plain("Only if you bring the"), reply_to: None, date: now - 2 * HOUR });
@@ -780,6 +916,22 @@ fn add_private_talks(store: &mut Store, now: i64) {
     talk.say(INES, 2 * DAY + HOUR, "").media = Some(Media::Photo(photo(1, 560, 380)));
     talk.say(INES, 2 * DAY + HOUR - 30, "From last year. Same place?");
     talk.say(SARA, 2 * DAY, "Same place, better weather ☀️");
+    talk.say(INES, DAY + 4 * HOUR, "").media = Some(Media::Document(film(
+        6032,
+        "sintel-round.mp4",
+        106_461,
+        (240, 240),
+        2.5,
+        DocumentKind::Video { round: true },
+    )));
+    talk.say(LEO, DAY + 3 * HOUR, "Me before the first coffee").media = Some(Media::Document(film(
+        6033,
+        "sintel-loop.mp4",
+        61_259,
+        (320, 134),
+        1.5,
+        DocumentKind::Gif,
+    )));
     talk.say(SARA, 10 * HOUR, "").media = Some(Media::Contact {
         first_name: "Mountain".into(),
         last_name: "Hut".into(),
@@ -807,13 +959,23 @@ fn add_private_talks(store: &mut Store, now: i64) {
     talk.say(LEO, 9 * HOUR, "Train at 07:12, platform 3.").pinned = true;
     talk.finish(store, 1);
 
-    let mut talk = Talk::new(PeerId::user(DEMO_ME), now);
-    talk.say(DEMO_ME, 8 * DAY, "Ideas for the next version:\n- offline search\n- a calendar for the history\n- shortcuts for folders");
-    talk.say(DEMO_ME, 3 * DAY, "https://ferroui.com/docs/declarative-ui");
+    let me = PeerId::user(DEMO_ME);
+    let mut talk = Talk::new(me, now);
+    let heart = || vec![reaction("❤", 1, true)];
+    talk.saved(HIDDEN_AUTHOR, "A reader", 20 * DAY, "The dark theme is the one I use all day, please never remove it.");
+    talk.saved(NEWS, "FerroUI News", 12 * DAY, "The first frame is now on the screen in less than 50 ms.").reactions = vec![reaction("🔥", 1, true)];
+    talk.say(DEMO_ME, 8 * DAY, "Ideas for the next version:\n- offline search\n- a calendar for the history\n- shortcuts for folders").reactions = heart();
+    talk.saved(PeerId::user(SARA), "Sara Lind", 5 * DAY, "The hut is called Zielony Staw. Book two rooms, they are small.");
+    talk.say(DEMO_ME, 3 * DAY, "https://ferroui.com/docs/declarative-ui").reactions = vec![reaction("🔥", 1, true)];
+    talk.saved(PeerId::user(SARA), "Sara Lind", 2 * DAY, "And take a lamp, the last part of the way is in the dark.").reactions = heart();
     let guide = sample_pdfs::design_notes();
     talk.say(DEMO_ME, DAY, "").media =
         Some(Media::Document(document(6040, &guide.filename, "application/pdf", guide.bytes)));
+    for message in &mut talk.messages {
+        message.saved_from = message.saved_from.or(Some(me));
+    }
     talk.finish(store, 0);
+    store.saved_tags = vec![SavedTag { kind: ReactionKind::emoji("❤"), title: "Ideas".into(), count: 2 }, SavedTag { kind: ReactionKind::emoji("🔥"), title: String::new(), count: 2 }];
     if let Some(chat) = store.chats.get_mut(&PeerId::user(DEMO_ME)) {
         chat.pinned = true;
         chat.pin_order = 1;
@@ -857,19 +1019,51 @@ fn add_bot_talk(store: &mut Store, now: i64) {
         one_time: false,
         placeholder: "Choose a command".into(),
     });
+    let game = talk.say(DEMO_BOT, 18 * HOUR, "");
+    game.media = Some(Media::Game {
+        title: "Sixteen Steps".into(),
+        description: "Something for the minutes until the build is ready.".into(),
+        photo: Some(photo(11, 480, 270)),
+    });
+    game.keyboard = Some(Keyboard::Inline(vec![vec![KeyboardButton { text: "Play Sixteen Steps".into(), action: ButtonAction::Game }]]));
     talk.finish(store, 0);
 }
 
 fn add_small_talks(store: &mut Store, now: i64) {
     let mut talk = Talk::new(PeerId::user(INES), now);
     talk.say(INES, 3 * DAY, "The icons are finished, 48 in two weights.");
+    let sunset = Backdrop::fill(&[0xF3B98F, 0xF7DDA8, 0xD98A9B, 0xB79AD6]);
+    talk.event(3 * DAY - 200, "Ines Duarte changed the background of the chat").backdrop = Some(Rc::new(sunset));
     talk.say(DEMO_ME, 3 * DAY - 500, "They look great!").reactions = vec![reaction("🥰", 1, false)];
     talk.finish(store, 0);
+
+    // Somebody unknown, who wrote for the first time.
+    store.ensure_private_chat(ASKS_FIRST);
+    let mut talk = Talk::new(PeerId::user(ASKS_FIRST), now);
+    talk.say(ASKS_FIRST, 4 * DAY, "Hello Alex! I saw your talk about text rendering, and wrote a few tests for it.");
+    talk.say(ASKS_FIRST, 4 * DAY - 40, "May I show them to you?");
+    talk.finish(store, 0);
+    if let Some(chat) = store.chats.get_mut(&PeerId::user(ASKS_FIRST)) {
+        chat.common_chats = 1;
+        chat.bar = PeerBar {
+            report: true,
+            add: true,
+            block: true,
+            add_shares_number: true,
+            about: Some(Stranger { joined: Some((3, 2019)), country: "HU".into(), name_changed: now - 400 * DAY, photo_changed: now - 20 * DAY }),
+            ..PeerBar::default()
+        };
+    }
 
     let mut talk = Talk::new(PeerId::user(LEO), now);
     talk.say(LEO, 5 * DAY, "Did the parcel arrive?");
     talk.say(DEMO_ME, 5 * DAY - 900, "Yesterday, thanks a lot.");
     talk.finish(store, 0);
+    // A bot answers in this chat for the user.
+    if let Some(chat) = store.chats.get_mut(&PeerId::user(LEO)) {
+        let helper = HelperBot { bot: DEMO_HELPER, manage: "https://t.me/order_desk_bot".into(), paused: false, answers: true };
+        chat.bar.helper = Some(helper);
+    }
 
     let mut talk = Talk::new(PeerId::user(SARA), now);
     talk.say(DEMO_ME, 12 * DAY, "How was the climb?");
@@ -899,7 +1093,14 @@ fn add_small_talks(store: &mut Store, now: i64) {
     }
 }
 
+/// The app of the bot of the demo, as it is before it is in the menus.
+pub fn menu_app() -> crate::MenuApp {
+    let places = crate::AppPlaces { own: true, people: true, groups: true, ..crate::AppPlaces::default() };
+    crate::MenuApp { bot: DEMO_BOT, name: "Build Bot".into(), places: Some(places), main: true, writes: true, ..crate::MenuApp::default() }
+}
+
 fn add_account_data(store: &mut Store, now: i64) {
+    store.menu_apps = vec![crate::MenuApp { added: true, ..menu_app() }];
     store.folders = vec![
         Folder {
             id: 2,
@@ -981,15 +1182,16 @@ fn add_account_data(store: &mut Store, now: i64) {
     }
     let stickers: Vec<Document> = Mood::ALL.into_iter().map(|(mood, _)| sticker(mood)).collect();
     store.recent_stickers = stickers.iter().take(3).cloned().collect();
-    store.sticker_sets = vec![StickerSet {
-        id: 1,
+    let set = |id: i64, title: &str, stickers: Vec<Document>| StickerSet {
+        id,
         access_hash: 0,
-        title: "Small Robots".into(),
-        short_name: "SmallRobots".into(),
+        title: title.into(),
+        short_name: title.replace(' ', ""),
         count: stickers.len() as i32,
         stickers,
         loaded: true,
-    }];
+    };
+    store.sticker_sets = vec![set(1, "Small Robots", stickers), set(2, "Small Planets", vec![planet()])];
     let mine = PeerStories {
         peer: PeerId::user(DEMO_ME),
         stories: vec![Story {
@@ -1000,8 +1202,11 @@ fn add_account_data(store: &mut Store, now: i64) {
             media: Some(Media::Photo(photo(2, 540, 960))),
             seen: true,
             loaded: true,
+            kept: false,
             views: 5,
             reactions: 2,
+            shares: 0,
+            albums: Vec::new(),
         }],
     };
     let others = [(ADA, 0u32, "Morning light"), (SARA, 1, "Almost there"), (INES, 3, "Colours of today")]
@@ -1016,13 +1221,81 @@ fn add_account_data(store: &mut Store, now: i64) {
                 media: Some(Media::Photo(photo(seed, 540, 960))),
                 seen: id == INES,
                 loaded: true,
+                kept: false,
                 views: 24,
                 reactions: 0,
+                shares: 0,
+                albums: Vec::new(),
             }],
         });
-    store.stories = std::iter::once(mine).chain(others).collect();
+    // A channel has stories as well, and counts them.
+    let told = PeerStories {
+        peer: NEWS,
+        stories: vec![Story {
+            id: 1,
+            date: now - 9 * HOUR,
+            expires: now + 15 * HOUR,
+            caption: RichText::plain("One interface, every screen"),
+            media: Some(Media::Photo(photo(4, 540, 960))),
+            seen: true,
+            loaded: true,
+            kept: false,
+            views: 1840,
+            reactions: 96,
+            shares: 21,
+            albums: Vec::new(),
+        }],
+    };
+    store.stories = std::iter::once(mine).chain(others).chain([told]).collect();
+    let kept = |id: i32, days: i64, seed: u32, caption: &str, views: i32, kept: bool| Story {
+        id,
+        date: now - days * DAY,
+        expires: now - (days - 1) * DAY,
+        caption: RichText::plain(caption),
+        media: Some(Media::Photo(photo(seed, 540, 960))),
+        seen: true,
+        loaded: true,
+        kept,
+        views,
+        reactions: views / 4,
+        shares: views / 20,
+        albums: Vec::new(),
+    };
+    let shelf = |stories: Vec<Story>| StoryShelf { count: stories.len() as i32, stories, complete: true, pins: Vec::new() };
+    // Some of them, as an album on the profile.
+    let album = |store: &mut Store, peer: PeerId, id: i32, title: &str, which: &[i32]| {
+        store.story_albums.entry(peer).or_default().push(StoryAlbum { id, title: title.into() });
+        store.shelves.insert((peer, Shelf::Album(id)), StoryShelf { complete: true, ..StoryShelf::default() });
+        which.iter().rev().for_each(|story| store.put_in_album(peer, id, *story, true));
+    };
+    let me = PeerId::user(DEMO_ME);
+    let archive: Vec<Story> = store.stories_on(me, Shelf::News).iter().rev().cloned().chain([
+        kept(-1, 6, 5, "The first snow", 31, true),
+        kept(-2, 15, 9, "Evening on the lake", 18, false),
+        kept(-3, 29, 12, "A walk in the old town", 27, true),
+        kept(-4, 44, 7, "", 9, false),
+    ]).collect();
+    store.shelves.insert((me, Shelf::Profile), shelf(archive.iter().filter(|story| story.kept).cloned().collect()));
+    store.shelves.insert((me, Shelf::Archive), shelf(archive));
+    let of_ada = [(0, 9, "Morning light"), (4, 21, "Above the clouds"), (8, 36, "The harbour at six"), (10, 52, "Blue hour"), (13, 80, "")];
+    let of_ada = of_ada.into_iter().enumerate().map(|(at, (seed, days, caption))| kept(-1 - at as i32, days, seed, caption, 0, true)).collect();
+    store.shelves.insert((PeerId::user(ADA), Shelf::Profile), shelf(of_ada));
+    album(store, me, 1, "Winter", &[-1, -3]);
+    album(store, PeerId::user(ADA), 1, "At the sea", &[-3, -1]);
+    album(store, PeerId::user(ADA), 2, "From above", &[-2, -4]);
+    if let Some(chat) = store.chats.get_mut(&PeerId::user(ADA)) {
+        chat.kept_stories = true;
+    }
     store.list_complete = true;
 }
+
+/// A folder that somebody shared: its name and its chats, none of which is joined.
+pub fn shared_folder() -> (&'static str, Vec<PeerId>) {
+    ("Design", vec![PeerId::channel(2012), PeerId::channel(2014)])
+}
+
+/// What is put into that folder later.
+pub const SHARED_LATER: PeerId = PeerId::channel(2013);
 
 /// The translations of the messages of the demo that are not in English.
 pub fn translation(text: &str) -> Option<&'static str> {
@@ -1031,6 +1304,15 @@ pub fn translation(text: &str) -> Option<&'static str> {
         ("Die Hütte", "The hut is booked. Please bring warm clothes, it gets **cold** at night."),
     ];
     KNOWN.iter().find(|(start, _)| text.starts_with(start)).map(|(_, translated)| *translated)
+}
+
+/// What is said in the voice and video messages of the demo.
+pub fn spoken(document: i64) -> &'static str {
+    match document {
+        6010 => "Hi all, I walked the whole route today. The snow is gone below the lake, so light shoes are fine until the second hut.",
+        6030 => "I have the tickets, see you at the station.",
+        _ => "Good morning from the terrace, the coffee is ready.",
+    }
 }
 
 /// What the demo knows about a link.
@@ -1052,6 +1334,7 @@ pub fn web_page(link: &str) -> Option<WebPage> {
         photo: None,
         document: None,
         small: true,
+        article: article(link).is_some(),
     })
 }
 
@@ -1110,6 +1393,76 @@ pub fn inline_answer(words: &str) -> InlineAnswer {
         results,
         ..InlineAnswer::default()
     }
+}
+
+/// Something that happens in the demo workspace to see its notification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Happening {
+    Message,
+    Picture,
+    /// In a group that is muted.
+    Mention,
+    Reaction,
+    Story,
+}
+
+/// The message that arrives. A reaction and a story are none.
+pub fn happening(store: &Store, what: Happening, turn: usize, now: i64) -> Option<Message> {
+    let (peer, sender, text) = match what {
+        Happening::Message => {
+            let lines = [
+                "Are you coming on Saturday?",
+                "The train leaves at **8:12**, I have your ticket.",
+                "Bring a warm jacket, it will be windy up there 🏔",
+                "And the map. Mine is ||still at your place||.",
+            ];
+            (PeerId::user(MAYA), MAYA, lines[turn % lines.len()].to_string())
+        }
+        Happening::Picture => (TRIP, SARA, "The view from the last hut".to_string()),
+        Happening::Mention => (FORUM, NOAH, "@alex_morgan can you show how the shadow is drawn?".to_string()),
+        Happening::Reaction | Happening::Story => return None,
+    };
+    let last = store.next_pending_id(peer).0.div_euclid(1000) as i32;
+    let mut message = Message::new(MessageId::server(last + 1), peer, now);
+    message.sender = Some(PeerId::user(sender));
+    message.sender_name = store.peer_name(PeerId::user(sender));
+    message.body = parse_markup(&text);
+    match what {
+        Happening::Picture => message.media = Some(Media::Photo(photo(7, 480, 320))),
+        Happening::Mention => {
+            message.topic = Some(20);
+            message.mentioned = true;
+        }
+        _ => {}
+    }
+    Some(message)
+}
+
+/// The newest message of the user in the group of the team, for somebody to react to.
+pub fn own_message(store: &Store) -> Option<MessageRef> {
+    store.thread(ThreadKey::chat(DEMO_TEAM))?.messages.values().rev().find(|message| message.outgoing).cloned()
+}
+
+/// A story of somebody the user writes to, who has none yet.
+pub fn new_story(store: &Store, now: i64) -> (PeerId, Story) {
+    let peer = PeerId::user(ADA);
+    let known = store.stories.iter().find(|entry| entry.peer == peer);
+    let id = known.and_then(|entry| entry.stories.iter().map(|story| story.id).max()).unwrap_or(0) + 1;
+    let story = Story {
+        id,
+        date: now,
+        expires: now + DAY,
+        caption: parse_markup("The new blur, on a real photo."),
+        media: Some(Media::Photo(photo(11, 360, 640))),
+        seen: false,
+        loaded: true,
+        kept: false,
+        views: 0,
+        reactions: 0,
+        shares: 0,
+        albums: Vec::new(),
+    };
+    (peer, story)
 }
 
 /// What the demo workspace answers to a text, and who answers.
@@ -1204,7 +1557,7 @@ mod tests {
         }
         // Nobody has to join for a comment, but the group itself is for its members.
         let group = &store.chats[&TALK];
-        assert!(group.can_send_in(Some(1000)) && !group.can_send());
+        assert!(group.can_send_in(ThreadKey::part(group.id, Some(1000))) && !group.can_send());
         assert!(!store.chat_list(FOLDER_ALL, NOW).contains(&TALK));
     }
 
@@ -1215,6 +1568,25 @@ mod tests {
         let thread = store.thread(ThreadKey::chat(DEMO_TEAM)).unwrap();
         let rows = thread_rows(thread, None, NOW);
         assert!(rows.iter().any(|row| matches!(row, Row::Bubble { messages, .. } if messages.len() == 3)));
+    }
+
+    #[test]
+    fn what_happens_is_news() {
+        let mut store = Store::default();
+        fill(&mut store, NOW);
+        let wishes = crate::notify::Wishes { pinned: true };
+        for what in [Happening::Message, Happening::Picture, Happening::Mention] {
+            for turn in 0..5 {
+                let message = happening(&store, what, turn, NOW).expect("a message");
+                assert!(store.message_alert(&message, None, wishes, NOW).is_ok(), "{what:?}");
+                assert!(store.add_message(message, NOW), "{what:?} is new each time");
+            }
+        }
+        assert!(store.chats[&FORUM].is_muted(NOW) && store.chats[&PHOTOS].is_muted(NOW));
+        let mine = own_message(&store).expect("a message of the user");
+        assert!(store.reaction_alert(mine.key(), PeerId::user(ADA), NOW, None, NOW).is_ok());
+        let (peer, story) = new_story(&store, NOW);
+        assert!(store.story_alert(peer, story.date, NOW).is_ok());
     }
 
     #[test]

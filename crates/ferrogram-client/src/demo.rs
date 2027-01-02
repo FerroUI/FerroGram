@@ -9,16 +9,18 @@ impl Client {
     /// Opens the workspace with invented content. Nothing of it leaves the device.
     pub fn open_demo(&self) {
         self.net.shut_down();
+        self.opened.borrow_mut().clear();
         self.change(Part::ALL, |store| {
             store.clear();
             demo::fill(store, time::now());
         });
         self.link.set_if_changed(LinkState::Online);
         self.mode.set_if_changed(Mode::Demo);
+        self.refresh_lock();
         self.publish_unread();
     }
 
-    fn later(&self, milliseconds: u64, action: impl FnOnce(&Client) + 'static) {
+    pub(crate) fn later(&self, milliseconds: u64, action: impl FnOnce(&Client) + 'static) {
         let weak = std::rc::Rc::downgrade(&self.rc());
         after(Duration::from_millis(milliseconds), move || {
             // The workspace may have been left meanwhile.
@@ -52,6 +54,7 @@ impl Client {
                     demo::answer(&store, key, &text, turn)
                 };
                 client.change(Part::CHATS.and(Part::MESSAGES), |store| store.read_outbox(peer, id));
+                client.later(1500, move |client| client.contents_read(None, &[id]));
                 let Some((who, body, keyboard)) = writes else { return };
                 client.turn.set(client.turn.get() + 1);
                 client.change(Part::CHATS, |store| store.set_typing(peer, who, "typing", time::now() + 6));

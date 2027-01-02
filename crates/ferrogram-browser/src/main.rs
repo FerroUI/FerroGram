@@ -7,6 +7,8 @@
 #![cfg_attr(target_os = "emscripten", no_main)]
 
 #[cfg(target_os = "emscripten")]
+mod camera;
+#[cfg(target_os = "emscripten")]
 mod entry;
 #[cfg(target_os = "emscripten")]
 mod host;

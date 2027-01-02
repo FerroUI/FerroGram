@@ -24,7 +24,7 @@ pub fn now() -> i64 {
     local + SKEW.with(Cell::get)
 }
 
-const MONTHS: [&str; 12] = [
+pub(crate) const MONTHS: [&str; 12] = [
     "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
     "December",
 ];
@@ -43,11 +43,26 @@ pub struct LocalTime {
 }
 
 pub fn local(unix: i64) -> LocalTime {
-    let seconds = unix + OFFSET.with(Cell::get);
+    utc(unix + OFFSET.with(Cell::get))
+}
+
+/// The same in the time of Greenwich, which statistics are counted in.
+pub fn utc(seconds: i64) -> LocalTime {
     let days = seconds.div_euclid(86_400);
     let rest = seconds.rem_euclid(86_400);
     let (year, month, day) = civil(days);
     LocalTime { year, month, day, hour: (rest / 3600) as u32, minute: (rest / 60 % 60) as u32, days }
+}
+
+/// The day of the week of a number of days since 1970.
+pub fn day_of_week(days: i64) -> &'static str {
+    DAYS[(days + 3).rem_euclid(7) as usize]
+}
+
+/// A day of statistics, such as `Jan 2`.
+pub fn day_name(unix: i64) -> String {
+    let day = utc(unix);
+    format!("{} {}", &MONTHS[day.month as usize - 1][..3], day.day)
 }
 
 /// The time of a local date, for what is scheduled.

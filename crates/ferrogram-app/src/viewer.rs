@@ -2,143 +2,28 @@
 
 use crate::activity::new_story;
 use crate::common::*;
-use crate::media::{save_document, TransferMark};
-use crate::ui::LoosePhoto;
-use ferrogram_client::host::VideoSource;
+use crate::media::{save_document, video_kind, TransferMark};
+use crate::passing::PassingClock;
+use crate::player::{can_play, VideoLook, VideoView};
+use crate::sponsored::VideoSponsored;
+use crate::ui::{LoosePhoto, StoryAt};
+use crate::web::{FileAddress, PageSource, WebPlace};
+use ferrogram_client::host::is_only_shown;
 use ferrogram_client::FileState;
 use ferrogram_code::CodeView;
-use ferrogram_core::{code_language, FileSource, PreviewKind, Story};
+use ferrogram_controls::reading::room;
+use ferrogram_core::{code_language, FileSource, PreviewKind, Shelf, Story};
 use ferrogram_markdown::MarkdownView;
+use ferroui_base::ferro_thread_local;
 use ferroui_base::input::gesture_recognizers::PinchGestureRecognizer;
-use ferroui_base::reactive::Subscription;
-use ferroui_base::{Point, Visual};
-use ferroui_controls::TopLevel;
-use std::cell::{Cell, RefCell};
+use ferroui_base::Point;
+use ferroui_controls_webview::WebViewFrameAccess;
+use std::cell::Cell;
 use std::time::Duration;
 
-// ---- A place for the host -------------------------------------------------------------------
-
-/// What the host draws over a part of the window.
-#[derive(Clone)]
-struct Overlay {
-    show: Rc<dyn Fn([f64; 4])>,
-    moved: Rc<dyn Fn([f64; 4])>,
-    hide: Rc<dyn Fn()>,
-}
-
-/// Something is open that has to lie above what the host draws.
-fn is_covered(viewer: bool) -> bool {
-    let ui = ui();
-    ui.covered.get() > 0
-        || ui.dialog.with(Option::is_some)
-        || (!viewer
-            && (ui.viewing.with(Option::is_some)
-                || ui.story.with(Option::is_some)
-                || ui.menu.get()
-                || ui.left_open.get()
-                || ui.right_open.get()))
-}
-
-/// Keeps what the host draws at the place of this element, and hides it while something lies above.
-#[component]
-fn HostPlace(surface: Rc<dyn Fn() -> Overlay>, viewer: bool) -> Element {
-    let surface = surface();
-    let node: NodeRef<Border> = NodeRef::new();
-    let shown: Rc<Cell<Option<[f64; 4]>>> = Rc::default();
-    let sync = {
-        let (shown, surface) = (shown.clone(), surface.clone());
-        move || {
-            let wanted = if untrack(|| is_covered(viewer)) { None } else { node.get().and_then(|node| bounds_in_window(&node.upcast())) };
-            if shown.replace(wanted) == wanted {
-                return;
-            }
-            match (shown.get(), wanted) {
-                (_, None) => (surface.hide)(),
-                _ => (surface.show)(wanted.unwrap_or_default()),
-            }
-        }
-    };
-    // The first place shows it, every other one moves it.
-    let follow = {
-        let (shown, surface, sync) = (shown.clone(), surface.clone(), sync.clone());
-        move || {
-            let before = shown.get();
-            let now = if untrack(|| is_covered(viewer)) { None } else { node.get().and_then(|node| bounds_in_window(&node.upcast())) };
-            match (before, now) {
-                (Some(before), Some(now)) => {
-                    if before != now {
-                        shown.set(Some(now));
-                        (surface.moved)(now);
-                    }
-                }
-                _ => sync(),
-            }
-        }
-    };
-    effect({
-        let follow = follow.clone();
-        move || {
-            is_covered(viewer);
-            follow();
-        }
-    });
-    let kept: Rc<RefCell<Vec<Subscription>>> = Rc::default();
-    on_cleanup({
-        let (shown, surface, kept) = (shown.clone(), surface.clone(), kept.clone());
-        move || {
-            kept.borrow_mut().clear();
-            if shown.take().is_some() {
-                (surface.hide)();
-            }
-        }
-    });
-    border()
-        .node_ref(node)
-        .background(color(0))
-        .with(move |place| {
-            let (one, two) = (follow.clone(), (shown.clone(), surface.clone()));
-            let mut kept = kept.borrow_mut();
-            kept.push(place.layout_updated(one));
-            kept.push(place.detached_from_visual_tree(move |_| {
-                if two.0.take().is_some() {
-                    (two.1.hide)();
-                }
-            }));
-        })
-        .into_element()
-}
-
-/// Where a control is in the main window, in units of the window.
-fn bounds_in_window(control: &Ref<Control>) -> Option<[f64; 4]> {
-    let visual: &Visual = control;
-    let top = TopLevel::get_top_level(Some(visual))?;
-    if !crate::shell::is_main_window(&top) {
-        return None;
-    }
-    let size = control.bounds().size();
-    let at = visual.translate_point(Point::new(0.0, 0.0), &top)?;
-    (size.width > 1.0 && size.height > 1.0).then(|| [at.x.round(), at.y.round(), size.width.round(), size.height.round()])
-}
-
-fn video_source(document: &Document) -> Option<VideoSource> {
-    if let FileSource::Url(url) = &document.file.source {
-        return Some(VideoSource::Url(url.to_string()));
-    }
-    client()
-        .file(&document.file)
-        .with(|state| state.blob().map(|blob| VideoSource::Bytes { bytes: blob.0.clone(), mime: document.mime.clone() }))
-}
-
-fn video_place(source: VideoSource, looped: bool) -> Element {
-    let surface: Rc<dyn Fn() -> Overlay> = Rc::new(move || {
-        let source = source.clone();
-        Overlay {
-            show: Rc::new(move |bounds| host().video_show(source.clone(), bounds, looped)),
-            moved: Rc::new(|bounds| host().video_move(bounds)),
-            hide: Rc::new(|| host().video_hide()),
-        }
-    });
-    rsx! { HostPlace { surface, viewer: true } }
+/// Something is open above the story.
+fn is_covered() -> bool {
+    ui().covered.get() > 0 || ui().dialog.with(Option::is_some)
 }
 
 // ---- Pictures and videos --------------------------------------------------------------------
@@ -149,7 +34,7 @@ const SOFT: u32 = 0xFFB3BEC9;
 
 /// A round button on the dark veil.
 #[component(rerender)]
-fn VeilButton(icon: &'static str, tip: &'static str, press: Act, #[prop(default = 44.0)] size: f64) -> Element {
+pub fn VeilButton(icon: &'static str, tip: &'static str, press: Act, #[prop(default = 44.0)] size: f64) -> Element {
     rsx! {
         Button {
             class: "dim",
@@ -157,16 +42,41 @@ fn VeilButton(icon: &'static str, tip: &'static str, press: Act, #[prop(default 
             height: size,
             corner_radius: size / 2.0,
             ToolTip.tip: tip,
+            AutomationProperties.name: tip,
             on_click: move |_| press(),
             Icon { path: icon, size: size * 0.46, color: LIGHT }
         }
     }
 }
 
+/// The side the next picture comes from, or how the first one does.
+fn way_in() -> Way {
+    match STEP.get() {
+        0 => Way::Surface,
+        by if by > 0 => Way::Right,
+        _ => Way::Left,
+    }
+}
+
+ferro_thread_local! {
+    /// The direction of the last step. Nothing when a picture or a story was just opened.
+    static STEP: Cell<isize> = const { Cell::new(0) };
+}
+
+/// How far a picture is pulled up or down until it closes.
+const PULLED_AWAY: f64 = 96.0;
+
 #[component(rerender)]
 pub fn Viewer() -> Element {
     let node: NodeRef<Grid> = use_hook(NodeRef::new);
-    let Some(viewing) = ui().viewing.get() else { return border().is_visible(false).into_element() };
+    let veil: NodeRef<Border> = use_hook(NodeRef::new);
+    let opened = use_opened(ui().viewing.get());
+    if opened.as_ref().is_none_or(|opened| opened.leaving) {
+        STEP.set(0);
+    }
+    let Some(Opened { what: viewing, leaving, turn }) = opened else {
+        return border().is_visible(false).into_element();
+    };
     let (width, height) = ui().size.get();
     let message = viewing.items.get(viewing.at).cloned();
     let loose = viewing.photos.get(viewing.at).cloned();
@@ -200,26 +110,37 @@ pub fn Viewer() -> Element {
     let room = (width, (height - 64.0 - if caption.is_some() { 84.0 } else { 20.0 }).max(80.0));
     let key = message.as_ref().map_or_else(|| format!("photo {at}"), |message| message.id.0.to_string());
     let content = match video {
-        Some(document) => rsx! { VideoPage { key, document, origin } },
+        Some(document) => {
+            let (width, height) = fitted((document.width, document.height), room);
+            rsx! { VideoStage { key, document, origin, width, height, veil } }
+        }
         None => {
             let file = document.as_ref().map(|document| document.file.clone());
             let tiny = message.as_ref().and_then(|message| match &message.media {
                 Some(Media::Photo(photo)) => ready(&photo.preview.file, 800).or_else(|| photo.preview.tiny.as_ref().map(|tiny| PictureKey::new(tiny, 0))),
-                _ => None,
+                _ => loose.as_ref().and_then(|photo| ready(photo.small.as_ref()?, 800)),
             });
             let size = document.as_ref().map_or((0, 0), |document| (document.width, document.height));
-            rsx! { PhotoPage { key, file, small: tiny, size, room } }
+            rsx! { PhotoPage { key, file, small: tiny, size, room, veil } }
         }
     };
     let phone = ui().is_phone();
-    let show = message.clone();
+    // What passes and what is sponsored has no message to go to.
+    let alone = viewing.lasts.is_some() || viewing.sponsored.is_some();
+    let show = message.clone().filter(|_| !alone);
+    let clock = message.clone().zip(viewing.lasts);
+    let sponsored = viewing.sponsored.clone();
+    let over_video = message.as_ref().filter(|message| !alone && message.document().is_some()).map(|message| (message.peer, message.id));
+    let over_video = over_video.filter(|(peer, _)| client().store.borrow().chats.get(peer).is_some_and(|chat| chat.is_broadcast()));
     let forwarded = message.clone();
     let saved = document.clone();
     rsx! {
         Grid {
+            key: turn as i64,
             node_ref(node),
             focusable: true,
-            background: color(VEIL),
+            is_visible: !leaving,
+            with(|viewer| motion::comes_and_goes(viewer, Way::Fade)),
             row_definitions: "64,*,Auto",
             on_key_down: move |e| match e.key {
                 KeyName::Left => { e.set_handled(true); step(-1); }
@@ -234,6 +155,7 @@ pub fn Viewer() -> Element {
                     }
                 });
             }),
+            Border { node_ref(veil), Grid.row_span: 3, background: color(VEIL) }
             Decorator { Grid.row: 1, { content } }
             Grid {
                 column_definitions: "*,Auto",
@@ -254,13 +176,16 @@ pub fn Viewer() -> Element {
                     orientation: Orientation::Horizontal,
                     vertical_alignment: VerticalAlignment::Center,
                     spacing: 6.0,
+                    if let Some((message, lasts)) = clock {
+                        PassingClock { message, lasts }
+                    }
                     if let Some(message) = show {
                         VeilButton {
                             icon: icons::CHAT,
                             tip: "Show in chat",
                             size: 40.0,
                             press: act(move || {
-                                ui().viewing.set(None);
+                                ui().close_viewer();
                                 ui().open_message(message.key(), message.id);
                             }),
                         }
@@ -272,7 +197,7 @@ pub fn Viewer() -> Element {
                                 tip: "Forward",
                                 size: 40.0,
                                 press: act(move || {
-                                    ui().viewing.set(None);
+                                    ui().close_viewer();
                                     ui().show(Dialog::Forward { from: message.peer, messages: vec![message.id] });
                                 }),
                             }
@@ -281,7 +206,31 @@ pub fn Viewer() -> Element {
                             VeilButton { icon: icons::DOWNLOAD, tip: "Save", size: 40.0, press: act(move || save_document(&document, origin)) }
                         }
                     }
-                    VeilButton { icon: icons::CLOSE, tip: "Close", size: 40.0, press: act(|| ui().viewing.set(None)) }
+                    VeilButton { icon: icons::CLOSE, tip: "Close", size: 40.0, press: act(|| ui().close_viewer()) }
+                }
+            }
+            if let Some((peer, video)) = over_video {
+                Decorator {
+                    key: "sponsored",
+                    Grid.row: 1,
+                    horizontal_alignment: HorizontalAlignment::Left,
+                    vertical_alignment: VerticalAlignment::Bottom,
+                    margin: (16.0, 0.0, 16.0, 92.0),
+                    VideoSponsored { peer, video }
+                }
+            }
+            if let Some(sponsored) = sponsored {
+                Decorator {
+                    Grid.row: 2,
+                    max_width: 360.0,
+                    margin: (20.0, 0.0, 20.0, 18.0),
+                    WordButton {
+                        text: if sponsored.button.is_empty() { "Open".to_string() } else { sponsored.button.clone() },
+                        press: act(move || {
+                            ui().close_viewer();
+                            crate::sponsored::follow(&sponsored, true, true);
+                        }),
+                    }
                 }
             }
             if at > 0 {
@@ -324,6 +273,7 @@ fn step(by: isize) {
         if let Some(viewing) = viewing {
             let to = viewing.at as isize + by;
             if (0..viewing.count() as isize).contains(&to) {
+                STEP.set(by);
                 viewing.at = to as usize;
             }
         }
@@ -348,7 +298,8 @@ fn held(offset: f64, size: f64, room: f64) -> f64 {
 }
 
 #[component(rerender)]
-fn PhotoPage(file: Option<FileRef>, small: Option<PictureKey>, size: (i32, i32), room: (f64, f64)) -> Element {
+fn PhotoPage(file: Option<FileRef>, small: Option<PictureKey>, size: (i32, i32), room: (f64, f64), veil: NodeRef<Border>) -> Element {
+    let picture: NodeRef<ferroui_controls::Decorator> = use_hook(NodeRef::new);
     let zoom = use_signal(|| 1.0_f64);
     let offset = use_signal(|| (0.0_f64, 0.0_f64));
     let drag = use_hook(|| Rc::new(Cell::new(None::<(Point, (f64, f64), bool)>)));
@@ -358,6 +309,8 @@ fn PhotoPage(file: Option<FileRef>, small: Option<PictureKey>, size: (i32, i32),
     // A photo of a profile does not tell its size before it is here.
     let size = match (size, source.as_ref().and_then(ferrogram_controls::decoded)) {
         ((0, _) | (_, 0), Some(bitmap)) => (bitmap.pixel_size().width, bitmap.pixel_size().height),
+        // The photos of a profile are squares.
+        ((0, _) | (_, 0), None) => (640, 640),
         (size, _) => size,
     };
     let base = fitted(size, room);
@@ -422,6 +375,14 @@ fn PhotoPage(file: Option<FileRef>, small: Option<PictureKey>, size: (i32, i32),
                     if dx.abs() + dy.abs() > 4.0 {
                         moved.set(Some((start, from, true)));
                         let scale = zoom.get_untracked();
+                        if scale <= 1.01 {
+                            // As a whole it follows the finger: up or down and away, or to the next one.
+                            if let Some(picture) = picture.get() {
+                                let (dx, dy) = if dy.abs() > dx.abs() { (0.0, dy) } else { (dx, 0.0) };
+                                motion::follows(&picture, dx, dy);
+                            }
+                            return;
+                        }
                         offset.set((held(from.0 + dx, base.0 * scale, room.0), held(from.1 + dy, base.1 * scale, room.1)));
                     }
                 },
@@ -431,18 +392,36 @@ fn PhotoPage(file: Option<FileRef>, small: Option<PictureKey>, size: (i32, i32),
                     let scale = zoom.get_untracked();
                     if dragged {
                         // A swipe over a picture that is not enlarged goes to the next one.
-                        let moved = end.x - start.x;
-                        if scale <= 1.01 && moved.abs() > 70.0 {
-                            step(if moved > 0.0 { -1 } else { 1 });
+                        let (across, along) = (end.x - start.x, end.y - start.y);
+                        if scale > 1.01 {
+                            return;
+                        }
+                        if along.abs() > across.abs() && along.abs() > PULLED_AWAY {
+                            return ui().close_viewer();
+                        }
+                        if let Some(picture) = picture.get() {
+                            motion::springs_to(&picture, 0.0, 0.0, motion::SOFT);
+                        }
+                        // Last: with the next picture this one is gone, and what belongs to it.
+                        if across.abs() > along.abs() && across.abs() > 70.0 {
+                            step(if across > 0.0 { -1 } else { 1 });
                         }
                         return;
                     }
                     let inside = (end.x - room.0 / 2.0).abs() <= base.0 * scale / 2.0 && (end.y - room.1 / 2.0).abs() <= base.1 * scale / 2.0;
                     if !inside {
-                        ui().viewing.set(None);
+                        ui().close_viewer();
                     }
                 },
                 Decorator {
+                    node_ref(picture),
+                    with(move |picture| {
+                        motion::lives(picture, "viewer".to_owned());
+                        motion::lands(picture, "photo".to_owned(), Some(way_in()));
+                        if let Some(veil) = veil.get() {
+                            motion::fades_with(&veil, picture, 420.0);
+                        }
+                    }),
                     canvas_left: (room.0 - width) / 2.0 + x,
                     canvas_top: (room.1 - height) / 2.0 + y,
                     width,
@@ -457,16 +436,49 @@ fn PhotoPage(file: Option<FileRef>, small: Option<PictureKey>, size: (i32, i32),
     }
 }
 
+/// A video in the place its picture grows into, out of the message. The video itself has the whole
+/// room, for what controls it, and comes when the picture is there.
 #[component(rerender)]
-fn VideoPage(document: Document, origin: Option<(PeerId, MessageId)>) -> Element {
+fn VideoStage(document: Document, origin: Option<(PeerId, MessageId)>, width: f64, height: f64, veil: NodeRef<Border>) -> Element {
+    let poster = document.thumb.as_ref().and_then(|thumb| ready(&thumb.file, 800).or_else(|| thumb.tiny.as_ref().map(|tiny| PictureKey::new(tiny, 0))));
+    rsx! {
+        Grid {
+            Decorator {
+                with(move |picture| {
+                    motion::lives(picture, "viewer".to_owned());
+                    motion::lands(picture, "photo".to_owned(), Some(way_in()));
+                    if let Some(veil) = veil.get() {
+                        motion::fades_with(&veil, picture, 420.0);
+                    }
+                }),
+                horizontal_alignment: HorizontalAlignment::Center,
+                vertical_alignment: VerticalAlignment::Center,
+                width,
+                height,
+                Picture { source: poster, fit: Fit::Contain }
+            }
+            Decorator {
+                with(|video| motion::arrives_after(video, Way::Fade, motion::STEPS)),
+                ThemeVariantScope {
+                    with(|scope| ferrogram_theme::darken(scope)),
+                    VideoPage { document, origin }
+                }
+            }
+        }
+    }
+}
+
+#[component(rerender)]
+pub fn VideoPage(document: Document, origin: Option<(PeerId, MessageId)>, #[prop(default)] paused: Option<Signal<bool>>) -> Element {
     let url = matches!(document.file.source, FileSource::Url(_));
+    let address = use_signal(|| None::<FileAddress>);
     use_hook(|| {
-        if !url && host().has_video() {
+        if !url && can_play() {
             client().load_file(&document.file, origin);
         }
     });
     let small = document.thumb.as_ref().and_then(|thumb| ready(&thumb.file, 800).or_else(|| thumb.tiny.as_ref().map(|tiny| PictureKey::new(tiny, 0))));
-    if !host().has_video() {
+    if !can_play() {
         let saved = document.clone();
         return rsx! {
             Grid {
@@ -486,8 +498,18 @@ fn VideoPage(document: Document, origin: Option<(PeerId, MessageId)>) -> Element
             }
         };
     }
-    if let Some(source) = video_source(&document) {
-        return video_place(source, matches!(document.kind, DocumentKind::Gif));
+    if address.with_untracked(Option::is_none) {
+        if let Some(found) = FileAddress::of_document(&document, video_kind(&document)) {
+            address.set(Some(found));
+        }
+    }
+    if let Some(address) = address.get() {
+        let look = match (&document.kind, paused) {
+            (DocumentKind::Gif, _) => VideoLook::Loop,
+            (_, Some(_)) => VideoLook::Once,
+            _ => VideoLook::Player,
+        };
+        return rsx! { VideoView { address, look, small, paused } };
     }
     let file = document.file.clone();
     rsx! {
@@ -504,8 +526,25 @@ fn VideoPage(document: Document, origin: Option<(PeerId, MessageId)>) -> Element
 const STORY_SECONDS: f64 = 6.0;
 
 fn story_step(by: isize) {
-    let Some((peer, at)) = ui().story.get_untracked() else { return };
+    let Some(story) = ui().story.get_untracked() else { return };
     let client = client();
+    if story.shelf != Shelf::News {
+        let count = client.store.borrow().stories_on(story.peer, story.shelf).len();
+        let to = story.at.checked_add_signed(by).filter(|to| *to < count);
+        if story.shelf != Shelf::Shared && story.at + 5 > count {
+            client.load_shelf(story.peer, story.shelf, true);
+        }
+        // Before the first one there is nothing, and after the last one it closes.
+        return match to {
+            Some(at) => {
+                STEP.set(by);
+                ui().story.set(Some(StoryAt { at, ..story }));
+            }
+            None if by > 0 => ui().close_story(),
+            None => {}
+        };
+    }
+    let (peer, at) = (story.peer, story.at);
     let next = {
         let store = client.store.borrow();
         let whose = store.stories.iter().position(|entry| entry.peer == peer);
@@ -520,47 +559,59 @@ fn story_step(by: isize) {
             Some((entry.peer, if by > 0 { 0 } else { entry.stories.len().saturating_sub(1) }))
         })
     };
-    ui().story.set(next);
+    STEP.set(by);
+    ui().story.set(next.map(|(peer, at)| StoryAt { peer, shelf: Shelf::News, at }));
 }
 
 #[component(rerender)]
 pub fn Stories() -> Element {
-    let Some((peer, at)) = ui().story.get() else { return border().is_visible(false).into_element() };
+    let opened = use_opened(ui().story.get());
+    if opened.as_ref().is_none_or(|opened| opened.leaving) {
+        STEP.set(0);
+    }
+    let Some(Opened { what: StoryAt { peer, shelf, at }, leaving, turn }) = opened else {
+        return border().is_visible(false).into_element();
+    };
     let found = client().read(Part::ACCOUNT, |store| {
-        let entry = store.stories.iter().find(|entry| entry.peer == peer)?;
-        entry.stories.get(at).cloned().map(|story| (story, entry.stories.len()))
+        let stories = store.stories_on(peer, shelf);
+        let count = store.shelves.get(&(peer, shelf)).map_or(stories.len(), |shelf| shelf.count.max(0) as usize);
+        stories.get(at).cloned().map(|story| (story, count))
     });
     let Some((story, count)) = found else {
-        ferrogram_client::host::after(Duration::from_millis(1), || ui().story.set(None));
+        if !leaving {
+            ferrogram_client::host::after(Duration::from_millis(1), || ui().story.set(None));
+        }
         return border().is_visible(false).into_element();
     };
     if !story.loaded {
         client().complete_stories(peer);
     }
-    rsx! { StoryPage { key: format!("{}:{}:{}", peer.0, story.id, story.loaded), peer, story, at, count } }
+    rsx! { StoryPage { key: format!("{turn}:{}:{}:{}", peer.0, story.id, story.loaded), peer, shelf, story, at, count, leaving } }
 }
 
 #[component(rerender)]
-fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize) -> Element {
+fn StoryPage(peer: PeerId, shelf: Shelf, story: Story, at: usize, count: usize, leaving: bool) -> Element {
     let (width, height) = ui().size.get();
     let phone = ui().is_phone();
     let part = use_signal(|| 0.0_f64);
-    let held = use_hook(|| Rc::new(Cell::new(false)));
+    let held = use_signal(|| false);
     let id = story.id;
-    use_hook(move || client().saw_story(peer, id));
+    use_hook(move || match shelf {
+        Shelf::News => client().saw_story(peer, id),
+        _ => client().saw_kept_story(peer, id),
+    });
     let document = match &story.media {
         Some(Media::Document(document)) => Some(document.clone()),
         _ => None,
     };
     let length = document.as_ref().map_or(STORY_SECONDS, |document| document.duration.max(2.0));
     use_hook(|| {
-        fn tick(part: Signal<f64>, held: Rc<Cell<bool>>, waits: Rc<dyn Fn() -> bool>, length: f64) {
+        fn tick(part: Signal<f64>, held: Signal<bool>, waits: Rc<dyn Fn() -> bool>, length: f64) {
             ferrogram_client::host::after(Duration::from_millis(50), move || {
                 if !part.is_alive() {
                     return;
                 }
-                let covered = untrack(|| is_covered(true));
-                if !held.get() && !covered && !waits() {
+                if !held.get_untracked() && !waits() {
                     part.update(|part| *part += 0.05 / length);
                 }
                 if part.get_untracked() >= 1.0 {
@@ -578,7 +629,12 @@ fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize) -> Element {
         let waits: Rc<dyn Fn() -> bool> = Rc::new(move || {
             file.as_ref().is_some_and(|file| client().file(file).with_untracked(|state| matches!(state, FileState::Away | FileState::Loading { .. })))
         });
-        tick(part, held.clone(), waits, length);
+        tick(part, held, waits, length);
+    });
+    let pressed = use_hook(|| {
+        let pressed = signal(false);
+        effect(move || held.set_if_changed(pressed.get() || is_covered()));
+        pressed
     });
     let room = (width - if phone { 0.0 } else { 160.0 }, height - if phone { 0.0 } else { 48.0 });
     let tall = room.1.min(room.0 * 16.0 / 9.0);
@@ -589,18 +645,20 @@ fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize) -> Element {
             let small = ready(&photo.preview.file, 800).or_else(|| photo.preview.tiny.as_ref().map(|tiny| PictureKey::new(tiny, 0)));
             rsx! { Picture { source, small, fit: if phone { Fit::Contain } else { Fit::Cover }, radius: CornerRadius::uniform(if phone { 0.0 } else { 12.0 }) } }
         }
-        Some(Media::Document(document)) => rsx! { Decorator { margin: (0.0, 64.0, 0.0, 74.0), VideoPage { document: document.clone(), origin: None } } },
+        Some(Media::Document(document)) => rsx! { Decorator { margin: (0.0, 64.0, 0.0, 74.0), VideoPage { document: document.clone(), origin: None, paused: held } } },
         _ if !story.loaded => rsx! { Spinner {} },
         _ => rsx! { Empty { icon: icons::PICTURE, title: "This story is not available" } },
     };
-    let bars: Vec<Element> = (0..count)
+    // A profile may have hundreds of stories: there a number tells which one it is.
+    let (bar_at, bar_count) = if shelf == Shelf::News { (at, count) } else { (0, 1) };
+    let bars: Vec<Element> = (0..bar_count)
         .map(|index| {
-            let done = match index.cmp(&at) {
+            let done = match index.cmp(&bar_at) {
                 std::cmp::Ordering::Less => 1.0,
                 std::cmp::Ordering::Equal => part.get().clamp(0.0, 1.0),
                 std::cmp::Ordering::Greater => 0.0,
             };
-            let each = ((card_width - 24.0) / count as f64 - 4.0).max(2.0);
+            let each = ((card_width - 24.0) / bar_count as f64 - 4.0).max(2.0);
             rsx! {
                 Border {
                     key: index as i64,
@@ -614,7 +672,13 @@ fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize) -> Element {
         })
         .collect();
     let (name, mine) = client().read(Part::CHATS, |store| (store.peer_name(peer), peer.bare() == store.me && peer.is_user()));
-    let date = time::list_time(story.date, client().minute.get());
+    let mut date = time::list_time(story.date, client().minute.get());
+    if shelf != Shelf::News && count > 1 {
+        date = format!("{date} \u{b7} {} of {}", at + 1, time::grouped(count as i32));
+    }
+    let counted = client().read(Part::CHATS, |store| store.chats.get(&peer).is_some_and(|chat| chat.has_stats));
+    let link = crate::kept_stories::story_link(peer, id);
+    let kept = story.kept;
     let caption = Some(story.caption.clone()).filter(|caption| !caption.is_empty());
     let can_write = peer.is_user() && !mine;
     let seen_by = match (story.views, story.reactions) {
@@ -643,16 +707,27 @@ fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize) -> Element {
             }
         })
         .collect();
-    let (down, up, out) = (held.clone(), held.clone(), held);
     rsx! {
         Grid {
             background: color(VEIL),
+            is_visible: !leaving,
+            with(|page| {
+                // Between two stories the ground stays.
+                if STEP.get() == 0 {
+                    motion::arrives_once(page, Way::Fade);
+                }
+                motion::leaves(page, Way::Fade);
+            }),
             on_pointer_pressed: |e| {
                 if !e.handled() {
-                    ui().story.set(None);
+                    ui().close_story();
                 }
             },
             Border {
+                with(|card| {
+                    motion::lives(card, "story".to_owned());
+                    motion::lands(card, "story".to_owned(), Some(way_in()));
+                }),
                 width: card_width,
                 height: card_height,
                 horizontal_alignment: HorizontalAlignment::Center,
@@ -662,18 +737,18 @@ fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize) -> Element {
                 background: color(0xFF161D26),
                 on_pointer_pressed: move |e| {
                     e.set_handled(true);
-                    down.set(true);
+                    pressed.set(true);
                 },
-                on_pointer_released: move |_| up.set(false),
-                on_pointer_exited: move |_| out.set(false),
+                on_pointer_released: move |_| pressed.set(false),
+                on_pointer_exited: move |_| pressed.set(false),
                 Grid {
                     row_definitions: "Auto,*,Auto",
                     Decorator { Grid.row_span: 3, { content } }
                     Grid {
                         Grid.row_span: 3,
                         column_definitions: "*,2*",
-                        Button { class: "veil", background: color(0), opacity: 0.0, horizontal_alignment: HorizontalAlignment::Stretch, vertical_alignment: VerticalAlignment::Stretch, ToolTip.tip: "Previous", on_click: |_| story_step(-1) }
-                        Button { Grid.column: 1, class: "veil", background: color(0), opacity: 0.0, horizontal_alignment: HorizontalAlignment::Stretch, vertical_alignment: VerticalAlignment::Stretch, ToolTip.tip: "Next", on_click: |_| story_step(1) }
+                        Button { class: "veil", background: color(0), opacity: 0.0, horizontal_alignment: HorizontalAlignment::Stretch, vertical_alignment: VerticalAlignment::Stretch, ToolTip.tip: "Previous", AutomationProperties.name: "Previous", on_click: |_| story_step(-1) }
+                        Button { Grid.column: 1, class: "veil", background: color(0), opacity: 0.0, horizontal_alignment: HorizontalAlignment::Stretch, vertical_alignment: VerticalAlignment::Stretch, ToolTip.tip: "Next", AutomationProperties.name: "Next", on_click: |_| story_step(1) }
                     }
                     Border {
                         padding: (12.0, 10.0, 8.0, 18.0),
@@ -684,7 +759,17 @@ fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize) -> Element {
                             Grid {
                                 column_definitions: "Auto,*,Auto",
                                 // The clip keeps the face above the fade: gradients are grouped, whatever their order is.
-                                Border { width: 36.0, height: 36.0, corner_radius: 18.0, clip_to_bounds: true, PeerFace { peer, size: 36.0, own: mine } }
+                                Border {
+                                    with(|face| {
+                                        motion::lives(face, "story-face".to_owned());
+                                        motion::lands(face, "story-face".to_owned(), None);
+                                    }),
+                                    width: 36.0,
+                                    height: 36.0,
+                                    corner_radius: 18.0,
+                                    clip_to_bounds: true,
+                                    PeerFace { peer, size: 36.0, own: mine }
+                                }
                                 StackPanel {
                                     Grid.column: 1,
                                     margin: (10.0, 0.0),
@@ -692,7 +777,17 @@ fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize) -> Element {
                                     { strong(name, Font::BODY, LIGHT).horizontal_alignment(HorizontalAlignment::Left) }
                                     { line(date, Font::CAPTION, SOFT).horizontal_alignment(HorizontalAlignment::Left) }
                                 }
-                                Decorator { Grid.column: 2, VeilButton { icon: icons::CLOSE, tip: "Close", size: 36.0, press: act(|| ui().story.set(None)) } }
+                                StackPanel {
+                                    Grid.column: 2,
+                                    orientation: Orientation::Horizontal,
+                                    if counted {
+                                        VeilButton { icon: icons::POLL, tip: "Statistics", size: 36.0, press: act(move || count_story(peer, id)) }
+                                    }
+                                    if let Some(link) = link {
+                                        VeilButton { icon: icons::LINK, tip: "Copy link", size: 36.0, press: act(move || client().copy(&link, "The link")) }
+                                    }
+                                    VeilButton { icon: icons::CLOSE, tip: "Close", size: 36.0, press: act(|| ui().close_story()) }
+                                }
                             }
                         }
                     }
@@ -710,12 +805,13 @@ fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize) -> Element {
                             }
                             if mine {
                                 Grid {
-                                    column_definitions: "*,Auto,Auto",
+                                    column_definitions: "*,Auto,Auto,Auto",
                                     Button {
                                         class: "veil",
                                         horizontal_alignment: HorizontalAlignment::Left,
                                         corner_radius: Radius::CONTROL,
                                         ToolTip.tip: "Who has seen it",
+                                        AutomationProperties.name: "Who has seen it",
                                         on_click: move |_| ui().show(Dialog::StoryViewers(id)),
                                         StackPanel {
                                             orientation: Orientation::Horizontal,
@@ -729,11 +825,16 @@ fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize) -> Element {
                                     Decorator {
                                         Grid.column: 2,
                                         margin: (8.0, 0.0, 0.0, 0.0),
+                                        VeilButton { icon: if kept { icons::CLOSE } else { icons::PIN }, tip: if kept { "Take off my profile" } else { "Keep on my profile" }, size: 36.0, press: act(move || client().keep_story(id, !kept)) }
+                                    }
+                                    Decorator {
+                                        Grid.column: 3,
+                                        margin: (8.0, 0.0, 0.0, 0.0),
                                         VeilButton {
                                             icon: icons::TRASH,
                                             tip: "Delete",
                                             size: 36.0,
-                                            press: act(move || ui().ask("Delete this story?", "It will disappear for everyone.", "Delete", true, move || client().delete_story(id))),
+                                            press: act(move || crate::kept_stories::ask_delete(id)),
                                         }
                                     }
                                 }
@@ -748,6 +849,14 @@ fn StoryPage(peer: PeerId, story: Story, at: usize, count: usize) -> Element {
             }
         }
     }
+}
+
+/// Shows how a story of a channel does, beside that channel.
+fn count_story(peer: PeerId, id: i32) {
+    let ui = ui();
+    ui.close_story();
+    ui.open_chat(ThreadKey::chat(peer));
+    ui.show_right(vec![RightPage::Info(peer), RightPage::Statistics(StatsOf::Story(peer, id))]);
 }
 
 #[component(rerender)]
@@ -783,6 +892,7 @@ fn Waiting(file: FileRef, origin: Option<(PeerId, MessageId)>, #[prop(default = 
             horizontal_alignment: HorizontalAlignment::Center,
             vertical_alignment: VerticalAlignment::Center,
             ToolTip.tip: if progress.is_some() { "Stop" } else { "Load" },
+            AutomationProperties.name: if progress.is_some() { "Stop" } else { "Load" },
             on_click: move |_| match client().file(&file).get_untracked() {
                 FileState::Loading { .. } => client().cancel_file(&file),
                 _ => client().load_file(&file, origin),
@@ -817,6 +927,7 @@ pub fn FilePreview(id: String) -> Element {
     let wrap = use_signal(|| false);
     let size = use_signal(|| 13.0_f64);
     let text = use_signal(|| None::<Rc<(String, bool)>>);
+    let address = use_signal(|| None::<FileAddress>);
     let Some((document, origin)) = known else {
         return rsx! { Empty { icon: icons::FILE, title: "This file is no longer open" } };
     };
@@ -830,7 +941,9 @@ pub fn FilePreview(id: String) -> Element {
     }
     let read = text.get();
     let as_document = kind == PreviewKind::Markdown && !source.get();
-    let open = blob.as_ref().map(|blob| {
+    // What would run is not opened from here, only saved.
+    let shown = kind == PreviewKind::Pdf || is_only_shown(&document.name);
+    let open = blob.as_ref().filter(|_| shown).map(|blob| {
         let (document, bytes) = (document.clone(), blob.0.clone());
         act(move || {
             // Not every sender tells what a document is.
@@ -857,17 +970,13 @@ pub fn FilePreview(id: String) -> Element {
             rsx! { CodeView { code: read.0.clone(), language: language.to_string(), theme, word_wrap: wrap.get(), font_size: size.get() } }
         }
         (Some(blob), PreviewKind::Pdf, _) if host().has_documents() => {
-            let bytes = blob.0.clone();
-            let surface: Rc<dyn Fn() -> Overlay> = Rc::new(move || {
-                let bytes = bytes.clone();
-                Overlay {
-                    show: Rc::new(move |bounds| host().document_show(bytes.clone(), "application/pdf", bounds)),
-                    moved: Rc::new(|bounds| host().document_move(bounds)),
-                    hide: Rc::new(|| host().document_hide()),
-                }
-            });
-            let phone = ui().is_phone();
-            rsx! { HostPlace { surface, viewer: phone } }
+            if address.with_untracked(Option::is_none) {
+                address.set(FileAddress::of_file(&document.name, "application/pdf", blob));
+            }
+            match address.get() {
+                Some(address) => rsx! { WebPlace { source: PageSource::Address(address.text().to_string()), access: WebViewFrameAccess::Document } },
+                None => rsx! { Empty { icon: icons::FILE, title: document.name.clone(), text: "No preview is available for this file." } },
+            }
         }
         (Some(_), ..) => {
             let saved = document.clone();
@@ -913,7 +1022,7 @@ pub fn FilePreview(id: String) -> Element {
             background: color(p.surface_bg),
             row_definitions: "Auto,Auto,*",
             Border {
-                height: 52.0,
+                height: room(52.0, &[Font::BODY, Font::CAPTION]),
                 background: color(p.header_bg),
                 border_brush: color(p.divider),
                 border_thickness: (0.0, 0.0, 0.0, 1.0),
@@ -1000,17 +1109,18 @@ pub fn FilePreview(id: String) -> Element {
 
 /// Makes the text of a preview smaller and larger.
 #[component(rerender)]
-fn TextSize(size: Signal<f64>) -> Element {
+pub fn TextSize(size: Signal<f64>, #[prop(default = 10.0)] least: f64, #[prop(default = 22.0)] most: f64) -> Element {
     let p = theme().palette();
     let sign = |sign: &'static str, tip: &'static str, by: f64| {
         rsx! {
             Button {
                 class: "plain",
                 width: 36.0,
-                height: 36.0,
+                height: room(36.0, &[Font::BODY]),
                 corner_radius: 18.0,
                 ToolTip.tip: tip,
-                on_click: move |_| size.update(|size| *size = (*size + by).clamp(10.0, 22.0)),
+                AutomationProperties.name: tip,
+                on_click: move |_| size.update(|size| *size = (*size + by).clamp(least, most)),
                 { strong(sign, if by < 0.0 { 12.5 } else { 16.5 }, p.text_secondary) }
             }
         }

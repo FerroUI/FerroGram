@@ -2,7 +2,10 @@
 
 use crate::bubble::{ChatLook, MessageRow, NotePart, ServiceRow, UnreadRow};
 use crate::common::*;
-use ferrogram_client::host::{after, host};
+use crate::sponsored::SponsoredRow;
+use ferrogram_client::host::after;
+use ferrogram_controls::reading::room;
+use ferrogram_core::sponsored::{number_of, with_sponsored};
 use ferrogram_core::{thread_rows, Row};
 use ferroui_base::reactive::Subscription;
 use ferroui_base::{Point, Vector, Visual};
@@ -23,6 +26,8 @@ enum RowId {
     Day(i64),
     Unread,
     Message(MessageId),
+    Sponsored(u32),
+    Stranger,
 }
 
 /// The last message of a row that the server knows. One that is just being sent has no number yet,
@@ -41,6 +46,8 @@ fn row_id(row: &Row) -> RowId {
         Row::Unread => RowId::Unread,
         Row::Service(message) => RowId::Message(message.id),
         Row::Bubble { messages, .. } => RowId::Message(messages[0].id),
+        Row::Sponsored(ad) => RowId::Sponsored(number_of(&ad.id)),
+        Row::Stranger => RowId::Stranger,
     }
 }
 
@@ -54,6 +61,8 @@ fn row_key(row: &Row) -> Key {
             0 => Key::from(messages[0].id.0),
             random => Key::from(format!("r{random}")),
         },
+        Row::Sponsored(ad) => Key::from(format!("ad{}", number_of(&ad.id))),
+        Row::Stranger => Key::from("stranger"),
     }
 }
 
@@ -90,6 +99,11 @@ impl Span {
         }
         (start.min(end), end)
     }
+}
+
+/// The last row that is not an advertisement.
+fn last_of_chat(rows: &[Row]) -> Option<&Row> {
+    rows.iter().rev().find(|row| !matches!(row, Row::Sponsored(_)))
 }
 
 fn message_at(rows: &[Row], from: usize, step: isize) -> Option<MessageId> {
@@ -135,9 +149,97 @@ struct ListState {
     /// The content or the window changed, and the rows are not in their new places yet.
     unsettled: Cell<bool>,
     layout: RefCell<Option<Subscription>>,
+    /// Where the rows were before their messages changed, until the next layout.
+    before: RefCell<Option<Before>>,
+    /// The part of the rows that was made last.
+    made: Cell<Option<Span>>,
+    /// The size of the window when the list was laid out last.
+    window: Cell<(f64, f64)>,
+}
+
+/// The rows before a change, by their places in the window of the list.
+struct Before {
+    places: Vec<(Ref<Control>, f64)>,
+    /// The keys of the rows that are new, when they are few: more are another part of the chat.
+    new: Vec<Key>,
+}
+
+/// As many messages come or go one by one.
+const FEW: usize = 4;
+
+/// The keys of `next` that `before` has not, and the places in `before` of those that `next` has
+/// not. Nothing when the two have nothing in common, or more than a few are new.
+fn come_and_gone(before: &[Key], next: &[Key]) -> Option<(Vec<Key>, Vec<usize>)> {
+    use std::collections::HashSet;
+    let (old, now): (HashSet<&Key>, HashSet<&Key>) = (before.iter().collect(), next.iter().collect());
+    if old.is_disjoint(&now) {
+        return None;
+    }
+    let new: Vec<Key> = next.iter().filter(|key| !old.contains(key)).cloned().collect();
+    let gone: Vec<usize> = (0..before.len()).filter(|at| !now.contains(&before[*at])).collect();
+    (new.len() <= FEW).then_some((new, if gone.len() > FEW { Vec::new() } else { gone }))
 }
 
 impl ListState {
+    /// Called with the rows that are made next, while those of before are still there.
+    fn note_change(&self, next: &[Row], span: Span) {
+        let same_part = self.made.replace(Some(span)) == Some(span);
+        let shown = self.shown.borrow();
+        if !same_part || shown.is_empty() || self.unsettled.get() {
+            return;
+        }
+        let (Some(panel), Some((offset, _, viewport))) = (self.panel.get(), self.height()) else { return };
+        let keys = |rows: &[Row]| rows.iter().map(row_key).collect::<Vec<_>>();
+        let Some((mut new, gone)) = come_and_gone(&keys(&shown), &keys(next)) else { return };
+        // The change before this one was not laid out yet: a message that is sent and, in the same
+        // moment, has reached the server.
+        let pending = self.before.borrow_mut().take();
+        let (top, children) = (self.top(), panel.children());
+        let mut places = Vec::new();
+        for at in 0..children.count().min(shown.len()) {
+            let child = children.get(at);
+            let (bounds, place) = (child.bounds(), child.bounds().y + top - offset);
+            if place > -viewport && place < viewport * 2.0 {
+                if gone.contains(&at) && place < viewport && place + bounds.height > 0.0 {
+                    motion::leaves_now(&child, Way::Surface);
+                }
+                places.push((child, place));
+            }
+        }
+        if let Some(pending) = pending {
+            new.extend(pending.new);
+            places = pending.places;
+        }
+        *self.before.borrow_mut() = Some(Before { places, new });
+    }
+
+    /// The rows are in their new places: each comes from where it was, and a new one from below.
+    fn play_change(&self) {
+        let Some(before) = self.before.borrow_mut().take() else { return };
+        let (Some(panel), Some((offset, _, viewport))) = (self.panel.get(), self.height()) else { return };
+        let (top, children, shown) = (self.top(), panel.children(), self.shown.borrow());
+        let mut pushed = 0.0;
+        for at in 0..children.count().min(shown.len()) {
+            let child = children.get(at);
+            let bounds = child.bounds();
+            let place = bounds.y + top - offset;
+            if place > viewport || place + bounds.height < 0.0 {
+                continue;
+            }
+            match before.places.iter().find(|(known, _)| *known == child) {
+                Some((_, was)) => {
+                    let way = was - place;
+                    if way.abs() > 0.5 && way.abs() < viewport {
+                        motion::moved_from(&child, 0.0, way);
+                        pushed = way;
+                    }
+                }
+                None if before.new.contains(&row_key(&shown[at])) => motion::joins(&child, if pushed > 0.0 { pushed } else { 16.0 }),
+                None => {}
+            }
+        }
+    }
+
     fn height(&self) -> Option<(f64, f64, f64)> {
         let scroller = self.scroller.get()?;
         Some((scroller.offset().y, scroller.extent().height, scroller.viewport().height))
@@ -158,6 +260,14 @@ impl ListState {
         let panel = self.panel.get()?;
         let children = panel.children();
         (at < children.count()).then(|| children.get(at))
+    }
+
+    /// The height of what lies below the newest message. It comes into view when the user goes there.
+    fn tail(&self) -> f64 {
+        let shown = self.shown.borrow();
+        let Some(panel) = self.panel.get().filter(|_| matches!(shown.last(), Some(Row::Sponsored(_)))) else { return 0.0 };
+        let children = panel.children();
+        if children.count() == shown.len() { children.get(shown.len() - 1).bounds().height } else { 0.0 }
     }
 
     /// The place of the panel in what scrolls.
@@ -193,7 +303,7 @@ impl ListState {
             return;
         }
         match self.aim.get() {
-            Aim::End => self.move_to(extent),
+            Aim::End => self.move_to(extent - self.tail() - viewport),
             Aim::Row(id, above) => {
                 if let Some(child) = self.child_of(|row| row_id(row) == id) {
                     self.move_to(child.bounds().y + self.top() - above);
@@ -232,10 +342,11 @@ impl ListState {
             store.thread(self.thread).map_or((false, false), |thread| (thread.has_older, thread.has_newer))
         };
         let newest_shown = end == rows.len() && !has_newer;
-        let at_end = newest_shown && offset + viewport >= extent - 24.0;
+        let below = offset + viewport - (extent - self.tail());
+        let at_end = newest_shown && below >= -24.0;
         self.at_end.set_if_changed(at_end);
         if by_user {
-            self.aim.set(if at_end { Aim::End } else { Aim::Free });
+            self.aim.set(if at_end && below <= 24.0 { Aim::End } else { Aim::Free });
         }
 
         if offset < NEAR {
@@ -293,7 +404,7 @@ impl ListState {
 
     /// Tells the server what has been seen.
     fn read(&self, offset: f64, viewport: f64) {
-        let Some(panel) = self.panel.get().filter(|_| host().is_visible()) else { return };
+        let Some(panel) = self.panel.get().filter(|_| client().is_seen()) else { return };
         let (top, children) = (self.top(), panel.children());
         let shown = self.shown.borrow();
         let count = children.count().min(shown.len());
@@ -306,6 +417,8 @@ impl ListState {
             let bounds = children.get(at).bounds();
             (bounds.bottom() + top - 12.0 > offset && bounds.height > 0.0).then(|| known_in(&shown[at])).flatten()
         });
+        // What is read may change the rows, and with them this list.
+        drop(shown);
         if let Some(last) = seen {
             client().read_up_to(self.thread, last);
             client().saw(self.thread, first.unwrap_or(last), last);
@@ -319,8 +432,9 @@ impl ListState {
         let shown = self.shown.borrow();
         let first = (0..children.count().min(shown.len())).find(|at| children.get(*at).bounds().bottom() + top > offset + 30.0);
         let title = first.and_then(|first| {
-            // Above the first day the row itself shows it.
-            if matches!(shown[first], Row::Day { .. }) {
+            // Above the first day the row itself shows it, and below it until it has left.
+            let leaves = |at: usize| matches!(shown[at], Row::Day { .. }) && children.get(at).bounds().bottom() + top > offset + 2.0;
+            if matches!(shown[first], Row::Day { .. }) || first > 0 && leaves(first - 1) {
                 return None;
             }
             shown[..first].iter().rev().find_map(|row| match row {
@@ -328,6 +442,7 @@ impl ListState {
                 _ => None,
             })
         });
+        drop(shown);
         self.day.set_if_changed(title.unwrap_or_default());
         let turn = self.day_turn.get() + 1;
         self.day_turn.set(turn);
@@ -399,6 +514,18 @@ pub fn show_end(thread: ThreadKey) {
     }
 }
 
+/// Moves the messages of a chat by the height of what is seen.
+pub fn turn_page(thread: ThreadKey, up: bool) -> bool {
+    let list = LISTS.with(|lists| lists.borrow().iter().find(|list| list.thread == thread).cloned());
+    let Some(scroller) = list.and_then(|list| list.scroller.get()) else { return false };
+    if up {
+        scroller.page_up();
+    } else {
+        scroller.page_down();
+    }
+    true
+}
+
 /// Where the list of a chat is, for the checks: what it aims at, and the offset, the height of its
 /// content and of its window.
 pub fn place_of(thread: ThreadKey) -> Option<(String, (f64, f64, f64))> {
@@ -409,7 +536,7 @@ pub fn place_of(thread: ThreadKey) -> Option<(String, (f64, f64, f64))> {
 /// The message at a place of what holds the list, when it can be answered, with its row.
 pub fn message_near(thread: ThreadKey, from: &Visual, point: Point) -> Option<(Ref<Control>, MessageRef)> {
     let list = LISTS.with(|lists| lists.borrow().iter().find(|list| list.thread == thread).cloned())?;
-    let can_send = client().store.borrow().chats.get(&thread.peer).is_some_and(|chat| chat.can_send_in(thread.topic));
+    let can_send = client().store.borrow().chats.get(&thread.peer).is_some_and(|chat| chat.can_send_in(thread));
     if !can_send || ui().selected.with_untracked(Option::is_some) {
         return None;
     }
@@ -439,7 +566,18 @@ pub fn MessageList(look: ChatLook) -> Element {
             let client = crate::common::client();
             let now = client.minute.get();
             client.read(Part::MESSAGES, |store| {
-                Rc::new(store.thread(thread).map(|known| thread_rows(known, unread_after, now)).unwrap_or_default())
+                let Some(known) = store.thread(thread) else { return Rc::default() };
+                let mut rows = thread_rows(known, unread_after, now);
+                let unknown = store.chats.get(&thread.peer).is_some_and(|chat| chat.bar.about.is_some())
+                    && store.users.get(&thread.peer.bare()).is_some_and(|user| !user.is_contact);
+                if unknown && !known.has_older && !rows.is_empty() {
+                    rows.insert(0, Row::Stranger);
+                }
+                let of_channel = thread.topic.is_none() && store.chats.get(&thread.peer).is_some_and(|chat| chat.is_broadcast());
+                Rc::new(match store.sponsored.get(&thread.peer).filter(|_| of_channel && !known.has_newer) {
+                    Some(list) => with_sponsored(rows, list),
+                    None => rows,
+                })
             })
         });
         let place = ui().places.borrow_mut().remove(&thread);
@@ -478,6 +616,9 @@ pub fn MessageList(look: ChatLook) -> Element {
             rows,
             unsettled: Cell::new(false),
             layout: RefCell::new(None),
+            before: RefCell::new(None),
+            made: Cell::new(None),
+            window: Cell::new((0.0, 0.0)),
         });
         LISTS.with(|lists| lists.borrow_mut().push(state.clone()));
         let gone = state.clone();
@@ -534,11 +675,12 @@ pub fn MessageList(look: ChatLook) -> Element {
         }
     }
     // The own messages are always shown, those of others when the newest one was in view.
-    let more = state.shown.borrow().last().map(row_id).zip(shown.last().map(row_id)).is_some_and(|(before, now)| before != now);
-    let own = matches!(shown.last(), Some(Row::Bubble { messages, .. }) if messages.iter().any(|m| m.outgoing && m.id.server_id().is_none()));
+    let more = last_of_chat(&state.shown.borrow()).map(row_id).zip(last_of_chat(&shown).map(row_id)).is_some_and(|(before, now)| before != now);
+    let own = matches!(last_of_chat(&shown), Some(Row::Bubble { messages, .. }) if messages.iter().any(|m| m.outgoing && m.id.server_id().is_none()));
     if more && (own || span.end.is_none() && state.at_end.get_untracked()) {
         state.aim.set(Aim::End);
     }
+    state.note_change(&shown, span);
     *state.shown.borrow_mut() = shown.clone();
     let loading = client().read(Part::MESSAGES, |store| {
         store.thread(thread).is_none_or(|thread| thread.loading && thread.messages.is_empty())
@@ -554,6 +696,8 @@ pub fn MessageList(look: ChatLook) -> Element {
                 Row::Unread => rsx! { UnreadRow { key } },
                 Row::Service(message) => rsx! { ServiceRow { key, message, look } },
                 Row::Bubble { messages, first, last } => rsx! { MessageRow { key, messages, first, last, look } },
+                Row::Sponsored(ad) => rsx! { SponsoredRow { key, ad, look } },
+                Row::Stranger => rsx! { crate::suggestions::StrangerCard { key, peer: thread.peer } },
             }
         })
         .collect();
@@ -613,6 +757,14 @@ impl ListState {
             this.settle();
             this.unsettled.set(true);
         }
+        // What opens below the messages pushes them up. A window that changes its size does not.
+        let window = ui().size.get_untracked();
+        let same_window = this.window.replace(window) == window;
+        if viewport.y != 0.0 && viewport.x == 0.0 && same_window && this.aim.get() == Aim::End {
+            if let Some(panel) = this.panel.get() {
+                motion::moved_from(&panel, 0.0, -viewport.y);
+            }
+        }
         this.moved_to(changed);
     }
 
@@ -628,6 +780,7 @@ impl ListState {
                 if list.unsettled.take() {
                     list.settle();
                 }
+                list.play_change();
             }
         });
         *self.layout.borrow_mut() = Some(follow);
@@ -678,8 +831,8 @@ fn DayMark(title: Signal<String>) -> Element {
             corner_radius: 13.0,
             is_hit_test_visible: false,
             background: color(p.service_bg),
-            opacity: if shown { 1.0 } else { 0.0 },
-            transitions: transitions([transition(ferroui_base::Visual::opacity_property(), ms(160))]),
+            with(|mark| motion::comes_and_goes(mark, Way::Drop)),
+            is_visible: shown,
             { strong(text, Font::CAPTION, p.service_text) }
         }
     }
@@ -705,17 +858,16 @@ fn EndButton(thread: ThreadKey, at_end: Signal<bool>, go: Act) -> Element {
             horizontal_alignment: HorizontalAlignment::Right,
             vertical_alignment: VerticalAlignment::Bottom,
             margin: (0.0, 0.0, 18.0, 14.0),
-            opacity: if shown { 1.0 } else { 0.0 },
-            is_hit_test_visible: shown,
-            transitions: transitions([transition(ferroui_base::Visual::opacity_property(), ms(140))]),
+            with(|button| motion::comes_and_goes(button, Way::Mark)),
+            is_visible: shown,
             Button {
                 class: "plain",
                 width: 44.0,
                 height: 44.0,
                 corner_radius: 22.0,
                 margin: (0.0, 8.0, 0.0, 0.0),
-                is_enabled: shown,
                 ToolTip.tip: "Scroll to bottom",
+                AutomationProperties.name: "Scroll to bottom",
                 on_click: move |_| go(),
                 Border {
                     width: 44.0,
@@ -732,6 +884,7 @@ fn EndButton(thread: ThreadKey, at_end: Signal<bool>, go: Act) -> Element {
                     horizontal_alignment: HorizontalAlignment::Center,
                     vertical_alignment: VerticalAlignment::Top,
                     is_hit_test_visible: false,
+                    margin: (0.0, 20.0 - room(20.0, &[Font::SMALL]), 0.0, 0.0),
                     Badge { text: time::compact_count(unread) }
                 }
             }
@@ -776,6 +929,7 @@ fn UnseenButton(thread: ThreadKey, what: Unseen, count: i32) -> Element {
     rsx! {
         Grid {
             node_ref(place),
+            with(|button| motion::comes_and_goes(button, Way::Mark)),
             on_context_requested: move |e| {
                 e.set_handled(true);
                 if let Some(place) = place.get() {
@@ -789,6 +943,7 @@ fn UnseenButton(thread: ThreadKey, what: Unseen, count: i32) -> Element {
                 corner_radius: 22.0,
                 margin: (0.0, 8.0, 0.0, 0.0),
                 ToolTip.tip: tip,
+                AutomationProperties.name: tip,
                 on_click: move |_| client().next_unseen(thread, what, move |id| {
                     ui().open_message(thread, id);
                     client().saw(thread, id, id);
@@ -815,6 +970,7 @@ fn UnseenButton(thread: ThreadKey, what: Unseen, count: i32) -> Element {
                 horizontal_alignment: HorizontalAlignment::Center,
                 vertical_alignment: VerticalAlignment::Top,
                 is_hit_test_visible: false,
+                margin: (0.0, 20.0 - room(20.0, &[Font::SMALL]), 0.0, 0.0),
                 Badge { text: time::compact_count(count) }
             }
         }
@@ -873,6 +1029,19 @@ mod tests {
         assert_eq!(Span::default().range(&rows), (201 - PAGE, 201));
         assert_eq!(Span::default().range(&rows[..10]), (0, 10));
         assert_eq!(Span::default().range(&[]), (0, 0));
+    }
+
+    #[test]
+    fn a_few_messages_come_and_go_and_another_part_of_the_chat_does_not() {
+        let keys = |ids: std::ops::Range<i64>| ids.map(Key::from).collect::<Vec<_>>();
+        let (new, gone) = come_and_gone(&keys(1..10), &keys(1..11)).unwrap();
+        assert_eq!((vec![Key::from(10_i64)], Vec::<usize>::new()), (new, gone));
+        let (new, gone) = come_and_gone(&keys(1..10), &keys(2..10)).unwrap();
+        assert_eq!((0, vec![0]), (new.len(), gone));
+        // Older messages were loaded, others are shown, and a history was cleared but for one.
+        assert!(come_and_gone(&keys(50..100), &keys(1..100)).is_none());
+        assert!(come_and_gone(&keys(1..50), &keys(50..100)).is_none());
+        assert!(come_and_gone(&keys(1..50), &keys(49..50)).unwrap().1.is_empty());
     }
 
     #[test]

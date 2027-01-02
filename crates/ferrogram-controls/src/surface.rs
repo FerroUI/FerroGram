@@ -20,6 +20,7 @@ use std::cell::Cell;
 struct Look {
     fill: u32,
     shadow: u32,
+    edge: u32,
     corners: CornerRadius,
 }
 
@@ -64,6 +65,25 @@ fn pieces(size: Size, corners: CornerRadius) -> Vec<(Rect, f64)> {
     pieces
 }
 
+/// The surface inside a line of its own shape.
+fn draw_with_edge(context: &mut DrawingContext, size: Size, look: Look) {
+    let edge = Palette::brush(look.edge);
+    for (piece, radius) in pieces(size, look.corners) {
+        context.fill_rectangle(&edge, piece, radius as f32);
+    }
+    let less = |radius: f64| (radius - 1.0).max(0.0);
+    let corners = CornerRadius::new(
+        less(look.corners.top_left),
+        less(look.corners.top_right),
+        less(look.corners.bottom_right),
+        less(look.corners.bottom_left),
+    );
+    let fill = Palette::brush(look.fill);
+    for (piece, radius) in pieces(Size::new(size.width - 2.0, size.height - 2.0), corners) {
+        context.fill_rectangle(&fill, Rect::new(piece.x + 1.0, piece.y + 1.0, piece.width, piece.height), radius as f32);
+    }
+}
+
 impl VisualImpl for SurfaceControl {
     fn render(this: &Self, context: &mut DrawingContext) {
         let size = this.bounds().size();
@@ -71,6 +91,9 @@ impl VisualImpl for SurfaceControl {
             return;
         }
         let look = this.look.get();
+        if look.edge >> 24 > 0 {
+            return draw_with_edge(context, size, look);
+        }
         let pieces = pieces(size, look.corners);
         if look.shadow >> 24 > 0 {
             let brush = Palette::brush(look.shadow);
@@ -86,7 +109,7 @@ impl VisualImpl for SurfaceControl {
 
 impl SurfaceControl {
     pub fn construct() -> Self {
-        let look = Look { fill: 0, shadow: 0, corners: CornerRadius::uniform(0.0) };
+        let look = Look { fill: 0, shadow: 0, edge: 0, corners: CornerRadius::uniform(0.0) };
         Self { base: Control::construct(), look: Cell::new(look) }
     }
 
@@ -97,9 +120,9 @@ impl SurfaceControl {
 
 /// Fills its space with an opaque colour.
 #[component(rerender)]
-pub fn Surface(fill: u32, #[prop(default = 0)] shadow: u32, corners: CornerRadius) -> Element {
+pub fn Surface(fill: u32, #[prop(default = 0)] shadow: u32, #[prop(default = 0)] edge: u32, corners: CornerRadius) -> Element {
     let control = use_hook(SurfaceControl::new);
-    let look = Look { fill, shadow, corners };
+    let look = Look { fill, shadow, edge, corners };
     if control.look.replace(look) != look {
         control.invalidate_visual();
     }

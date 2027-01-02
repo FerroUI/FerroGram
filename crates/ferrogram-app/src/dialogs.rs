@@ -5,11 +5,15 @@ use crate::bubble::{ChatLook, MessageRow, NotePart};
 use crate::common::*;
 use crate::invites::{CodeDialog, LinkDialog};
 use crate::media::{ReactionFace, StickerPart};
+use crate::notifications::{MuteDialog, ToneDialog};
+use crate::passing::{can_pass, LastsChoice};
 use crate::people::{PeerAction, PeerRow};
+use crate::sponsored::{ReportSponsoredDialog, SponsorDialog};
 use crate::ui::Question;
 use ferrogram_client::host::PickedFile;
 use ferrogram_client::SendOptions;
-use ferrogram_core::{Poll, PollOption, ReactionKind, StickerSet};
+use ferrogram_controls::reading::room;
+use ferrogram_core::{Lasts, Poll, PollOption, ReactionKind, StickerSet};
 use ferroui_base::utilities::DateTime;
 
 /// The dialog in front, above a veil that closes it.
@@ -17,13 +21,19 @@ use ferroui_base::utilities::DateTime;
 pub fn Dialogs() -> Element {
     let p = theme().palette();
     let veil: NodeRef<Border> = use_hook(NodeRef::new);
-    let Some(dialog) = ui().dialog.get() else { return border().is_visible(false).into_element() };
+    let card: NodeRef<Border> = use_hook(NodeRef::new);
+    let dialog = ui().dialog.get();
+    use_keys_while_open(dialog.is_some(), card);
+    let Some(dialog) = dialog else { return border().is_visible(false).into_element() };
     let (width, height) = ui().size.get();
     let content = match dialog {
         Dialog::Ask(question) => rsx! { AskDialog { question } },
         Dialog::Forward { from, messages } => rsx! { ForwardDialog { from: Some(from), messages, text: String::new() } },
         Dialog::Share(text) => rsx! { ForwardDialog { from: None, messages: Vec::new(), text } },
-        Dialog::Files { key, files } => rsx! { FilesDialog { key: files.len() as i64, thread: key, files } },
+        Dialog::Export(peer) => rsx! { crate::export::ExportDialog { peer } },
+        Dialog::Choose(choice) => rsx! { crate::choose::ChooseDialog { choice } },
+        Dialog::Album { album, story } => rsx! { crate::kept_stories::AlbumDialog { album, story } },
+        Dialog::Files { key, files, as_files } => rsx! { FilesDialog { thread: key, files, as_files } },
         Dialog::Poll(thread) => rsx! { PollDialog { thread } },
         Dialog::Checklist(thread) => rsx! { ChecklistDialog { thread: Some(thread), list: None } },
         Dialog::Tasks { peer, id } => rsx! { ChecklistDialog { thread: None, list: Some((peer, id)) } },
@@ -33,14 +43,22 @@ pub fn Dialogs() -> Element {
         Dialog::Location(thread) => rsx! { LocationDialog { thread } },
         Dialog::NewContact => rsx! { NewContactDialog {} },
         Dialog::EditContact(user) => rsx! { EditContactDialog { user } },
-        Dialog::Mute(peer) => rsx! { MuteDialog { peer } },
+        Dialog::Mute(place) => rsx! { MuteDialog { place } },
+        Dialog::Tone(of) => rsx! { ToneDialog { of } },
         Dialog::AutoDelete(peer) => rsx! { AutoDeleteDialog { peer } },
+        Dialog::Effect { key, text } => rsx! { crate::effects::EffectDialog { thread: key, text } },
+        Dialog::Background(peer) => rsx! { crate::backdrop::BackgroundDialog { peer } },
         Dialog::Report(peer) => rsx! { ReportDialog { peer } },
+        Dialog::Block(peer) => rsx! { crate::suggestions::BlockDialog { peer } },
         Dialog::Schedule { key, text } => rsx! { ScheduleDialog { thread: key, text } },
         Dialog::Invite(invite) => rsx! { InviteDialog { invite } },
         Dialog::Stickers { id, access_hash } => rsx! { StickersDialog { id, access_hash } },
         Dialog::Reactions { peer, id } => rsx! { ReactionsDialog { peer, id } },
         Dialog::Topic(peer) => rsx! { TopicDialog { peer } },
+        Dialog::FolderLink { folder, url } => rsx! { crate::shared_folders::FolderLinkDialog { folder, url } },
+        Dialog::FolderInvite(invite) => rsx! { crate::shared_folders::FolderInviteDialog { invite } },
+        Dialog::LeaveFolder(folder) => rsx! { crate::shared_folders::LeaveFolderDialog { folder } },
+        Dialog::Tag(kind) => rsx! { crate::saved::TagDialog { kind } },
         Dialog::Link { peer, link } => rsx! { LinkDialog { peer, link } },
         Dialog::Code(link) => rsx! { CodeDialog { link } },
         Dialog::JumpToDate(thread) => rsx! { DateDialog { thread } },
@@ -50,12 +68,16 @@ pub fn Dialogs() -> Element {
         Dialog::Actions(peer) => rsx! { ActionsDialog { peer } },
         Dialog::Story(file) => rsx! { StoryDialog { file } },
         Dialog::StoryViewers(id) => rsx! { StoryViewersDialog { id } },
+        Dialog::Sponsor(sponsor) => rsx! { SponsorDialog { sponsor } },
+        Dialog::ReportSponsored(id) => rsx! { ReportSponsoredDialog { id } },
     };
     let most = (width - 24.0).clamp(260.0, 440.0);
     rsx! {
         Grid {
+            with(|dialog| motion::leaves(dialog, Way::Fade)),
             Border {
                 node_ref(veil),
+                with(|veil| motion::arrives(veil, Way::Fade)),
                 background: color(p.scrim),
                 on_pointer_pressed: move |e| {
                     e.set_handled(true);
@@ -63,6 +85,12 @@ pub fn Dialogs() -> Element {
                 },
             }
             Border {
+                node_ref(card),
+                focusable: true,
+                with(|card| {
+                    card.set_focus_adorner(None);
+                    motion::arrives(card, Way::Surface);
+                }),
                 width: most,
                 max_height: (height - 32.0).max(200.0),
                 horizontal_alignment: HorizontalAlignment::Center,
@@ -88,7 +116,8 @@ fn close_act() -> Act {
 }
 
 /// The frame of a dialog: a title, the content and the buttons below it. A `full` content reaches the
-/// edges and scrolls by itself.
+/// edges and scrolls by itself. Enter goes from one input to the next, and from the last one on it does
+/// what the button does.
 #[component(rerender, always)]
 pub fn Sheet(
     title: String,
@@ -110,14 +139,30 @@ pub fn Sheet(
             }
         },
     };
+    let frame: NodeRef<Grid> = use_hook(NodeRef::new);
+    let confirm = yes.as_ref().filter(|_| enabled).map(|(_, press)| press.clone());
     rsx! {
         Grid {
+            node_ref: frame,
             row_definitions: if full { "Auto,*,Auto" } else { "Auto,Auto,Auto" },
-            on_key_down: |e| {
-                if e.key == KeyName::Escape {
+            on_key_down: move |e| match e.key {
+                KeyName::Escape => {
                     e.set_handled(true);
                     close();
                 }
+                KeyName::Enter => {
+                    let inputs: Vec<Ref<TextBox>> = frame.get().map_or_else(Vec::new, |frame| {
+                        frame.get_visual_descendants().filter_map(|visual| visual.cast::<TextBox>()).filter(|input| input.is_effectively_visible()).collect()
+                    });
+                    let Some(at) = inputs.iter().position(|input| input.is_focused()) else { return };
+                    e.set_handled(true);
+                    if let Some(next) = inputs.get(at + 1) {
+                        next.focus();
+                    } else if let Some(confirm) = &confirm {
+                        confirm();
+                    }
+                }
+                _ => {}
             },
             Grid {
                 column_definitions: "*,Auto",
@@ -265,7 +310,7 @@ fn ForwardDialog(from: Option<PeerId>, messages: Vec<MessageId>, text: String) -
                     if empty {
                         Empty { icon: icons::SEARCH, title: "Nothing found" }
                     } else {
-                        Rows { count, row_height: 56.0, row }
+                        Rows { count, row_height: room(56.0, &[Font::BODY, Font::CAPTION]), row }
                     }
                 }
                 StackPanel {
@@ -289,11 +334,21 @@ fn ForwardDialog(from: Option<PeerId>, messages: Vec<MessageId>, text: String) -
 // ---- Files ----------------------------------------------------------------------------------
 
 #[component(rerender)]
-fn FilesDialog(thread: ThreadKey, files: Vec<PickedFile>) -> Element {
+fn FilesDialog(thread: ThreadKey, files: Vec<PickedFile>, as_files: bool) -> Element {
     let p = theme().palette();
     let list = use_signal(|| files.clone());
     let caption = use_signal(|| ui().writing(thread).with_untracked(|writing| if writing.edit.is_none() { writing.text.clone() } else { String::new() }));
-    let as_files = use_signal(|| false);
+    let as_files = use_signal(|| as_files);
+    // What is pasted or dropped while the dialog is open.
+    let adding = ui().adding;
+    use_effect_with(adding.with(Vec::len), move |count: &usize| {
+        if *count > 0 {
+            let more = adding.get_untracked();
+            adding.set(Vec::new());
+            list.update(|list| list.extend(more));
+        }
+    });
+    let lasts = use_signal(|| None::<Lasts>);
     let now = list.get();
     let visual = now.iter().any(|file| file.mime.starts_with("image/") || file.mime.starts_with("video/"));
     let total: usize = now.iter().map(|file| file.bytes.len()).sum();
@@ -304,7 +359,8 @@ fn FilesDialog(thread: ThreadKey, files: Vec<PickedFile>) -> Element {
         }
         let writing = ui().writing(thread);
         let (reply_to, quote) = writing.with_untracked(|writing| (writing.reply.as_ref().map(|message| message.id), writing.quote.clone()));
-        let options = SendOptions { reply_to, quote, ..SendOptions::default() };
+        let alone = files.len() == 1 && !as_files.get_untracked();
+        let options = SendOptions { reply_to, quote, lasts: lasts.get_untracked().filter(|_| alone), ..SendOptions::default() };
         client().send_files(thread, files, caption.get_untracked().trim(), as_files.get_untracked(), options);
         writing.update(|writing| {
             writing.text.clear();
@@ -316,10 +372,23 @@ fn FilesDialog(thread: ThreadKey, files: Vec<PickedFile>) -> Element {
         crate::message_list::show_end(thread);
     });
     let plain = as_files.get();
+    let to_one = can_pass(thread.peer);
     let rows: Vec<Element> = now
         .iter()
         .enumerate()
         .map(|(at, file)| {
+            let edit = crate::photo_editor::can_edit(file).then(|| {
+                let file = file.clone();
+                act(move || {
+                    let before = file.bytes.clone();
+                    crate::photo_editor::edit(file.clone(), move |made| {
+                        if list.is_alive() {
+                            // Others may have been removed or added.
+                            list.update(|list| list.iter_mut().filter(|file| Rc::ptr_eq(&file.bytes, &before)).for_each(|file| *file = made.clone()));
+                        }
+                    });
+                })
+            });
             let picture = (!plain && file.mime.starts_with("image/")).then(|| PictureKey::new(&ferrogram_core::Blob(file.bytes.clone()), 160));
             rsx! {
                 Grid {
@@ -327,7 +396,7 @@ fn FilesDialog(thread: ThreadKey, files: Vec<PickedFile>) -> Element {
                     column_definitions: "Auto,*,Auto",
                     Border {
                         width: 52.0,
-                        height: 52.0,
+                        height: room(52.0, &[Font::BODY, Font::CAPTION]),
                         corner_radius: Radius::CONTROL,
                         background: color(p.accent_subtle),
                         if picture.is_some() {
@@ -344,8 +413,12 @@ fn FilesDialog(thread: ThreadKey, files: Vec<PickedFile>) -> Element {
                         { line(file.name.clone(), Font::BODY, p.text_primary) }
                         { line(time::file_size(file.bytes.len() as i64), Font::CAPTION, p.text_secondary) }
                     }
-                    Decorator {
+                    StackPanel {
                         Grid.column: 2,
+                        orientation: Orientation::Horizontal,
+                        if let Some(edit) = edit {
+                            IconButton { icon: icons::BRUSH, tip: "Edit photo", size: 32.0, glyph_size: 17.0, press: edit }
+                        }
                         IconButton {
                             icon: icons::CLOSE,
                             tip: "Remove",
@@ -374,6 +447,8 @@ fn FilesDialog(thread: ThreadKey, files: Vec<PickedFile>) -> Element {
         );
     });
     let title = match now.len() {
+        1 if visual && now[0].mime.starts_with("image/") => "Send photo".to_string(),
+        1 if visual => "Send video".to_string(),
         1 => "Send file".to_string(),
         count => format!("Send {count} files"),
     };
@@ -381,7 +456,7 @@ fn FilesDialog(thread: ThreadKey, files: Vec<PickedFile>) -> Element {
     rsx! {
         Sheet {
             title,
-            yes: Some(("Send".to_string(), send)),
+            yes: Some(("Send".to_string(), send.clone())),
             enabled: count > 0,
             extra: Some(rsx! { WordButton { text: "Add", look: "plain", icon: icons::PLUS, press: more } }),
             StackPanel {
@@ -394,13 +469,16 @@ fn FilesDialog(thread: ThreadKey, files: Vec<PickedFile>) -> Element {
                 if count > 1 {
                     { line(format!("{} total", time::file_size(total as i64)), Font::CAPTION, p.text_secondary) }
                 }
-                Field { value: caption, hint: "Add a caption", tall: true, focus: !ui().is_phone() }
+                Field { value: caption, hint: "Add a caption", tall: true, focus: !ui().is_phone(), enter: Some(send) }
                 if visual {
                     CheckBox {
                         is_checked: as_files.get(),
                         on_is_checked_changed: move |_| as_files.update(|plain| *plain = !*plain),
                         { line("Send without compression", Font::BODY, p.text_primary) }
                     }
+                }
+                if visual && count == 1 && !plain && to_one {
+                    LastsChoice { chosen: lasts }
                 }
             }
         }
@@ -477,6 +555,7 @@ fn PollDialog(thread: ThreadKey) -> Element {
                             class: "veil",
                             margin: (0.0, 0.0, 10.0, 0.0),
                             ToolTip.tip: "Correct answer",
+                            AutomationProperties.name: "Correct answer",
                             on_click: move |_| right.set(at),
                             CheckMark { on: right.get() == at }
                         }
@@ -555,17 +634,18 @@ fn ChecklistDialog(thread: Option<ThreadKey>, list: Option<(PeerId, MessageId)>)
     let ready_to_send = filled && (thread.is_none() || title.with(|title| !title.trim().is_empty()));
     let done = act(move || {
         let texts: Vec<String> = tasks.get_untracked().iter().map(|text| text.get_untracked().trim().to_string()).filter(|text| !text.is_empty()).collect();
-        close();
         if let Some((peer, id)) = list {
+            close();
             return client().add_tasks(peer, id, &texts);
         }
-        let Some(thread) = thread else { return };
+        let Some(thread) = thread else { return close() };
         let list = Checklist {
             title: title.get_untracked().trim().to_string(),
             tasks: texts.into_iter().zip(1..).map(|(text, id)| Task { id, text, ..Task::default() }).collect(),
             others_add: others_add.get_untracked(),
             others_finish: others_finish.get_untracked(),
         };
+        close();
         client().send_checklist(thread, list, SendOptions::default());
         crate::message_list::show_end(thread);
     });
@@ -800,7 +880,7 @@ fn ContactDialog(thread: ThreadKey) -> Element {
                     if empty {
                         Empty { icon: icons::PERSON, title: "No contacts found" }
                     } else {
-                        Rows { count, row_height: 56.0, row }
+                        Rows { count, row_height: room(56.0, &[Font::BODY, Font::CAPTION]), row }
                     }
                 }
             }
@@ -869,10 +949,13 @@ fn NewContactDialog() -> Element {
 #[component(rerender)]
 fn EditContactDialog(user: i64) -> Element {
     let known = client().store.borrow().users.get(&user).cloned().unwrap_or_default();
+    let p = theme().palette();
     let contact = known.is_contact;
+    let asks = !contact && client().store.borrow().chats.get(&PeerId::user(user)).is_some_and(|chat| chat.bar.add_shares_number);
+    let shares = use_signal(move || asks);
     let (first, last) = (use_signal(|| known.first_name.clone()), use_signal(|| known.last_name.clone()));
     let save = act(move || {
-        client().add_contact(user, first.get_untracked().trim(), last.get_untracked().trim());
+        client().add_contact(user, first.get_untracked().trim(), last.get_untracked().trim(), shares.get_untracked());
         close();
     });
     rsx! {
@@ -884,28 +967,19 @@ fn EditContactDialog(user: i64) -> Element {
                 spacing: 12.0,
                 Field { value: first, label: "First name", focus: true, most: 64 }
                 Field { value: last, label: "Last name", most: 64, enter: Some(save) }
+                if asks {
+                    CheckBox {
+                        is_checked: shares.get(),
+                        on_is_checked_changed: move |_| shares.update(|on| *on = !*on),
+                        { line(format!("Let {} see my phone number", known.first_name), Font::BODY, p.text_primary) }
+                    }
+                }
             }
         }
     }
 }
 
 // ---- Choices --------------------------------------------------------------------------------
-
-#[component(rerender)]
-fn MuteDialog(peer: PeerId) -> Element {
-    const TIMES: [(i64, &str); 5] = [(3600, "For 1 hour"), (8 * 3600, "For 8 hours"), (86_400, "For 1 day"), (7 * 86_400, "For 1 week"), (0, "Until I turn it back on")];
-    let rows: Vec<Element> = TIMES
-        .into_iter()
-        .map(|(seconds, title)| {
-            let press = act(move || {
-                client().mute(peer, if seconds == 0 { crate::chat_list::FOREVER } else { time::now() + seconds });
-                close();
-            });
-            rsx! { LinkRow { key: title, icon: "", title, press } }
-        })
-        .collect();
-    rsx! { Sheet { title: "Mute", StackPanel { margin: (-14.0, 0.0), { in_order(rows) } } } }
-}
 
 #[component(rerender)]
 fn AutoDeleteDialog(peer: PeerId) -> Element {
@@ -983,12 +1057,12 @@ fn TopicDialog(peer: PeerId) -> Element {
 
 // ---- Dates ----------------------------------------------------------------------------------
 
-fn date_of(unix: i64) -> DateTime {
+pub fn date_of(unix: i64) -> DateTime {
     let day = time::local(unix);
     DateTime::new(day.year as i32, day.month as i32, day.day as i32)
 }
 
-fn unix_of(date: DateTime, hour: i32, minute: i32) -> i64 {
+pub fn unix_of(date: DateTime, hour: i32, minute: i32) -> i64 {
     time::from_local(date.year() as i64, date.month() as u32, date.day() as u32, hour as u32, minute as u32)
 }
 
@@ -1020,9 +1094,7 @@ fn DateDialog(thread: ThreadKey) -> Element {
 
 #[component(rerender)]
 fn ScheduleDialog(thread: ThreadKey, text: String) -> Element {
-    let p = theme().palette();
     let start = use_hook(|| time::now() + 3600);
-    let today = use_hook(|| date_of(time::now()));
     let day = use_signal(|| Some(date_of(start)));
     let hour = use_signal(|| time::local(start).hour as i32);
     let minute = use_signal(|| (time::local(start).minute / 5) as i32);
@@ -1042,6 +1114,23 @@ fn ScheduleDialog(thread: ThreadKey, text: String) -> Element {
         client().say(&format!("Will be sent on {}.", time::full(when)));
         close();
     });
+    rsx! {
+        Sheet {
+            title: "Schedule message",
+            yes: Some(("Schedule".to_string(), send)),
+            enabled: later,
+            MomentPicker { day, hour, minute }
+        }
+    }
+}
+
+/// Chooses a day from today on and a time. The minutes come in steps of five.
+#[component(rerender, always)]
+pub fn MomentPicker(day: Signal<Option<DateTime>>, hour: Signal<i32>, minute: Signal<i32>) -> Element {
+    let p = theme().palette();
+    let today = use_hook(|| date_of(time::now()));
+    let when = day.get().map(|day| unix_of(day, hour.get(), minute.get() * 5));
+    let later = when.is_some_and(|when| when > time::now() + 30);
     let hours: Vec<Element> = (0..24).map(|hour| combo_box_item().content(format!("{hour:02}")).into_element()).collect();
     let minutes: Vec<Element> = (0..12).map(|minute| combo_box_item().content(format!("{:02}", minute * 5)).into_element()).collect();
     let note = match when {
@@ -1049,27 +1138,22 @@ fn ScheduleDialog(thread: ThreadKey, text: String) -> Element {
         _ => "Choose a time in the future.".to_string(),
     };
     rsx! {
-        Sheet {
-            title: "Schedule message",
-            yes: Some(("Schedule".to_string(), send)),
-            enabled: later,
-            StackPanel {
-                spacing: 12.0,
-                Calendar {
-                    horizontal_alignment: HorizontalAlignment::Center,
-                    selected_date: day.two_way(),
-                    display_date_start: Some(today),
-                }
-                StackPanel {
-                    orientation: Orientation::Horizontal,
-                    horizontal_alignment: HorizontalAlignment::Center,
-                    spacing: 8.0,
-                    ComboBox { width: 84.0, max_drop_down_height: 260.0, selected_index: hour.two_way(), { in_order(hours) } }
-                    { strong(":", Font::TITLE, p.text_primary) }
-                    ComboBox { width: 84.0, max_drop_down_height: 260.0, selected_index: minute.two_way(), { in_order(minutes) } }
-                }
-                { words(note, Font::CAPTION + 0.5, if later { p.text_secondary } else { p.danger }).text_alignment(TextAlignment::Center) }
+        StackPanel {
+            spacing: 12.0,
+            Calendar {
+                horizontal_alignment: HorizontalAlignment::Center,
+                selected_date: day.two_way(),
+                display_date_start: Some(today),
             }
+            StackPanel {
+                orientation: Orientation::Horizontal,
+                horizontal_alignment: HorizontalAlignment::Center,
+                spacing: 8.0,
+                ComboBox { width: 84.0, max_drop_down_height: 260.0, selected_index: hour.two_way(), { in_order(hours) } }
+                { strong(":", Font::TITLE, p.text_primary) }
+                ComboBox { width: 84.0, max_drop_down_height: 260.0, selected_index: minute.two_way(), { in_order(minutes) } }
+            }
+            { words(note, Font::CAPTION + 0.5, if later { p.text_secondary } else { p.danger }).text_alignment(TextAlignment::Center) }
         }
     }
 }
@@ -1138,6 +1222,7 @@ fn StickersDialog(id: i64, access_hash: i64) -> Element {
                 Button {
                     key: at as i64,
                     class: "veil",
+                    AutomationProperties.name: document.spoken(),
                     width: side,
                     height: side,
                     corner_radius: Radius::CONTROL,

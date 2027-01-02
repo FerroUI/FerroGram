@@ -1,24 +1,32 @@
 //! The right panel: who or what a chat is, what is shared in it, its members and its settings.
 
-use crate::chat_list::{mute_entries, removal_entries};
+use crate::chat_list::removal_entries;
 use crate::common::*;
 use crate::invites::{LinksPage, RequestsPage};
 use crate::media::{picture_size, FilePart, SoundPart};
+use crate::notifications::{mute_entries, state_words, PlacePage};
 use crate::people::{PeerAction, PeerMenu, PeerRow, PeoplePicker, PhotoButton};
 use ferrogram_client::host::PickedFile;
 use ferrogram_client::{MediaKind, SearchResult};
-use ferrogram_core::{emoji, presence_text, AdminRights, Member, MemberRole, PreviewKind, ReactionKind, Restrictions};
+use ferrogram_controls::reading::room;
+use ferrogram_core::{emoji, presence_text, AdminRights, Member, MemberRole, NotifyPlace, PreviewKind, ReactionKind, Restrictions};
 
 /// The page of the right panel that is in front.
 #[component(rerender)]
 pub fn InfoPanel() -> Element {
     let page = ui().right.with(|pages| (pages.last().copied(), pages.len()));
+    let holder: NodeRef<ferroui_controls::Decorator> = use_hook(NodeRef::new);
+    let last = use_hook(|| Rc::new(std::cell::Cell::new(page)));
+    let before = last.replace(page);
     let (Some(page), depth) = page else {
         return rsx! {
             Empty { icon: icons::INFO, title: "Nothing to show", text: "Open a chat to see its details." }
         };
     };
-    match page {
+    if let Some(holder) = holder.get().filter(|_| before.0 != Some(page)) {
+        motion::arrives_now(&holder, turn(before.1, depth));
+    }
+    let content = match page {
         RightPage::Info(peer) => rsx! { InfoPage { key: format!("i{}", peer.0), peer, depth } },
         RightPage::Shared(peer, kind) => rsx! { SharedPage { key: format!("s{}:{}", peer.0, kind.label()), peer, kind } },
         RightPage::Members(peer) => rsx! { MembersPage { key: format!("m{}", peer.0), peer } },
@@ -27,12 +35,21 @@ pub fn InfoPanel() -> Element {
         RightPage::Permissions(peer) => rsx! { PermissionsPage { key: format!("p{}", peer.0), peer } },
         RightPage::Reactions(peer) => rsx! { ReactionsPage { key: format!("h{}", peer.0), peer } },
         RightPage::Links(peer) => rsx! { LinksPage { key: format!("l{}", peer.0), peer } },
+        RightPage::Stories(peer) => rsx! { crate::kept_stories::StoriesPage { key: format!("k{}", peer.0), peer } },
+        RightPage::Album(peer, album) => rsx! { crate::kept_stories::StoriesPage { key: format!("k{}:{album}", peer.0), peer, album: Some(album) } },
+        RightPage::Similar(peer) => rsx! { crate::similar::SimilarPage { key: format!("v{}", peer.0), peer } },
+        RightPage::Statistics(of) => rsx! { crate::statistics::StatisticsPage { key: format!("t{of:?}"), of } },
         RightPage::Requests(peer) => rsx! { RequestsPage { key: format!("r{}", peer.0), peer } },
+        RightPage::Notify(peer, topic) => {
+            let place = NotifyPlace::of(ThreadKey::part(peer, topic));
+            rsx! { PlacePage { key: format!("n{place:?}"), place } }
+        }
         RightPage::Member(peer, user) => rsx! { MemberPage { key: format!("u{}:{user}", peer.0), peer, user } },
-    }
+    };
+    rsx! { Decorator { node_ref(holder), { content } } }
 }
 
-fn back() -> Option<Act> {
+pub fn back() -> Option<Act> {
     Some(act(|| ui().pop_right()))
 }
 
@@ -56,6 +73,8 @@ struct Profile {
     contact: bool,
     blocked: bool,
     muted: bool,
+    /// Whether and how the chat notifies, in a few words.
+    notices: String,
     verified: bool,
     beside: Option<NameMark>,
     can_edit: bool,
@@ -66,6 +85,17 @@ struct Profile {
     has_photo: bool,
     auto_delete: i32,
     scam: bool,
+    /// A bot with a page of its own.
+    page: bool,
+    /// There are stories that stay.
+    stories: bool,
+    has_stats: bool,
+    /// A bot with an app for the menus.
+    menu_app: bool,
+    /// A bot that can be added to groups.
+    joins: bool,
+    /// The user may appoint the administrators of a channel.
+    posts: bool,
 }
 
 fn profile(store: &Store, peer: PeerId, now: i64) -> Profile {
@@ -81,6 +111,11 @@ fn profile(store: &Store, peer: PeerId, now: i64) -> Profile {
             profile.phone = user.phone.clone();
             profile.username = user.username.clone();
             profile.bot = user.is_bot;
+            profile.page = user.has_page;
+            profile.menu_app = user.has_menu_app;
+            profile.joins = user.is_bot && !user.stays_out && !user.is_support;
+            let appoints = |chat: &Chat| chat.creator || chat.admin.is_some_and(|rights| rights.add_admins);
+            profile.posts = profile.joins && store.chats.values().any(|chat| chat.is_broadcast() && !chat.left && appoints(chat));
             profile.contact = user.is_contact || store.contacts.contains(&user.id);
             profile.blocked = user.is_blocked || store.blocked.contains(&peer.bare());
             profile.verified = user.is_verified;
@@ -88,8 +123,11 @@ fn profile(store: &Store, peer: PeerId, now: i64) -> Profile {
         }
     }
     profile.beside = store.name_mark(peer).filter(|_| !profile.own);
+    profile.notices = state_words(&store.notify_in(NotifyPlace::Chat(peer)), now);
     if let Some(chat) = store.chats.get(&peer) {
         profile.muted = chat.is_muted(now);
+        profile.stories = chat.kept_stories;
+        profile.has_stats = chat.has_stats;
         profile.auto_delete = chat.auto_delete;
         if !profile.user {
             (profile.status, profile.lively) = store.status_line(chat, now);
@@ -203,6 +241,10 @@ fn InfoPage(peer: PeerId, depth: usize) -> Element {
     if !in_front {
         tiles.push(rsx! { Tile { icon: icons::CHAT, text: "Message", press: act(move || ui().open_peer(peer)) } });
     }
+    if shown.page {
+        let open = move || crate::mini_app::open_button(peer, peer.bare(), ferrogram_client::WebAppDoor::Main { start: String::new() });
+        tiles.push(rsx! { Tile { icon: icons::DEVICES, text: "Open app", press: act(open) } });
+    }
     if shown.left && !shown.user {
         tiles.push(rsx! { Tile { icon: icons::PLUS, text: "Join", press: act(move || client().join(peer)) } });
     }
@@ -217,7 +259,7 @@ fn InfoPage(peer: PeerId, depth: usize) -> Element {
                         return client().mute(peer, 0);
                     }
                     if let Some(target) = tile_target.get() {
-                        show_menu(&target.upcast(), false, mute_entries(peer));
+                        show_menu(&target.upcast(), false, mute_entries(NotifyPlace::Chat(peer)));
                     }
                 }),
             }
@@ -243,6 +285,7 @@ fn InfoPage(peer: PeerId, depth: usize) -> Element {
     let tile_count = tiles.len() as i32;
 
     let photo = act(move || ui().view_profile(peer));
+    let until = shown.notices.contains(' ');
     let public = match shown.username.is_empty() {
         true => String::new(),
         false => format!("https://t.me/{}", shown.username),
@@ -278,12 +321,20 @@ fn InfoPage(peer: PeerId, depth: usize) -> Element {
                     margin: (0.0, 2.0, 0.0, 14.0),
                     Button {
                         class: "veil",
+                        AutomationProperties.name: "Profile photo",
                         corner_radius: 50.0,
                         horizontal_alignment: HorizontalAlignment::Center,
                         is_hit_test_visible: shown.has_photo,
                         focusable: shown.has_photo,
                         on_click: move |_| photo(),
-                        PeerFace { peer, size: 100.0, own: shown.own }
+                        Decorator {
+                            with(move |face| {
+                                motion::lives(face, format!("info:{}", peer.0));
+                                motion::lands(face, format!("profile:{}", peer.0), None);
+                                motion::recedes(face);
+                            }),
+                            PeerFace { peer, size: 100.0, own: shown.own }
+                        }
                     }
                     StackPanel {
                         orientation: Orientation::Horizontal,
@@ -351,7 +402,36 @@ fn InfoPage(peer: PeerId, depth: usize) -> Element {
                         }
                     }
                 }
-                SharedRows { peer }
+                if !shown.own {
+                    Card {
+                        LinkRow {
+                            icon: if shown.muted { icons::BELL_OFF } else { icons::BELL },
+                            title: "Notifications",
+                            // How long it is muted needs a line of its own.
+                            value: if until { String::new() } else { shown.notices.clone() },
+                            below: if until { shown.notices.clone() } else { String::new() },
+                            leads: true,
+                            press: act(move || ui().push_right(RightPage::Notify(peer, None))),
+                        }
+                    }
+                }
+                if shown.menu_app {
+                    crate::menu_apps::MenuAppRow { peer }
+                }
+                if shown.joins {
+                    Card {
+                        StackPanel {
+                            LinkRow { icon: icons::GROUP, title: "Add to a group", leads: true, press: act(move || bring_bot(peer, false)) }
+                            if shown.posts {
+                                LinkRow { icon: icons::CHANNEL, title: "Add to a channel", leads: true, press: act(move || bring_bot(peer, true)) }
+                            }
+                        }
+                    }
+                }
+                SharedRows { peer, stories: shown.stories }
+                if shown.broadcast || shown.bot {
+                    crate::similar::SimilarRow { peer, bot: shown.bot }
+                }
                 if shown.group || (shown.broadcast && can_edit) {
                     Card {
                         StackPanel {
@@ -373,6 +453,11 @@ fn InfoPage(peer: PeerId, depth: usize) -> Element {
                                 }
                             }
                         }
+                    }
+                }
+                if shown.has_stats {
+                    Card {
+                        LinkRow { icon: icons::POLL, title: "Statistics", leads: true, press: act(move || ui().push_right(RightPage::Statistics(StatsOf::Chat(peer)))) }
                     }
                 }
                 if let Some(linked) = linked {
@@ -431,6 +516,12 @@ pub fn period(seconds: i32) -> String {
     }
 }
 
+/// Adds a bot to a group or a channel that is chosen. In a channel it is always an administrator.
+fn bring_bot(bot: PeerId, channel: bool) {
+    let rights = channel.then(|| AdminRights { post_messages: true, edit_messages: true, delete_messages: true, ..AdminRights::default() });
+    crate::choose::add_bot(ferrogram_client::BotGuest { bot, start: String::new(), rights, channel });
+}
+
 fn more_entries(peer: PeerId) -> Vec<Entry> {
     let shown = profile(&client().store.borrow(), peer, time::now());
     let mut entries = Vec::new();
@@ -438,6 +529,12 @@ fn more_entries(peer: PeerId) -> Vec<Entry> {
         let link = format!("https://t.me/{}", shown.username);
         let shared = link.clone();
         entries.push(entry(icons::FORWARD, "Share link", move || ui().show(Dialog::Share(shared.clone()))));
+        if crate::system::can_share() {
+            let given = link.clone();
+            entries.push(entry(icons::OPEN, "Share with another app", move || {
+            crate::system::share(crate::system::Shared { title: "FerroGram".into(), link: Some(given.clone()), ..Default::default() });
+        }));
+        }
         let drawn = link.clone();
         entries.push(entry(icons::LINK, "Copy link", move || client().copy(&link, "The link")));
         entries.push(entry(icons::QR, "QR code", move || ui().show(Dialog::Code(drawn.clone()))));
@@ -489,10 +586,13 @@ fn kind_icon(kind: MediaKind) -> &'static str {
 }
 
 #[component(rerender)]
-fn SharedRows(peer: PeerId) -> Element {
+fn SharedRows(peer: PeerId, stories: bool) -> Element {
     rsx! {
         Card {
             StackPanel {
+                if stories {
+                    LinkRow { icon: icons::CAMERA, title: "Stories", leads: true, press: act(move || ui().push_right(RightPage::Stories(peer))) }
+                }
                 for kind in MediaKind::ALL {
                     LinkRow {
                         key: kind.label(),
@@ -855,7 +955,7 @@ fn MembersPage(peer: PeerId) -> Element {
                 if empty {
                     { line("No members", Font::BODY, p.text_secondary).horizontal_alignment(HorizontalAlignment::Center) }
                 } else {
-                    Rows { count, row_height: 56.0, row, near_end: Some(more), end_space: 8.0 }
+                    Rows { count, row_height: room(56.0, &[Font::BODY, Font::CAPTION]), row, near_end: Some(more), end_space: 8.0 }
                 }
             }
         }

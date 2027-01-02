@@ -63,13 +63,17 @@ pub const WALLPAPERS: [Wallpaper; 5] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Theme {
     pub dark: bool,
+    /// More contrast than usual.
+    pub strong: bool,
     pub accent: u8,
     pub wallpaper: u8,
+    /// The accent of a chat with a theme of its own, or 0. See [`Theme::fitting`].
+    pub own: u32,
 }
 
 impl Default for Theme {
     fn default() -> Self {
-        Self { dark: false, accent: 0, wallpaper: 0 }
+        Self { dark: false, strong: false, accent: 0, wallpaper: 0, own: 0 }
     }
 }
 
@@ -101,6 +105,29 @@ impl Theme {
         Self { wallpaper: wallpaper as u8, ..self }
     }
 
+    /// The same theme with an accent from outside, which [`Theme::fitting`] made readable.
+    pub fn with_own(self, own: u32) -> Self {
+        Self { own, ..self }
+    }
+
+    /// The colour next to `color` that text can be read in, and on, like with an own accent.
+    pub fn fitting(color: u32, dark: bool) -> u32 {
+        let mut color = color | 0xFF00_0000;
+        for _ in 0..60 {
+            let p = Theme { dark, own: color, ..Theme::default() }.palette();
+            let on = contrast(p.text_on_accent, p.accent_fill).min(contrast(p.text_primary, p.bubble_out_bg)).min(contrast(p.meta_out, p.bubble_out_bg));
+            let of = contrast(p.accent_light, p.card_hover).min(contrast(p.link_in, p.bubble_in_bg));
+            let toward = match (on < 4.5, of < 4.5) {
+                (true, _) if dark => 0xFF00_0000,
+                (false, true) if dark => 0xFFFF_FFFF,
+                (true, _) | (_, true) if !dark => 0xFF00_0000,
+                _ => break,
+            };
+            color = mix(color, toward, 0.94);
+        }
+        color
+    }
+
     /// The colour of a sender's name.
     pub fn peer(self, color: i32) -> u32 {
         const LIGHT: [u32; 7] =
@@ -108,15 +135,88 @@ impl Theme {
         const DARK: [u32; 7] =
             [0xFFF08C86, 0xFFEBA561, 0xFFB79CF2, 0xFF7FCB88, 0xFF5FC4CF, 0xFF70B5F2, 0xFFEE8AB4];
         let at = color.rem_euclid(7) as usize;
-        if self.dark {
-            DARK[at]
+        let color = if self.dark { DARK[at] } else { LIGHT[at] };
+        if self.strong {
+            mix(color, self.ink(), if self.dark { 0.8 } else { 0.62 })
         } else {
-            LIGHT[at]
+            color
         }
     }
 
+    /// Black on light surfaces and white on dark ones.
+    fn ink(self) -> u32 {
+        if self.dark { 0xFFFFFFFF } else { 0xFF000000 }
+    }
+
     pub fn palette(self) -> Palette {
-        let accent = self.accent_color(self.accent as usize);
+        let usual = self.usual();
+        if self.strong { self.stronger(usual) } else { usual }
+    }
+
+    /// For eyes that need more contrast: text is nearly black or white, every surface has an edge, and
+    /// the background of a chat is plain.
+    fn stronger(self, p: Palette) -> Palette {
+        let ink = self.ink();
+        let near = |color: u32, part: f64| mix(color, ink, part);
+        let accent_fill = mix(p.accent, 0xFF000000, if self.dark { 0.58 } else { 0.68 });
+        let edge = if self.dark { 0xFF8A99A8 } else { 0xFF5F6B77 };
+        let plain = if self.dark { 0xFF000000 } else { 0xFFE4E9ED };
+        let strong = Palette {
+            accent: if self.dark { near(p.accent, 0.75) } else { near(p.accent, 0.72) },
+            accent_light: near(p.accent, if self.dark { 0.5 } else { 0.64 }),
+            accent_fill,
+            accent_subtle: with_alpha(p.accent, 0x33),
+            text_primary: ink,
+            text_secondary: near(p.text_secondary, if self.dark { 0.5 } else { 0.62 }),
+            text_tertiary: near(p.text_secondary, if self.dark { 0.6 } else { 0.7 }),
+            border_subtle: edge,
+            border_strong: near(edge, 0.5),
+            divider: edge,
+            bubble_edge: edge,
+            field_edge: edge,
+            bubble_shadow: 0,
+            meta_in: near(p.meta_in, if self.dark { 0.5 } else { 0.55 }),
+            meta_out: near(p.meta_out, 0.45),
+            link_in: near(p.link_in, if self.dark { 0.5 } else { 0.62 }),
+            link_out: near(p.link_out, 0.55),
+            service_bg: 0xFF1D2833,
+            badge_unread_bg: accent_fill,
+            badge_muted_bg: 0xFF3F4D5A,
+            danger: near(p.danger, if self.dark { 0.7 } else { 0.66 }),
+            warning: near(p.warning, if self.dark { 0.8 } else { 0.66 }),
+            success: near(p.success, if self.dark { 0.8 } else { 0.62 }),
+            row_selected_bg: accent_fill,
+            scrim: 0xCC000000,
+            wallpaper_top: plain,
+            wallpaper_bottom: plain,
+            wallpaper_glow_a: 0,
+            wallpaper_glow_b: 0,
+            wallpaper_motif: 0,
+            ..p
+        };
+        if !self.dark {
+            return strong;
+        }
+        Palette {
+            window_bg: 0xFF000000,
+            rail_bg: 0xFF000000,
+            sidebar_bg: 0xFF0A1016,
+            surface_bg: 0xFF0A1016,
+            surface_elevated: 0xFF131C25,
+            card_bg: 0xFF111922,
+            card_hover: 0xFF1B2733,
+            header_bg: 0xFF0A1016,
+            composer_bg: 0xFF0A1016,
+            input_bg: 0xFF111922,
+            bubble_in_bg: 0xFF0F171F,
+            bubble_out_bg: mix(p.accent, 0xFF05090D, 0.30),
+            code_bg: 0xFF000000,
+            ..strong
+        }
+    }
+
+    fn usual(self) -> Palette {
+        let accent = if self.own == 0 { self.accent_color(self.accent as usize) } else { self.own };
         let wallpaper = WALLPAPERS[(self.wallpaper as usize).min(WALLPAPERS.len() - 1)];
         if self.dark {
             let bubble_out = mix(accent, 0xFF16222E, 0.50);
@@ -146,6 +246,8 @@ impl Theme {
                 bubble_in_bg: 0xFF1C2937,
                 bubble_out_bg: bubble_out,
                 bubble_shadow: 0x30000000,
+                bubble_edge: 0,
+                field_edge: 0,
                 meta_in: 0xFF8C9DAE,
                 meta_out: 0xFFC8D9E8,
                 link_in: mix(accent, 0xFFFFFFFF, 0.72),
@@ -198,6 +300,8 @@ impl Theme {
                 bubble_in_bg: 0xFFFFFFFF,
                 bubble_out_bg: mix(accent, 0xFFFFFFFF, 0.16),
                 bubble_shadow: 0x1F1A3145,
+                bubble_edge: 0,
+                field_edge: 0,
                 meta_in: 0xFF697887,
                 meta_out: mix(accent, 0xFF1B2A38, 0.55),
                 link_in: mix(accent, 0xFF000000, 0.92),
@@ -257,6 +361,10 @@ pub struct Palette {
     pub bubble_in_bg: u32,
     pub bubble_out_bg: u32,
     pub bubble_shadow: u32,
+    /// The line around a message, where there is one.
+    pub bubble_edge: u32,
+    /// The line around a card or an input, where there is one.
+    pub field_edge: u32,
     /// The time and the marks beside it, in received and in sent messages.
     pub meta_in: u32,
     pub meta_out: u32,
@@ -288,6 +396,11 @@ pub struct Palette {
 impl Palette {
     pub fn color(argb: u32) -> Color {
         Color::from_argb((argb >> 24) as u8, (argb >> 16) as u8, (argb >> 8) as u8, argb as u8)
+    }
+
+    /// How wide the line around a card is.
+    pub fn field_line(&self) -> f64 {
+        if self.field_edge == 0 { 0.0 } else { 1.0 }
     }
 
     pub fn brush(argb: u32) -> Rc<dyn IBrush> {
@@ -335,16 +448,72 @@ pub fn contrast(first: u32, second: u32) -> f64 {
 mod tests {
     use super::*;
 
-    fn themes() -> impl Iterator<Item = Theme> {
-        [false, true].into_iter().flat_map(|dark| {
-            (0..ACCENTS.len() as u8).map(move |accent| Theme { dark, accent, wallpaper: 0 })
+    fn themes(strong: bool) -> impl Iterator<Item = Theme> {
+        [false, true].into_iter().flat_map(move |dark| {
+            (0..ACCENTS.len() as u8).map(move |accent| Theme { dark, strong, accent, ..Theme::default() })
         })
+    }
+
+    /// Themes of chats in all kinds of colours.
+    fn own_themes() -> impl Iterator<Item = Theme> {
+        [false, true].into_iter().flat_map(|dark| {
+            (0..216u32).map(move |at| {
+                let color = (at % 6 * 51) << 16 | (at / 6 % 6 * 51) << 8 | at / 36 * 51;
+                Theme { dark, ..Theme::default() }.with_own(Theme::fitting(color, dark))
+            })
+        })
+    }
+
+    #[test]
+    fn with_more_contrast_all_text_is_seven_to_one_and_every_edge_is_seen() {
+        let mut weak = Vec::new();
+        for theme in themes(true) {
+            let p = theme.palette();
+            let mut check = |what: &str, color: u32, surface: u32, least: f64| {
+                let found = contrast(color, surface);
+                if found < least {
+                    weak.push(format!("{theme:?} {what}: {found:.2} is below {least}"));
+                }
+            };
+            for (name, surface) in
+                [("sidebar", p.sidebar_bg), ("card", p.card_bg), ("hover", p.card_hover), ("input", p.input_bg), ("raised", p.surface_elevated)]
+            {
+                for (what, text) in [
+                    ("text", p.text_primary),
+                    ("second text", p.text_secondary),
+                    ("third text", p.text_tertiary),
+                    ("accent text", p.accent_light),
+                    ("a warning", p.danger),
+                ] {
+                    check(&format!("{what} on {name}"), text, surface, 7.0);
+                }
+                check(&format!("an edge on {name}"), p.border_subtle, surface, 3.0);
+                check(&format!("an icon on {name}"), p.accent, surface, 4.5);
+            }
+            for (name, surface, meta, link) in
+                [("a received message", p.bubble_in_bg, p.meta_in, p.link_in), ("a sent message", p.bubble_out_bg, p.meta_out, p.link_out)]
+            {
+                check(&format!("text in {name}"), p.text_primary, surface, 7.0);
+                check(&format!("time in {name}"), meta, surface, 7.0);
+                check(&format!("link in {name}"), link, surface, 7.0);
+                check(&format!("the edge of {name}"), p.bubble_edge, surface, 3.0);
+            }
+            for (name, surface) in
+                [("the accent", p.accent_fill), ("a chosen row", p.row_selected_bg), ("a badge", p.badge_unread_bg), ("a silent badge", p.badge_muted_bg), ("a date", p.service_bg)]
+            {
+                check(&format!("text on {name}"), p.text_on_accent, surface, 7.0);
+            }
+            for color in 0..7 {
+                check("a name", theme.peer(color), p.bubble_in_bg, 7.0);
+            }
+        }
+        assert!(weak.is_empty(), "{}", weak.join("\n"));
     }
 
     #[test]
     fn text_is_readable_on_every_surface_in_every_theme() {
         let mut weak = Vec::new();
-        for theme in themes() {
+        for theme in themes(false).chain(own_themes()) {
             let p = theme.palette();
             let mut check = |what: &str, text: u32, surface: u32, least: f64| {
                 let found = contrast(text, surface);
@@ -385,7 +554,7 @@ mod tests {
 
     #[test]
     fn a_choice_outside_the_lists_falls_back_to_the_last_one() {
-        let theme = Theme { dark: true, accent: 200, wallpaper: 200 };
+        let theme = Theme { dark: true, accent: 200, wallpaper: 200, ..Theme::default() };
         assert_eq!(theme.palette().accent, ACCENTS[5].dark);
         assert_eq!(theme.palette().wallpaper_top, WALLPAPERS[4].dark[0]);
         assert_eq!(theme.peer(-1), theme.peer(6));

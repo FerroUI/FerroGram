@@ -3,6 +3,7 @@
 
 use crate::convert::{self, objects, peer_of};
 use crate::host::{host, PickedFile};
+use crate::links::{LinkTarget, Within};
 use crate::updates::set_blocked;
 use crate::{explain, Client, Part};
 use ferrogram_core::*;
@@ -18,72 +19,6 @@ pub struct Invite {
     pub broadcast: bool,
     /// An administrator has to let the user in.
     pub needs_approval: bool,
-}
-
-/// Where a link to Telegram leads.
-#[derive(Clone, Debug, PartialEq)]
-pub enum LinkTarget {
-    Chat { peer: PeerId, message: Option<MessageId>, start: String },
-    Invite(Invite),
-    /// A link that is not one of Telegram, or a feature that is not here.
-    Outside(String),
-}
-
-/// The parts of a link to Telegram.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum TelegramLink {
-    Name { name: String, message: Option<i32>, start: String },
-    Private { channel: i64, message: i32 },
-    Invite(String),
-    Stickers(String),
-}
-
-fn parse_link(link: &str) -> Option<TelegramLink> {
-    let parameter = |query: &str, name: &str| {
-        query.split('&').find_map(|pair| pair.split_once('=').filter(|(key, _)| *key == name)).map(|(_, v)| v.to_string())
-    };
-    if let Some(rest) = link.strip_prefix("tg://").or_else(|| link.strip_prefix("tg:")) {
-        let (action, query) = rest.split_once('?').unwrap_or((rest, ""));
-        return match action.trim_end_matches('/') {
-            "resolve" => Some(TelegramLink::Name {
-                name: parameter(query, "domain")?,
-                message: parameter(query, "post").and_then(|id| id.parse().ok()),
-                start: parameter(query, "start").unwrap_or_default(),
-            }),
-            "join" => Some(TelegramLink::Invite(parameter(query, "invite")?)),
-            "privatepost" => Some(TelegramLink::Private {
-                channel: parameter(query, "channel")?.parse().ok()?,
-                message: parameter(query, "post")?.parse().ok()?,
-            }),
-            "addstickers" => Some(TelegramLink::Stickers(parameter(query, "set")?)),
-            _ => None,
-        };
-    }
-    let rest = link.strip_prefix("https://").or_else(|| link.strip_prefix("http://")).unwrap_or(link);
-    let rest = rest.strip_prefix("www.").unwrap_or(rest);
-    let path = ["t.me/", "telegram.me/", "telegram.dog/"].iter().find_map(|host| rest.strip_prefix(host))?;
-    let (path, query) = path.split_once('?').unwrap_or((path, ""));
-    let path = path.split('#').next().unwrap_or(path);
-    let mut parts = path.split('/').filter(|part| !part.is_empty());
-    let first = parts.next()?;
-    let second = parts.next();
-    match first {
-        "joinchat" => Some(TelegramLink::Invite(second?.to_string())),
-        "addstickers" | "addemoji" => Some(TelegramLink::Stickers(second?.to_string())),
-        "c" => Some(TelegramLink::Private {
-            channel: second?.parse().ok()?,
-            message: parts.next_back().and_then(|id| id.parse().ok())?,
-        }),
-        "s" => Some(TelegramLink::Name { name: second?.to_string(), message: None, start: String::new() }),
-        "share" | "proxy" | "socks" | "login" | "addtheme" | "setlanguage" | "addlist" | "boost" | "iv" | "bg" => None,
-        _ if first.starts_with('+') => Some(TelegramLink::Invite(first[1..].to_string())),
-        name if name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') => Some(TelegramLink::Name {
-            name: name.to_string(),
-            message: parts.next_back().or(second).and_then(|id| id.parse().ok()),
-            start: parameter(query, "start").unwrap_or_default(),
-        }),
-        _ => None,
-    }
 }
 
 impl Client {
@@ -167,7 +102,8 @@ impl Client {
         });
     }
 
-    pub fn add_contact(&self, id: i64, first_name: &str, last_name: &str) {
+    /// Adds somebody, who may see the number of the user then when `shares_number` is set.
+    pub fn add_contact(&self, id: i64, first_name: &str, last_name: &str, shares_number: bool) {
         if first_name.trim().is_empty() {
             return self.complain("A contact needs a first name.");
         }
@@ -183,9 +119,13 @@ impl Client {
             if !store.contacts.contains(&id) {
                 store.contacts.push(id);
             }
+            if let Some(chat) = store.chats.get_mut(&PeerId::user(id)) {
+                chat.bar.hide();
+            }
         });
         if self.is_live() {
             let query = call("contacts.addContact")
+                .flag("add_phone_privacy_exception", shares_number)
                 .arg("id", self.input_user(id))
                 .arg("first_name", first_name.trim())
                 .arg("last_name", last_name.trim())
@@ -463,7 +403,7 @@ impl Client {
         self.ask_sticker_set(set, done);
     }
 
-    fn ask_sticker_set(&self, set: Tl, done: impl FnOnce(StickerSet, bool) + 'static) {
+    pub(crate) fn ask_sticker_set(&self, set: Tl, done: impl FnOnce(StickerSet, bool) + 'static) {
         self.ask(call("messages.getStickerSet").arg("stickerset", set).arg("hash", 0), move |client, value| {
             let Some(object) = value.as_obj() else { return };
             let Some(mut set) = object.obj("set").and_then(convert::sticker_set) else { return };
@@ -516,44 +456,14 @@ impl Client {
 
     // ---- Links ------------------------------------------------------------------------------
 
-    /// Finds out where a link leads. Links outside of Telegram come back as they are.
-    pub fn follow(&self, link: &str, done: impl FnOnce(LinkTarget) + 'static) {
-        let Some(target) = parse_link(link) else {
-            return done(LinkTarget::Outside(text::with_scheme(link)));
-        };
-        match target {
-            TelegramLink::Name { name, message, start } => self.find_peer(&name, move |peer| {
-                done(LinkTarget::Chat { peer, message: message.map(MessageId::server), start });
-            }),
-            TelegramLink::Private { channel, message } => {
-                let peer = PeerId::channel(channel);
-                if self.store.borrow().chats.contains_key(&peer) {
-                    let message = Some(MessageId::server(message));
-                    done(LinkTarget::Chat { peer, message, start: String::new() });
-                } else {
-                    self.complain("You are not a member of this chat.");
-                }
-            }
-            TelegramLink::Invite(hash) => self.check_invite(hash, done),
-            TelegramLink::Stickers(name) => {
-                if !self.is_live() {
-                    return done(LinkTarget::Outside(format!("https://t.me/addstickers/{name}")));
-                }
-                let set = tl("inputStickerSetShortName").arg("short_name", name);
-                self.ask_sticker_set(set, |set, installed| {
-                    if !installed {
-                        crate::client().install_sticker_set(&set, true);
-                    }
-                    crate::client().say(format!("The stickers “{}” were added.", set.title));
-                });
-            }
-        }
-    }
-
-    /// Finds the peer with a public name.
+    /// Finds the peer with a public name, or with a phone number that starts with `+`.
     pub fn find_peer(&self, name: &str, done: impl FnOnce(PeerId) + 'static) {
         let name = name.trim_start_matches('@').to_string();
-        let known = self.store.borrow().find_username(&name);
+        let phone = name.strip_prefix('+').map(str::to_string);
+        let known = match &phone {
+            Some(phone) => self.store.borrow().users.values().find(|user| user.phone.trim_start_matches('+') == phone).map(User::peer),
+            None => self.store.borrow().find_username(&name),
+        };
         if let Some(peer) = known {
             if peer.is_user() {
                 self.change(Part::CHATS, |store| store.ensure_private_chat(peer.bare()));
@@ -561,9 +471,13 @@ impl Client {
             return done(peer);
         }
         if !self.is_live() {
-            return self.say(format!("@{name} is not part of the demo."));
+            return self.say(format!("{}{name} is not part of the demo.", if phone.is_some() { "" } else { "@" }));
         }
-        self.ask(call("contacts.resolveUsername").arg("username", name), move |client, value| {
+        let query = match phone {
+            Some(phone) => call("contacts.resolvePhone").arg("phone", phone),
+            None => call("contacts.resolveUsername").arg("username", name),
+        };
+        self.ask(query, move |client, value| {
             let Some(object) = value.as_obj() else { return };
             client.take_people(object);
             if let Some(peer) = peer_of(object, "peer") {
@@ -575,7 +489,7 @@ impl Client {
         });
     }
 
-    fn check_invite(&self, hash: String, done: impl FnOnce(LinkTarget) + 'static) {
+    pub(crate) fn check_invite(&self, hash: String, done: impl FnOnce(LinkTarget) + 'static) {
         if !self.is_live() {
             return self.say("The demo has no invite links.");
         }
@@ -584,7 +498,7 @@ impl Client {
             if let Some((chat, partial)) = object.obj("chat").and_then(convert::chat) {
                 let peer = chat.id;
                 client.change(Part::CHATS, |store| store.upsert_chat(chat, partial));
-                return done(LinkTarget::Chat { peer, message: None, start: String::new() });
+                return done(LinkTarget::Chat { peer, within: Within::default() });
             }
             done(LinkTarget::Invite(Invite {
                 hash,
@@ -615,28 +529,9 @@ impl Client {
     /// Copies a text and says so.
     pub fn copy(&self, text: &str, what: &str) {
         host().copy_text(text);
-        self.say(format!("{what} copied."));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn links_to_telegram_are_understood() {
-        let name = |name: &str, message, start: &str| {
-            Some(TelegramLink::Name { name: name.into(), message, start: start.into() })
-        };
-        assert_eq!(name("durov", None, ""), parse_link("https://t.me/durov"));
-        assert_eq!(name("durov", Some(12), ""), parse_link("t.me/durov/12"));
-        assert_eq!(name("durov", Some(12), ""), parse_link("https://t.me/durov/3/12"));
-        assert_eq!(name("SomeBot", None, "abc"), parse_link("https://t.me/SomeBot?start=abc"));
-        assert_eq!(name("durov", Some(5), ""), parse_link("tg://resolve?domain=durov&post=5"));
-        assert_eq!(Some(TelegramLink::Invite("AbC".into())), parse_link("https://t.me/+AbC"));
-        assert_eq!(Some(TelegramLink::Invite("AbC".into())), parse_link("https://t.me/joinchat/AbC"));
-        assert_eq!(Some(TelegramLink::Private { channel: 77, message: 9 }), parse_link("https://t.me/c/77/9"));
-        assert_eq!(None, parse_link("https://ferroui.com/durov"));
-        assert_eq!(None, parse_link("https://t.me/share?url=x"));
+        // "The link" is a good name within a sentence; as its start it is "Link".
+        let what = what.strip_prefix("The ").unwrap_or(what);
+        let first = what.chars().next().map(|first| first.to_uppercase().to_string()).unwrap_or_default();
+        self.say(format!("{first}{} copied.", what.get(first.len()..).unwrap_or_default()));
     }
 }

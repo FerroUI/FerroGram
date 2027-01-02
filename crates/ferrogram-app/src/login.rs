@@ -4,6 +4,7 @@ use crate::common::*;
 use ferrogram_client::host::host;
 use ferrogram_client::{CodeKind, LinkState, LoginStep};
 use ferrogram_controls::QrCode;
+use ferrogram_controls::reading::room;
 use ferrogram_mtproto::encode_qr;
 
 #[component(rerender)]
@@ -12,6 +13,13 @@ pub fn LoginPage() -> Element {
     let p = theme.palette();
     let phone = ui().is_phone();
     let step = client().login.with(|login| login.step.clone());
+    let holder: NodeRef<ferroui_controls::Decorator> = use_hook(NodeRef::new);
+    let last = use_hook(|| Rc::new(std::cell::Cell::new(std::mem::discriminant(&step))));
+    if last.replace(std::mem::discriminant(&step)) != std::mem::discriminant(&step) {
+        if let Some(holder) = holder.get() {
+            motion::arrives_now(&holder, Way::Right);
+        }
+    }
     // The form is made again only when another step begins, so that a new code keeps what is typed.
     let form = match step {
         LoginStep::Credentials => rsx! { CredentialsForm { key: "id" } },
@@ -58,7 +66,7 @@ pub fn LoginPage() -> Element {
                                 horizontal_alignment: HorizontalAlignment::Center,
                                 Icon { path: icons::PLANE, size: 38.0, color: 0xFFFFFFFF }
                             }
-                            { form }
+                            Decorator { node_ref(holder), { form } }
                             Trouble {}
                         }
                     }
@@ -93,11 +101,21 @@ pub fn LoginPage() -> Element {
 fn Trouble() -> Element {
     let p = theme().palette();
     let error = client().login.with(|login| login.error.clone());
+    // Each new mistake shakes its words.
+    let words_of: NodeRef<Border> = use_hook(NodeRef::new);
+    use_effect_with(error.clone(), move |error: &String| {
+        if let Some(shown) = words_of.get().filter(|_| !error.is_empty()) {
+            motion::shakes(&shown);
+            crate::system::feel(ferroui_controls::HapticFeedbackType::Reject);
+        }
+    });
     let waits = client().login.with(|login| login.step != LoginStep::Credentials) && client().link.get() != LinkState::Online;
     rsx! {
         StackPanel {
             if !error.is_empty() {
                 Border {
+                    node_ref(words_of),
+                    with(|words| motion::arrives(words, Way::Fade)),
                     margin: (0.0, 14.0, 0.0, 0.0),
                     padding: (12.0, 9.0),
                     corner_radius: Radius::CONTROL,
@@ -161,7 +179,7 @@ fn CredentialsForm() -> Element {
                 column_definitions: "Auto,*",
                 Border {
                     width: 24.0,
-                    height: 24.0,
+                    height: room(24.0, &[Font::BODY]),
                     corner_radius: 12.0,
                     background: color(p.accent_subtle),
                     vertical_alignment: VerticalAlignment::Top,
@@ -248,7 +266,7 @@ fn PhoneForm() -> Element {
             Head { title: "Your phone number", text: "Enter your number with the country code. Telegram will send you a login code." }
             StackPanel {
                 spacing: 12.0,
-                Field { value: number, label: "Phone number", hint: "+1 234 567 8900", focus: true, most: 24, enter: Some(go.clone()) }
+                Field { value: number, label: "Phone number", kind: Some(Asked::TelephoneNumber), hint: "+1 234 567 8900", focus: true, most: 24, enter: Some(go.clone()) }
                 WordButton { text: "Next", wide: true, enabled: complete, busy: busy(), press: go }
                 { other("Log in by QR code", || client().choose_login(LoginStep::Qr { link: String::new(), expires: 0 })) }
             }
@@ -296,7 +314,7 @@ fn CodeForm(phone: String, kind: CodeKind, length: i32, again_at: i64, can_resen
             Head { title: phone, text }
             StackPanel {
                 spacing: 12.0,
-                Field { value: code, label: "Code", focus: true, most: 32, enter: Some(go.clone()) }
+                Field { value: code, label: "Code", kind: Some(Asked::OneTimeCode), focus: true, most: 32, enter: Some(go.clone()) }
                 WordButton { text: "Next", wide: true, enabled: code.with(|code| !code.trim().is_empty()), busy: busy(), press: go }
                 if can_resend {
                     Decorator {
@@ -313,7 +331,10 @@ fn CodeForm(phone: String, kind: CodeKind, length: i32, again_at: i64, can_resen
 #[component(rerender)]
 fn PasswordForm(hint: String, can_recover: bool) -> Element {
     let password = use_signal(String::new);
-    let go = act(move || client().submit_password(&password.get_untracked()));
+    let go = act(move || {
+        crate::system::password_entered();
+        client().submit_password(&password.get_untracked());
+    });
     let text = match hint.is_empty() {
         true => "Your account is protected with two-step verification.".to_string(),
         false => format!("Your account is protected with two-step verification. Hint: {hint}"),
@@ -323,7 +344,7 @@ fn PasswordForm(hint: String, can_recover: bool) -> Element {
             Head { title: "Your password", text }
             StackPanel {
                 spacing: 12.0,
-                Field { value: password, label: "Password", secret: true, focus: true, enter: Some(go.clone()) }
+                Field { value: password, label: "Password", kind: Some(Asked::Password), secret: true, focus: true, enter: Some(go.clone()) }
                 WordButton { text: "Log in", wide: true, enabled: password.with(|password| !password.is_empty()), busy: busy(), press: go }
                 if can_recover {
                     { other("Forgot password?", || client().recover_password()) }
@@ -343,7 +364,7 @@ fn RecoveryForm(email: String) -> Element {
             Head { title: "Check your email", text: format!("We've sent a code to {email}. It will log you in and turn off two-step verification.") }
             StackPanel {
                 spacing: 12.0,
-                Field { value: code, label: "Code", focus: true, most: 16, enter: Some(go.clone()) }
+                Field { value: code, label: "Code", kind: Some(Asked::OneTimeCode), focus: true, most: 16, enter: Some(go.clone()) }
                 WordButton { text: "Log in", wide: true, enabled: code.with(|code| !code.trim().is_empty()), busy: busy(), press: go }
                 { other("Start over", || client().choose_login(LoginStep::Qr { link: String::new(), expires: 0 })) }
             }
@@ -361,8 +382,8 @@ fn SignUpForm() -> Element {
             Head { title: "Your name", text: "This number has no account yet. Enter your name to create one." }
             StackPanel {
                 spacing: 12.0,
-                Field { value: first, label: "First name", focus: true, most: 64 }
-                Field { value: last, label: "Last name", most: 64, enter: Some(go.clone()) }
+                Field { value: first, label: "First name", kind: Some(Asked::GivenName), focus: true, most: 64 }
+                Field { value: last, label: "Last name", kind: Some(Asked::FamilyName), most: 64, enter: Some(go.clone()) }
                 WordButton { text: "Create account", wide: true, enabled: first.with(|name| !name.trim().is_empty()), busy: busy(), press: go }
                 Button {
                     class: "link",

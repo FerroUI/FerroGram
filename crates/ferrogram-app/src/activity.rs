@@ -8,6 +8,7 @@ use crate::dialogs::{close, Sheet};
 use crate::people::{PeerAction, PeerRow};
 use ferrogram_client::host::PickedFile;
 use ferrogram_client::StoryViewer;
+use ferrogram_controls::reading::room;
 use ferrogram_core::{Audience, Blob, LogEntry};
 
 fn to_person() -> PeerAction {
@@ -154,6 +155,7 @@ pub fn ActionsDialog(peer: PeerId) -> Element {
                         column_definitions: "Auto,*",
                         Button {
                             class: "veil",
+                            AutomationProperties.name: client().chat_title(who),
                             corner_radius: 17.0,
                             vertical_alignment: VerticalAlignment::Top,
                             on_click: move |_| (to_person().0)(who),
@@ -220,13 +222,14 @@ pub fn StoryDialog(file: PickedFile) -> Element {
     let caption = use_signal(String::new);
     let audience = use_signal(|| Audience::Contacts);
     let hours = use_signal(|| 24);
+    let keep = use_signal(|| false);
     let now = audience.get();
     let picture = file.mime.starts_with("image/").then(|| PictureKey::new(&Blob(file.bytes.clone()), 640));
     let name = file.name.clone();
     let size = time::file_size(file.bytes.len() as i64);
     let post = act(move || {
         close();
-        client().post_story(file.clone(), caption.get_untracked().trim(), audience.get_untracked(), hours.get_untracked());
+        client().post_story(file.clone(), caption.get_untracked().trim(), audience.get_untracked(), hours.get_untracked(), keep.get_untracked());
     });
     let whom: Vec<Element> = Audience::ALL
         .into_iter()
@@ -266,7 +269,7 @@ pub fn StoryDialog(file: PickedFile) -> Element {
                         column_definitions: "Auto,*",
                         Border {
                             width: 52.0,
-                            height: 52.0,
+                            height: room(52.0, &[Font::BODY, Font::CAPTION]),
                             corner_radius: Radius::CONTROL,
                             background: color(p.accent_subtle),
                             Icon { path: icons::PLAY, size: 22.0, color: p.accent }
@@ -283,6 +286,9 @@ pub fn StoryDialog(file: PickedFile) -> Element {
                 }
                 Field { value: caption, hint: "Add a caption", tall: true, most: 2048 }
                 Card { title: "Who can see it", StackPanel { { in_order(whom) } } }
+                Card {
+                    SwitchRow { title: "Keep on my profile", below: "It stays there after its time", on: keep.get(), change: Rc::new(move |on| keep.set(on)) as Rc<dyn Fn(bool)> }
+                }
                 StackPanel {
                     spacing: 8.0,
                     { strong("Visible for", Font::CAPTION + 0.5, p.accent_light) }

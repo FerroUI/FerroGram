@@ -1,7 +1,7 @@
 //! What the user does with messages: reading, writing, sending files, changing and searching.
 
 use crate::convert::{self, objects, peer_of};
-use crate::host::{host, PickedFile, Recording};
+use crate::host::{PickedFile, Recording};
 use crate::updates::set_draft;
 use crate::{explain, Client, Part};
 use ferrogram_core::text::{parse_markup, utf16_len};
@@ -26,6 +26,10 @@ pub struct SendOptions {
     /// When the message is sent later.
     pub schedule: Option<i64>,
     pub no_link_preview: bool,
+    /// How long a photo, a video or a voice message is there after it was opened.
+    pub lasts: Option<Lasts>,
+    /// The effect that plays over it, or 0. Only in chats with one person.
+    pub effect: i64,
 }
 
 /// The kinds of shared content a profile lists.
@@ -89,6 +93,8 @@ impl MediaKind {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SearchResult {
     pub peers: Vec<PeerId>,
+    /// Chats that somebody pays for to be found.
+    pub sponsored: Vec<SponsoredPeer>,
     /// Public chats and people that are not in the list.
     pub global: Vec<PeerId>,
     pub messages: Vec<MessageRef>,
@@ -148,9 +154,15 @@ impl Client {
             let (unread, read) = store.reading(key);
             (thread.is_some_and(|thread| thread.loaded), thread.is_some_and(|thread| thread.loading), unread, read)
         };
+        self.load_sponsored(key.peer);
+        self.load_bar(key.peer);
         if !self.is_live() {
             if !loaded {
-                self.change(Part::MESSAGES, |store| store.load(key, Vec::new(), LoadedPart::Latest { complete: true }));
+                self.change(Part::MESSAGES, |store| {
+                    let all = store.thread(ThreadKey::chat(key.peer)).filter(|_| key.from.is_some());
+                    let own = all.map(|thread| thread.messages.values().filter(|message| message.saved_from == key.from).map(|message| (*message.0).clone()).collect());
+                    store.load(key, own.unwrap_or_default(), LoadedPart::Latest { complete: true });
+                });
             }
             return;
         }
@@ -215,10 +227,7 @@ impl Client {
             drop(store);
             return done(found);
         }
-        let query = match key.topic {
-            Some(topic) => call("messages.getReplies").arg("peer", self.input_peer(key.peer)).arg("msg_id", topic),
-            None => call("messages.getHistory").arg("peer", self.input_peer(key.peer)),
-        };
+        let query = self.history_query(key);
         // One message newer than the date: the list goes back in time, so the place moves up by one.
         let query = query
             .arg("offset_id", 0)
@@ -234,6 +243,14 @@ impl Client {
         });
     }
 
+    pub(crate) fn history_query(&self, key: ThreadKey) -> Tl {
+        match (key.from, key.topic) {
+            (Some(from), _) => call("messages.getSavedHistory").arg("peer", self.input_peer(from)),
+            (None, Some(topic)) => call("messages.getReplies").arg("peer", self.input_peer(key.peer)).arg("msg_id", topic),
+            (None, None) => call("messages.getHistory").arg("peer", self.input_peer(key.peer)),
+        }
+    }
+
     fn load_page(
         &self,
         key: ThreadKey,
@@ -245,10 +262,7 @@ impl Client {
             return;
         }
         self.change(Part::MESSAGES, |store| store.threads.entry(key).or_default().loading = true);
-        let query = match key.topic {
-            Some(topic) => call("messages.getReplies").arg("peer", self.input_peer(key.peer)).arg("msg_id", topic),
-            None => call("messages.getHistory").arg("peer", self.input_peer(key.peer)),
-        };
+        let query = self.history_query(key);
         let query = query
             .arg("offset_id", offset)
             .arg("offset_date", 0)
@@ -488,9 +502,11 @@ impl Client {
         let me = PeerId::user(store.me);
         message.outgoing = true;
         message.topic = key.topic;
+        message.saved_from = Some(me).filter(|&me| me == key.peer);
         message.sender = Some(me);
         message.sender_name = store.peer_name(me);
         message.silent = options.silent;
+        message.effect = options.effect;
         message.state = SendState::Sending;
         message.random_id = random_i64();
         if let Some(chat) = store.chats.get(&key.peer).filter(|chat| chat.is_broadcast()) {
@@ -531,6 +547,7 @@ impl Client {
             });
             return;
         }
+        self.effect_waits(&message);
         let now = message.date;
         self.change(Part::CHATS.and(Part::MESSAGES), |store| {
             set_draft(store, message.key(), None);
@@ -545,6 +562,7 @@ impl Client {
             self.send_body(key, part, &options);
             options.reply_to = None;
             options.quote.clear();
+            options.effect = 0;
         }
     }
 
@@ -575,7 +593,8 @@ impl Client {
             .arg("message", &message.body.text)
             .arg("random_id", message.random_id)
             .arg("entities", self.entities(&message.body))
-            .arg("schedule_date", options.schedule.map(|date| date as i32));
+            .arg("schedule_date", options.schedule.map(|date| date as i32))
+            .arg("effect", (options.effect != 0).then_some(options.effect));
         self.post(query, vec![message.random_id], options.schedule.is_some());
     }
 
@@ -638,12 +657,13 @@ impl Client {
         };
         let media = |file: &PickedFile| !as_files && (is_photo(file) || file.mime.starts_with("video/"));
         for (number, group) in files.chunks(10).enumerate() {
-            let album = (group.len() > 1 && (group.iter().all(media) || !group.iter().any(media))).then(random_i64);
+            let alike = group.iter().all(media) || !group.iter().any(media);
+            let album = (group.len() > 1 && alike && options.lasts.is_none()).then(random_i64);
             let mut messages = Vec::new();
             for (index, file) in group.iter().enumerate() {
                 let mut message = self.outgoing(key, &options);
                 message.album = album;
-                message.media = Some(media_of(file, as_files, message.random_id));
+                message.media = Some(for_a_while(media_of(file, as_files, message.random_id), options.lasts));
                 if index == 0 && number == 0 {
                     message.body = caption.clone();
                 }
@@ -707,7 +727,8 @@ impl Client {
             .arg("message", &message.body.text)
             .arg("random_id", message.random_id)
             .arg("entities", self.entities(&message.body))
-            .arg("schedule_date", options.schedule.map(|date| date as i32));
+            .arg("schedule_date", options.schedule.map(|date| date as i32))
+            .arg("effect", (options.effect != 0).then_some(options.effect));
         self.post(query, vec![message.random_id], options.schedule.is_some());
     }
 
@@ -742,7 +763,8 @@ impl Client {
                 .arg("peer", self.input_peer(peer))
                 .arg("reply_to", self.input_reply(key, &options))
                 .arg("multi_media", items)
-                .arg("schedule_date", options.schedule.map(|date| date as i32));
+                .arg("schedule_date", options.schedule.map(|date| date as i32))
+            .arg("effect", (options.effect != 0).then_some(options.effect));
             return self.post(query, random, options.schedule.is_some());
         };
         let random = message.random_id;
@@ -776,16 +798,44 @@ impl Client {
             height: 0,
             duration: recording.duration,
         };
-        message.media = Some(Media::Document(Document {
+        let voice = Document {
             kind: DocumentKind::Voice { waveform: recording.waveform.into() },
             ..plain_document(&file, message.random_id)
-        }));
+        };
+        message.media = Some(for_a_while(Media::Document(voice), options.lasts));
         self.show_outgoing(message.clone(), &options);
         if self.is_live() {
             self.post_file(message, file, options);
         } else {
             self.demo_sent(key, message, &options);
         }
+    }
+
+    /// Sends a video message, with a picture of it that is seen before it is loaded.
+    pub fn send_round(&self, key: ThreadKey, film: PickedFile, still: Option<Rc<[u8]>>, options: SendOptions) {
+        let mut message = self.outgoing(key, &options);
+        let random = message.random_id;
+        let thumb = still.clone().map(|still| Picture {
+            file: FileRef::memory(format!("sent/{random}/still"), still),
+            width: film.width,
+            height: film.height,
+            tiny: None,
+        });
+        let round = Document { kind: DocumentKind::Video { round: true }, thumb, ..plain_document(&film, random) };
+        message.media = Some(for_a_while(Media::Document(round), options.lasts));
+        self.show_outgoing(message.clone(), &options);
+        if !self.is_live() {
+            return self.demo_sent(key, message, &options);
+        }
+        let Some(still) = still else { return self.post_file(message, film, options) };
+        self.upload(format!("{}/still", upload_key(random)).into(), still, "still.jpg".into(), move |client, still| {
+            client.upload(upload_key(random), film.bytes.clone(), film.name.clone(), move |client, uploaded| {
+                let Some(uploaded) = client.uploaded(random, uploaded) else { return };
+                // Without the picture it is still the message.
+                let media = uploaded_media(&message, &film, uploaded).arg("thumb", still.ok());
+                client.post_media(message, media, options);
+            });
+        });
     }
 
     /// Sends a sticker or a GIF that is on the server.
@@ -846,6 +896,16 @@ impl Client {
         let value = if self.is_live() { 0 } else { value };
         let media = Media::Dice { emoji: emoji.to_string(), value };
         self.send_media(key, media, tl("inputMediaDice").arg("emoticon", emoji), options);
+    }
+
+    /// Sends the game of a bot.
+    pub fn send_game(&self, key: ThreadKey, bot: i64, name: &str) {
+        if !self.is_live() {
+            return self.say("The demo cannot send the games of bots.");
+        }
+        let media = Media::Game { title: name.to_string(), description: String::new(), photo: None };
+        let game = tl("inputGameShortName").arg("bot_id", self.input_user(bot)).arg("short_name", name);
+        self.send_media(key, media, tl("inputMediaGame").arg("id", game), SendOptions::default());
     }
 
     pub fn send_poll(&self, key: ThreadKey, poll: Poll, options: SendOptions) {
@@ -1102,7 +1162,11 @@ impl Client {
         self.change(Part::MESSAGES, |store| {
             store.update_message(peer, id, |message| message.reactions = after.clone())
         });
+        let tags = peer == PeerId::user(self.me());
         if !self.is_live() {
+            if tags {
+                self.load_saved_tags();
+            }
             return;
         }
         let list: Vec<Tl> = chosen
@@ -1115,7 +1179,12 @@ impl Client {
             .arg("msg_id", id.server_id().unwrap_or(0))
             .arg("reaction", list);
         self.try_ask(query, move |client, answer| match answer {
-            Ok(value) => client.apply_updates(&value),
+            Ok(value) => {
+                client.apply_updates(&value);
+                if tags {
+                    client.load_saved_tags();
+                }
+            }
             Err(error) => {
                 client.change(Part::MESSAGES, |store| {
                     store.update_message(peer, id, |message| message.reactions = before.clone())
@@ -1128,7 +1197,7 @@ impl Client {
     /// Who reacted to a message, for groups.
     pub fn reactions_of(&self, peer: PeerId, id: MessageId, done: impl FnOnce(Vec<(PeerId, ReactionKind)>) + 'static) {
         if !self.is_live() {
-            return done(Vec::new());
+            return done(self.demo_reactions(peer, id));
         }
         let query = call("messages.getMessageReactionsList")
             .arg("peer", self.input_peer(peer))
@@ -1136,7 +1205,7 @@ impl Client {
             .arg("limit", 100);
         self.try_ask(query, move |client, answer| {
             let Ok(value) = answer else { return done(Vec::new()) };
-            let Some(object) = value.as_obj() else { return };
+            let Some(object) = value.as_obj() else { return done(Vec::new()) };
             client.take_people(object);
             done(
                 objects(object, "reactions")
@@ -1144,6 +1213,30 @@ impl Client {
                     .collect(),
             );
         });
+    }
+
+    /// Invented people for the reactions of a message, as many as it counts.
+    fn demo_reactions(&self, peer: PeerId, id: MessageId) -> Vec<(PeerId, ReactionKind)> {
+        let store = self.store.borrow();
+        let (Some(message), Some(chat)) = (store.message(peer, id), store.chats.get(&peer)) else { return Vec::new() };
+        let me = PeerId::user(store.me);
+        let others: Vec<PeerId> = match peer.is_user() {
+            true => vec![peer],
+            // Who has written the message comes last.
+            false => {
+                let (mut last, mut first): (Vec<PeerId>, Vec<PeerId>) =
+                    chat.members.iter().map(|member| PeerId::user(member.user)).filter(|&who| who != me).partition(|&who| Some(who) == message.sender);
+                first.append(&mut last);
+                first
+            }
+        };
+        let mut found = Vec::new();
+        for reaction in &message.reactions {
+            let rest = (reaction.count - i32::from(reaction.chosen)).max(0) as usize;
+            let people = reaction.chosen.then_some(me).into_iter().chain(others.iter().copied().take(rest));
+            found.extend(people.map(|who| (who, reaction.kind.clone())));
+        }
+        found
     }
 
     /// Votes in a poll; an empty choice takes the vote back.
@@ -1257,7 +1350,7 @@ impl Client {
     // ---- Bots -------------------------------------------------------------------------------
 
     /// Presses a button that asks the bot. The answer is shown as a notice, or is a link.
-    pub fn press_callback(&self, peer: PeerId, id: MessageId, data: Vec<u8>) {
+    pub fn press_callback(&self, peer: PeerId, id: MessageId, data: Vec<u8>, follow: impl FnOnce(&str) + 'static) {
         if !self.is_live() {
             return self.demo_button(peer, &data);
         }
@@ -1265,13 +1358,13 @@ impl Client {
             .arg("peer", self.input_peer(peer))
             .arg("msg_id", id.server_id().unwrap_or(0))
             .arg("data", data);
-        self.ask(query, |client, value| {
+        self.ask(query, move |client, value| {
             let Some(answer) = value.as_obj() else { return };
             if let Some(text) = answer.str("message").filter(|text| !text.is_empty()) {
                 client.say(text);
             }
             if let Some(link) = answer.str("url") {
-                host().open_url(link);
+                follow(link);
             }
         });
     }
@@ -1359,21 +1452,25 @@ impl Client {
             .arg("hash", 0i64)
     }
 
-    /// Searches the messages of a chat, older than `before` when it is given.
+    /// Searches the messages of a chat, older than `before` when it is given. Saved ones may have a tag.
     pub fn search_chat(
         &self,
         key: ThreadKey,
         text: &str,
+        tag: Option<&ReactionKind>,
         before: Option<MessageId>,
         done: impl FnOnce(SearchResult) + 'static,
     ) {
         if !self.is_live() {
-            let messages = self.store.borrow().search_messages(Some(key.peer), text);
+            let messages = self.store.borrow().search_thread(key, text, tag);
             let total = messages.len() as i32;
             return done(SearchResult { messages, total, ..SearchResult::default() });
         }
         let before = before.and_then(|id| id.server_id()).unwrap_or(0);
-        let query = self.search_query(key.peer, key.topic, text, "inputMessagesFilterEmpty", before, 50);
+        let query = self
+            .search_query(key.peer, key.topic, text, "inputMessagesFilterEmpty", before, 50)
+            .arg("saved_peer_id", key.from.map(|from| self.input_peer(from)))
+            .arg("saved_reaction", tag.map(|tag| vec![convert::reaction_tl(tag)]));
         self.try_ask(query, move |client, answer| done(client.found_messages(answer)));
     }
 
@@ -1429,6 +1526,7 @@ impl Client {
         let first = SearchResult {
             total: local.len() as i32,
             peers,
+            sponsored: Vec::new(),
             global: Vec::new(),
             messages: local,
             loading: live,
@@ -1438,7 +1536,7 @@ impl Client {
             return;
         }
         let done = Rc::new(done);
-        let state = Rc::new(std::cell::RefCell::new((first, 2)));
+        let state = Rc::new(std::cell::RefCell::new((first, 3)));
         let finish = {
             let (state, done) = (state.clone(), done.clone());
             Rc::new(move || {
@@ -1450,6 +1548,13 @@ impl Client {
                 done(result);
             })
         };
+        let (found, finished) = (state.clone(), finish.clone());
+        self.try_ask(call("contacts.getSponsoredPeers").arg("q", &text), move |client, answer| {
+            if let Some(object) = answer.as_ref().ok().and_then(TlValue::as_obj) {
+                found.borrow_mut().0.sponsored = client.take_sponsored_peers(object);
+            }
+            finished();
+        });
         let (found, finished) = (state.clone(), finish.clone());
         self.try_ask(call("contacts.search").arg("q", &text).arg("limit", 20), move |client, answer| {
             if let Some(object) = answer.as_ref().ok().and_then(TlValue::as_obj) {
@@ -1495,9 +1600,11 @@ impl Client {
         }
         let store = self.store.borrow();
         let chat = store.chats.get(&peer)?;
+        let topic = store.message(peer, MessageId::server(id)).and_then(|message| message.topic).filter(|_| chat.forum);
+        let place = topic.map_or_else(|| id.to_string(), |topic| format!("{topic}/{id}"));
         Some(match chat.username.is_empty() {
-            true => format!("https://t.me/c/{}/{id}", peer.bare()),
-            false => format!("https://t.me/{}/{id}", chat.username),
+            true => format!("https://t.me/c/{}/{place}", peer.bare()),
+            false => format!("https://t.me/{}/{place}", chat.username),
         })
     }
 }
@@ -1575,15 +1682,33 @@ pub(crate) fn media_of(file: &PickedFile, as_file: bool, random: i64) -> Media {
     Media::Document(Document { kind, ..plain_document(file, random) })
 }
 
+/// Media that is gone after a while, when it is of a kind that can be.
+fn for_a_while(media: Media, lasts: Option<Lasts>) -> Media {
+    let passes = match &media {
+        Media::Photo(_) => true,
+        Media::Document(document) => matches!(document.kind, DocumentKind::Video { .. } | DocumentKind::Voice { .. }),
+        _ => false,
+    };
+    match lasts.filter(|_| passes) {
+        Some(lasts) => Media::Passing { media: Box::new(media), lasts },
+        None => media,
+    }
+}
+
 /// Names an uploaded file for the server, with what it is.
 pub(crate) fn uploaded_media(message: &Message, file: &PickedFile, uploaded: Tl) -> Tl {
-    let Some(Media::Document(document)) = &message.media else {
-        return tl("inputMediaUploadedPhoto").arg("file", uploaded);
+    let (media, seconds) = match &message.media {
+        Some(Media::Passing { media, lasts }) => (Some(&**media), Some(lasts.seconds())),
+        media => (media.as_ref(), None),
+    };
+    let Some(Media::Document(document)) = media else {
+        return tl("inputMediaUploadedPhoto").arg("file", uploaded).arg("ttl_seconds", seconds);
     };
     let mut attributes = vec![tl("documentAttributeFilename").arg("file_name", &file.name)];
     match &document.kind {
-        DocumentKind::Video { .. } => attributes.push(
+        DocumentKind::Video { round } => attributes.push(
             tl("documentAttributeVideo")
+                .flag("round_message", *round)
                 .flag("supports_streaming", true)
                 .arg("duration", file.duration)
                 .arg("w", file.width)
@@ -1610,6 +1735,7 @@ pub(crate) fn uploaded_media(message: &Message, file: &PickedFile, uploaded: Tl)
         .arg("file", uploaded)
         .arg("mime_type", mime)
         .arg("attributes", attributes)
+        .arg("ttl_seconds", seconds)
 }
 
 /// The reactions after one was pressed: an account has one reaction on a message.

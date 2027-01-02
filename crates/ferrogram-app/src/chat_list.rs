@@ -2,13 +2,18 @@
 
 use crate::activity::new_story;
 use crate::common::*;
+use crate::notifications::mute_entry;
 use crate::people::{PeerAction, PeerRow};
 use crate::shell::FolderTabs;
+use crate::shared_folders::FolderNews;
+use crate::sponsored::SponsoredPeerRow;
 use ferrogram_client::SearchResult;
-use ferrogram_core::{Presence, SendState, FOLDER_ALL, FOLDER_ARCHIVE};
+use ferrogram_controls::reading::{room, scaled};
+use ferrogram_core::{NotifyPlace, Presence, SendState, FOLDER_ALL, FOLDER_ARCHIVE};
 use std::time::Duration;
 
 const ROW: f64 = 70.0;
+const ROW_TEXT: [f64; 2] = [Font::BODY, Font::BODY - 0.5];
 
 /// What a row shows. A row draws itself again only when this changes.
 #[derive(Clone, Debug, PartialEq)]
@@ -104,6 +109,9 @@ pub fn ChatRow(peer: PeerId, folder: i32) -> Element {
     });
     let active = use_memo(move || ui().current().is_some_and(|key| key.peer == peer));
     let row: NodeRef<ferroui_controls::Button> = use_hook(NodeRef::new);
+    // What is new since the row was made comes in; what was there then is just there.
+    let known = use_hook(|| Rc::new(std::cell::Cell::new(false)));
+    let fresh = known.replace(true);
     let Some(look) = look.get() else { return border().into_element() };
     let active = active.get();
     let p = theme().palette();
@@ -117,10 +125,11 @@ pub fn ChatRow(peer: PeerId, folder: i32) -> Element {
     rsx! {
         Button {
             node_ref(row),
+            with(move |row| crate::taking::opens_for_files(row, peer)),
             class: if active { "main" } else { "row" },
             padding: 0.0,
             min_height: 0.0,
-            height: ROW - 2.0,
+            height: room(ROW, &ROW_TEXT) - 2.0,
             margin: (6.0, 1.0),
             corner_radius: Radius::SURFACE,
             horizontal_alignment: HorizontalAlignment::Stretch,
@@ -136,7 +145,13 @@ pub fn ChatRow(peer: PeerId, folder: i32) -> Element {
             Grid {
                 column_definitions: "Auto,*",
                 margin: (10.0, 0.0),
-                Decorator { PeerFace { peer, size: 50.0, marks: true, behind: if active { p.accent_fill } else { p.sidebar_bg } } }
+                Decorator {
+                    with(move |face| {
+                        motion::lives(face, format!("row:{}", peer.0));
+                        motion::lands(face, format!("chat:{}", peer.0), None);
+                    }),
+                    PeerFace { peer, size: 50.0, marks: true, behind: if active { p.accent_fill } else { p.sidebar_bg } }
+                }
                 Grid {
                     Grid.column: 1,
                     row_definitions: "Auto,Auto",
@@ -145,7 +160,7 @@ pub fn ChatRow(peer: PeerId, folder: i32) -> Element {
                     vertical_alignment: VerticalAlignment::Center,
                     Grid {
                         column_definitions: "Auto,*,Auto",
-                        height: 20.0,
+                        height: room(20.0, &[Font::BODY]),
                         if !look.kind.is_empty() {
                             Decorator { margin: (0.0, 0.0, 5.0, 0.0), Icon { path: look.kind, size: 15.0, color: second } }
                         }
@@ -155,7 +170,7 @@ pub fn ChatRow(peer: PeerId, folder: i32) -> Element {
                             StackPanel {
                                 orientation: Orientation::Horizontal,
                                 spacing: 4.0,
-                                { strong(look.title.clone(), Font::BODY, ink).max_width(if look.beside.is_some() { 172.0 } else { 190.0 }) }
+                                { strong(look.title.clone(), Font::BODY, ink).max_width(if look.beside.is_some() { 172.0 } else { 190.0 } - (scaled(Font::SMALL) - Font::SMALL) * 6.0) }
                                 if let Some(mark) = look.beside {
                                     crate::media::MarkOfName { mark, size: 14.0, ink: lively }
                                 }
@@ -183,7 +198,7 @@ pub fn ChatRow(peer: PeerId, folder: i32) -> Element {
                     Grid {
                         Grid.row: 1,
                         column_definitions: "Auto,Auto,*,Auto",
-                        height: 20.0,
+                        height: room(20.0, &[Font::BODY]),
                         if !look.who.is_empty() {
                             {
                                 line(format!("{}: ", look.who), Font::BODY - 0.5, match (look.draft, active) {
@@ -202,6 +217,9 @@ pub fn ChatRow(peer: PeerId, folder: i32) -> Element {
                                 Picture { source: Some(small), radius: CornerRadius::uniform(3.0) }
                             }
                         }
+                        if look.typing {
+                            Decorator { Grid.column: 1, margin: (1.0, 2.0, 7.0, 0.0), TypingDots { ink: text_ink } }
+                        }
                         { line(look.text.clone(), Font::BODY - 0.5, text_ink).grid_column(2) }
                         StackPanel {
                             Grid.column: 3,
@@ -209,13 +227,13 @@ pub fn ChatRow(peer: PeerId, folder: i32) -> Element {
                             spacing: 4.0,
                             margin: (8.0, 0.0, 0.0, 0.0),
                             if look.mentions {
-                                Badge { text: "@", inverted: active }
+                                Badge { text: "@", inverted: active, fresh }
                             }
                             if look.reactions {
-                                Badge { text: "\u{2665}", inverted: active }
+                                Badge { text: "\u{2665}", inverted: active, fresh }
                             }
                             if look.unread > 0 {
-                                Badge { text: time::compact_count(look.unread), muted: look.muted, inverted: active }
+                                Badge { text: time::compact_count(look.unread), muted: look.muted, inverted: active, fresh }
                             } else if look.mark {
                                 Badge { text: " ", muted: look.muted, inverted: active }
                             } else if look.pinned {
@@ -230,6 +248,10 @@ pub fn ChatRow(peer: PeerId, folder: i32) -> Element {
 }
 
 fn open_row(peer: PeerId) {
+    // On a phone the chat takes the place of the list.
+    if ui().is_phone() {
+        motion::departs(&format!("chat:{}", peer.0), &format!("row:{}", peer.0));
+    }
     ui().open_chat(ThreadKey::chat(peer));
 }
 
@@ -240,7 +262,7 @@ pub fn chat_menu(peer: PeerId, folder: i32) -> Vec<Entry> {
     let store = client.store.borrow();
     let Some(chat) = store.chats.get(&peer) else { return Vec::new() };
     let pinned = store.is_pinned_in(chat, folder);
-    let (muted, archived, unread) = (chat.is_muted(now), chat.archived, chat.has_unread() || chat.unread_mentions + chat.unread_reactions > 0);
+    let (archived, unread) = (chat.archived, chat.has_unread() || chat.unread_mentions + chat.unread_reactions > 0);
     let mut entries = Vec::new();
     if !ui().is_phone() {
         entries.push(entry(icons::OPEN, "Open in new tab", move || ui().open_in_tab(ThreadKey::chat(peer))));
@@ -261,10 +283,10 @@ pub fn chat_menu(peer: PeerId, folder: i32) -> Vec<Entry> {
             }
         }
     }
-    entries.push(match muted {
-        true => entry(icons::BELL, "Unmute", move || crate::common::client().mute(peer, 0)),
-        false => Entry::More { icon: icons::BELL_OFF, text: "Mute".into(), entries: mute_entries(peer) },
-    });
+    if peer != store.self_peer() {
+        let place = NotifyPlace::Chat(peer);
+        entries.push(mute_entry(place, move || ui().push_left(LeftPage::Settings(Section::NoticesOf(place)))));
+    }
     entries.push(entry(
         if unread { icons::CHECK_TWICE } else { icons::CHAT },
         if unread { "Mark as read" } else { "Mark as unread" },
@@ -292,21 +314,6 @@ pub fn chat_menu(peer: PeerId, folder: i32) -> Vec<Entry> {
     entries.extend(removal_entries(peer));
     entries
 }
-
-pub fn mute_entries(peer: PeerId) -> Vec<Entry> {
-    let until = move |title: &str, seconds: i64| {
-        entry(icons::CLOCK, title, move || client().mute(peer, time::now() + seconds))
-    };
-    vec![
-        until("For 1 hour", 3600),
-        until("For 8 hours", 8 * 3600),
-        until("For 2 days", 2 * 86_400),
-        entry(icons::BELL_OFF, "Until I turn it back on", move || client().mute(peer, FOREVER)),
-    ]
-}
-
-/// A time that never comes.
-pub const FOREVER: i64 = i32::MAX as i64;
 
 /// Clearing, leaving and deleting, each after a question.
 pub fn removal_entries(peer: PeerId) -> Vec<Entry> {
@@ -364,6 +371,20 @@ pub fn ChatsPage() -> Element {
         }
     });
     let folder = ui().folder.get();
+    // Another folder comes from its side: the folders are beside each other on a phone, and below
+    // each other on the rail.
+    let list: NodeRef<ferroui_controls::Decorator> = use_hook(NodeRef::new);
+    let last = use_hook(|| Rc::new(std::cell::Cell::new(folder)));
+    let before = last.replace(folder);
+    if let Some(list) = list.get().filter(|_| before != folder) {
+        let place = |id: i32| crate::shell::folders().iter().position(|(known, ..)| *known == id);
+        motion::arrives_now(&list, match (untrack(|| place(folder) > place(before)), phone) {
+            (true, true) => Way::Right,
+            (false, true) => Way::Left,
+            (true, false) => Way::Up,
+            (false, false) => Way::Drop,
+        });
+    }
     let title = match folder {
         // A phone names the folders above the chats.
         id if id == FOLDER_ALL || phone && id != FOLDER_ARCHIVE => "Chats".to_string(),
@@ -373,7 +394,7 @@ pub fn ChatsPage() -> Element {
     };
     rsx! {
         Grid {
-            row_definitions: "Auto,Auto,Auto,*",
+            row_definitions: "Auto,Auto,Auto,Auto,*",
             ChatsHead { title, phone }
             Decorator {
                 Grid.row: 1,
@@ -383,8 +404,12 @@ pub fn ChatsPage() -> Element {
             if phone && !has_query {
                 Decorator { Grid.row: 2, FolderTabs {} }
             }
+            if folder > 0 && !has_query {
+                Decorator { Grid.row: 3, FolderNews { folder } }
+            }
             Decorator {
-                Grid.row: 3,
+                Grid.row: 4,
+                node_ref(list),
                 if has_query {
                     SearchPage { query }
                 } else {
@@ -409,7 +434,7 @@ fn ChatsHead(title: String, phone: bool) -> Element {
     let status = status.get();
     rsx! {
         Grid {
-            height: 54.0,
+            height: room(54.0, &[Font::HEADING]),
             column_definitions: "Auto,*,Auto",
             margin: (10.0, 0.0, 8.0, 0.0),
             if phone {
@@ -509,7 +534,7 @@ pub fn ChatRows(folder: i32) -> Element {
     rsx! {
         Rows {
             count,
-            row_height: ROW,
+            row_height: room(ROW, &ROW_TEXT),
             row,
             above: (folder == FOLDER_ALL).then(|| rsx! { AboveChats {} }),
             end_space: 8.0,
@@ -559,7 +584,7 @@ fn AboveChats() -> Element {
             if archived > 0 {
                 Button {
                     class: "row",
-                    height: 48.0,
+                    height: room(48.0, &[Font::BODY]),
                     margin: (6.0, 1.0),
                     corner_radius: Radius::SURFACE,
                     on_click: |_| ui().push_left(LeftPage::Archive),
@@ -570,13 +595,18 @@ fn AboveChats() -> Element {
                         { strong("Archive", Font::BODY, p.text_primary).grid_column(1).margin((12.0, 0.0, 8.0, 0.0)) }
                         { line(names, Font::CAPTION, p.text_secondary).grid_column(2) }
                         if unread > 0 {
-                            Decorator { Grid.column: 3, Badge { text: unread.to_string(), muted: true } }
+                            Decorator { Grid.column: 3, margin: (8.0, 0.0, 0.0, 0.0), Badge { text: unread.to_string(), muted: true } }
                         }
                     }
                 }
             }
         }
     }
+}
+
+/// The width of a small name below a picture.
+fn wide(usual: f64) -> f64 {
+    (usual * scaled(Font::SMALL) / Font::SMALL).min(92.0)
 }
 
 /// Posts the first story.
@@ -586,10 +616,11 @@ fn NewStoryButton() -> Element {
     rsx! {
         Button {
             class: "plain",
-            width: 66.0,
-            height: 78.0,
+            width: wide(66.0),
+            height: room(78.0, &[Font::SMALL]),
             corner_radius: Radius::SURFACE,
             ToolTip.tip: "New story",
+            AutomationProperties.name: "New story",
             on_click: |_| new_story(),
             StackPanel {
                 spacing: 5.0,
@@ -600,7 +631,7 @@ fn NewStoryButton() -> Element {
                     background: color(p.accent_subtle),
                     Icon { path: icons::PLUS, size: 22.0, color: p.accent }
                 }
-                { line("My story", Font::SMALL, p.text_secondary).horizontal_alignment(HorizontalAlignment::Center).max_width(62.0) }
+                { line("My story", Font::SMALL, p.text_secondary).horizontal_alignment(HorizontalAlignment::Center).max_width(wide(66.0) - 4.0) }
             }
         }
     }
@@ -618,15 +649,20 @@ fn StoryButton(peer: PeerId) -> Element {
     rsx! {
         Button {
             class: "plain",
-            width: 66.0,
-            height: 78.0,
+            width: wide(66.0),
+            height: room(78.0, &[Font::SMALL]),
             corner_radius: Radius::SURFACE,
             ToolTip.tip: "View stories",
-            on_click: move |_| ui().story.set(Some((peer, 0))),
+            AutomationProperties.name: format!("View stories: {name}"),
+            on_click: move |_| ui().open_story(peer, &format!("ring:{}", peer.0)),
             StackPanel {
                 spacing: 5.0,
-                PeerFace { peer, size: 52.0, marks: true, own: true }
-                { line(name, Font::SMALL, p.text_secondary).horizontal_alignment(HorizontalAlignment::Center).max_width(62.0) }
+                Decorator {
+                    horizontal_alignment: HorizontalAlignment::Center,
+                    with(move |ring| motion::lives(ring, format!("ring:{}", peer.0))),
+                    PeerFace { peer, size: 52.0, marks: true, own: true }
+                }
+                { line(name, Font::SMALL, p.text_secondary).horizontal_alignment(HorizontalAlignment::Center).max_width(wide(66.0) - 4.0) }
             }
         }
     }
@@ -670,7 +706,7 @@ fn SearchPage(query: Signal<String>) -> Element {
     });
     let p = theme().palette();
     let Some(result) = found.get() else { return rsx! { Spinner {} } };
-    let nothing = result.peers.is_empty() && result.global.is_empty() && result.messages.is_empty();
+    let nothing = result.peers.is_empty() && result.sponsored.is_empty() && result.global.is_empty() && result.messages.is_empty();
     if nothing {
         return if result.loading {
             rsx! { Spinner {} }
@@ -691,6 +727,9 @@ fn SearchPage(query: Signal<String>) -> Element {
                     for peer in result.peers.iter().take(30).copied() {
                         PeerRow { key: peer.0, peer, press: PeerAction(Rc::new(|peer| ui().open_peer(peer))) }
                     }
+                }
+                for found in result.sponsored.iter().cloned() {
+                    SponsoredPeerRow { key: format!("ad{}", found.peer.0), found }
                 }
                 if !result.global.is_empty() {
                     { strong("Global search", Font::CAPTION, p.accent_light).margin((10.0, 10.0, 10.0, 6.0)) }
@@ -729,7 +768,7 @@ pub fn FoundMessage(message: MessageRef, text: String, #[prop(default = false)] 
     rsx! {
         Button {
             class: "row",
-            height: 60.0,
+            height: room(60.0, &[Font::BODY, Font::BODY]),
             corner_radius: Radius::SURFACE,
             on_click: move |_| ui().open_message(key, id),
             Grid {

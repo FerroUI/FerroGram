@@ -1,7 +1,7 @@
 //! The documents of the workspace, on the docking library.
 
 use crate::drop_places;
-use ferrodock::controls::{DockControl, DockTarget, DragPreviewControl, HostWindow, ManagedHostWindow};
+use ferrodock::controls::{DockControl, DockTarget, DocumentTabStripItem, DragPreviewControl, HostWindow, ManagedHostWindow};
 use ferrodock::settings::DockSettings;
 use ferrodock_model::controls::*;
 use ferrodock_model::core::*;
@@ -11,9 +11,11 @@ use ferrodock_model_reactiveui::{impl_factory, Factory, FactoryImpl};
 use ferroui_base::data::core::{ValueType, ValueTypes};
 use ferroui_base::input::InputElement;
 use ferroui_base::interactivity::RoutingStrategies;
+use ferroui_base::styling::{Selectors, Setter, Style};
 use ferroui_base::{BoxedValue, Point, Ref, Size};
 use ferroui_controls::templates::{IDataTemplate, ITemplateWithParam};
-use ferroui_controls::{Application, Control};
+use ferroui_controls::automation::AutomationProperties;
+use ferroui_controls::{Application, Button, Control};
 use ferroui_view::{signal, ComponentHost, Element, Signal};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -175,6 +177,12 @@ pub struct Dragged {
     pub room: Size,
 }
 
+/// The cross of a tab is a drawing, so that what it does is said to a screen reader.
+fn named_cross() -> Ref<Style> {
+    let cross = Selectors::is::<DocumentTabStripItem>().descendant().of_type::<Button>();
+    Style::with_setters(cross, [Setter::new(AutomationProperties::name_property(), Some("Close".to_string()))])
+}
+
 /// The open documents.
 pub struct Documents {
     control: Ref<DockControl>,
@@ -202,6 +210,7 @@ impl Documents {
         let layout = Layout::new();
         let control = DockControl::new();
         control.data_templates().add(views.template());
+        control.styles().add(named_cross());
         control.set_factory(Some(layout.clone() as Rc<dyn IFactory>));
         if let Some(root) = layout.create_layout() {
             layout.init_layout(root.clone());

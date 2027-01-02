@@ -1,10 +1,13 @@
 //! The small parts that pages are made of.
 
 use crate::common::*;
-use ferroui_base::input::{HoldingRoutedEventArgs, HoldingState, IPointer, PointerType};
+use ferrogram_controls::reading::{room, scaled};
+use ferroui_base::input::{HoldingRoutedEventArgs, HoldingState, IPointer, InputElement, KeyboardNavigation, KeyboardNavigationMode, PointerType};
+use ferroui_base::threading::{DispatcherPriority, DispatcherTimer};
 use ferroui_controls::automation::AutomationProperties;
-use ferroui_controls::{ContextMenu, PlacementMode, TopLevel};
-use std::cell::RefCell;
+use ferroui_base::WeakRef;
+use ferroui_controls::{Border, ContextMenu, Decorator, PlacementMode, TopLevel};
+use std::cell::{Cell, RefCell};
 
 /// Something to do on a press.
 pub type Act = Rc<dyn Fn()>;
@@ -13,9 +16,14 @@ pub fn act(run: impl Fn() + 'static) -> Act {
     Rc::new(run)
 }
 
-/// Runs again in a component when the theme changes, and gives its palette.
+/// Runs again in a component when the theme changes, and gives its palette. What is in a chat has the
+/// colour of the chat.
 pub fn theme() -> Theme {
-    ui().theme.get()
+    let theme = ui().theme.get();
+    match use_context::<crate::backdrop::ChatTint>() {
+        Some(tint) => theme.with_own(tint.0.get()),
+        None => theme,
+    }
 }
 
 // ---- Text -----------------------------------------------------------------------------------
@@ -43,7 +51,7 @@ pub fn words(text: impl Into<String>, size: f64, argb: u32) -> El<ferroui_contro
         .font_size(size)
         .foreground(color(argb))
         .text_wrapping(TextWrapping::Wrap)
-        .line_height(size * 1.45)
+        .line_height(move || scaled(size) * 1.45)
 }
 
 // ---- Faces ----------------------------------------------------------------------------------
@@ -59,6 +67,9 @@ pub fn face(peer: PeerId) -> Face {
             return (Face::of_icon(icons::PERSON, 5), None);
         }
         let name = store.peer_name(peer);
+        if name.is_empty() {
+            return (Face::of_icon(icons::PERSON, 5), None);
+        }
         let face = Face {
             initials: ferrogram_core::initials(&name),
             color: store.peer_color(peer),
@@ -169,6 +180,13 @@ pub fn IconButton(
         (false, 0) => p.text_secondary,
         (false, tint) => tint,
     };
+    let mark: NodeRef<Decorator> = use_hook(NodeRef::new);
+    let last = use_hook(|| Rc::new(Cell::new(icon)));
+    if last.replace(icon) != icon {
+        if let Some(mark) = mark.get() {
+            motion::changes(&mark);
+        }
+    }
     let mut button = button()
         .class("plain")
         .width(size)
@@ -179,7 +197,7 @@ pub fn IconButton(
         .is_enabled(enabled)
         .vertical_alignment(VerticalAlignment::Center)
         .on_click(move |_| press())
-        .child(glyph(icon, glyph_size, tint));
+        .child(rsx! { Decorator { node_ref(mark), Icon { path: icon, size: glyph_size, color: tint } } });
     if !tip.is_empty() {
         button = button
             .tool_tip_tip(tip)
@@ -244,10 +262,44 @@ pub fn Spinner(#[prop(default = 28.0)] size: f64, #[prop(default = 0)] tint: u32
     }
 }
 
-/// The number of unread messages.
+/// Three points in a wave: somebody writes.
 #[component(rerender)]
-pub fn Badge(text: String, #[prop(default = false)] muted: bool, #[prop(default = false)] inverted: bool) -> Element {
+pub fn TypingDots(ink: u32) -> Element {
+    let dots: Vec<Element> = (0..3_usize)
+        .map(|index| {
+            rsx! {
+                Border {
+                    key: index as i64,
+                    width: 4.0,
+                    height: 4.0,
+                    corner_radius: 2.0,
+                    background: color(ink),
+                    with(move |dot| motion::waves(dot, index)),
+                }
+            }
+        })
+        .collect();
+    rsx! {
+        StackPanel { orientation: Orientation::Horizontal, spacing: 3.0, vertical_alignment: VerticalAlignment::Center, { in_order(dots) } }
+    }
+}
+
+/// The number of unread messages. A `fresh` one is new, and a number that grows beats.
+#[component(rerender)]
+pub fn Badge(
+    text: String,
+    #[prop(default = false)] muted: bool,
+    #[prop(default = false)] inverted: bool,
+    #[prop(default = false)] fresh: bool,
+) -> Element {
     let p = theme().palette();
+    let place: NodeRef<Border> = use_hook(NodeRef::new);
+    let last = use_hook(|| Rc::new(RefCell::new(text.clone())));
+    let before = last.replace(text.clone());
+    let grown = before.parse::<u32>().ok().zip(text.parse::<u32>().ok()).is_some_and(|(before, now)| now > before);
+    if let Some(place) = place.get().filter(|_| grown) {
+        motion::beats(&place);
+    }
     let (surface, ink) = match (inverted, muted) {
         (true, _) => (p.text_on_accent, p.accent_fill),
         (false, true) => (p.badge_muted_bg, p.badge_text),
@@ -255,10 +307,16 @@ pub fn Badge(text: String, #[prop(default = false)] muted: bool, #[prop(default 
     };
     rsx! {
         Border {
-            min_width: 20.0,
-            height: 20.0,
+            node_ref(place),
+            with(move |badge| {
+                if fresh {
+                    motion::arrives_once(badge, Way::Joy);
+                }
+            }),
+            min_width: room(20.0, &[Font::SMALL]),
+            height: room(20.0, &[Font::SMALL]),
             padding: (6.0, 0.0),
-            corner_radius: 10.0,
+            corner_radius: room(20.0, &[Font::SMALL]) / 2.0,
             background: color(surface),
             vertical_alignment: VerticalAlignment::Center,
             horizontal_alignment: HorizontalAlignment::Right,
@@ -269,6 +327,16 @@ pub fn Badge(text: String, #[prop(default = false)] muted: bool, #[prop(default 
 
 // ---- Pages ----------------------------------------------------------------------------------
 
+/// How a page comes in: from the right when it lies deeper than the one before, from the left on
+/// the way back.
+pub fn turn(before: usize, now: usize) -> Way {
+    match now.cmp(&before) {
+        std::cmp::Ordering::Greater => Way::Right,
+        std::cmp::Ordering::Less => Way::Left,
+        std::cmp::Ordering::Equal => Way::Fade,
+    }
+}
+
 /// The head of a page of a panel.
 #[component(rerender)]
 pub fn PageHead(title: String, #[prop(default = None)] back: Option<Act>, #[prop(default = None)] end: Option<Element>) -> Element {
@@ -276,7 +344,7 @@ pub fn PageHead(title: String, #[prop(default = None)] back: Option<Act>, #[prop
     rsx! {
         Grid {
             column_definitions: "Auto,*,Auto",
-            height: 56.0,
+            height: room(56.0, &[Font::TITLE]),
             padding: (8.0, 0.0),
             if let Some(back) = back {
                 Decorator { Grid.column: 0, IconButton { icon: icons::BACK, tip: "Back", press: back, size: 40.0 } }
@@ -328,6 +396,8 @@ pub fn Card(
             Border {
                 background: color(p.card_bg),
                 corner_radius: Radius::SURFACE,
+                border_thickness: p.field_line(),
+                border_brush: color(p.field_edge),
                 clip_to_bounds: true,
                 { children }
             }
@@ -526,6 +596,8 @@ pub fn Empty(icon: &'static str, title: String, #[prop(default = String::new())]
 
 // ---- Inputs ---------------------------------------------------------------------------------
 
+pub use ferroui_base::input::text_input::TextInputContentType as Asked;
+
 /// An input with a label above it.
 #[component(rerender, always)]
 pub fn Field(
@@ -537,8 +609,13 @@ pub fn Field(
     #[prop(default = false)] secret: bool,
     #[prop(default = 0)] most: i32,
     #[prop(default = None)] enter: Option<Act>,
+    #[prop(default = None)] kind: Option<Asked>,
 ) -> Element {
     let p = theme().palette();
+    let goes_on = enter.is_some();
+    // The input is made once, what the key does may change.
+    let latest = use_hook(|| Rc::new(std::cell::RefCell::new(None::<Act>)));
+    *latest.borrow_mut() = enter;
     let input = text_box()
         .text(value.two_way())
         .placeholder_text(hint.to_string())
@@ -550,15 +627,23 @@ pub fn Field(
         .font_size(Font::BODY)
         .vertical_content_alignment(if tall { VerticalAlignment::Top } else { VerticalAlignment::Center })
         .password_char(if secret { '\u{2022}' } else { '\0' })
-        .on_key_down(move |e| {
-            if e.key == KeyName::Enter && !tall {
-                if let Some(enter) = &enter {
-                    e.set_handled(true);
-                    enter();
-                }
-            }
-        })
         .with(move |input| {
+            crate::system::asks_for(input, kind, goes_on && !tall);
+            if goes_on {
+                let latest = latest.clone();
+                // Before the input takes the key for a new line.
+                let pressed = move |_: &ferroui_base::interactivity::Interactive, e: &ferroui_base::input::KeyEventArgs| {
+                    if e.key == KeyName::Enter && (!tall || sends(e.key_modifiers)) {
+                        e.set_handled(true);
+                        let enter = latest.borrow().clone();
+                        if let Some(enter) = enter {
+                            enter();
+                        }
+                    }
+                };
+                let key_down = ferroui_base::input::InputElement::key_down_event();
+                let _ = input.add_handler_with(key_down, pressed, ferroui_base::interactivity::RoutingStrategies::TUNNEL, false);
+            }
             if focus {
                 focus_soon(input);
             }
@@ -572,6 +657,13 @@ pub fn Field(
             { input }
         }
     }
+}
+
+/// Whether the return key sends what is written, and does not start a new line.
+pub fn sends(held: ferroui_base::input::KeyModifiers) -> bool {
+    use ferroui_base::input::KeyModifiers;
+    let plain = client().settings.with_untracked(|settings| settings.enter_sends) && !ui().size.with_untracked(|size| size.0 < crate::ui::PHONE);
+    (plain && !held.contains(KeyModifiers::SHIFT)) || held.contains(KeyModifiers::CONTROL) || held.contains(KeyModifiers::META)
 }
 
 /// Gives an input the focus once it is on the screen.
@@ -635,11 +727,11 @@ pub fn SearchField(
     }
     rsx! {
         Border {
-            height: 36.0,
-            corner_radius: 18.0,
+            height: room(36.0, &[Font::BODY]),
+            corner_radius: room(36.0, &[Font::BODY]) / 2.0,
             background: color(p.input_bg),
             border_thickness: 1.5,
-            border_brush: color(if focused.get() { p.accent } else { 0 }),
+            border_brush: color(if focused.get() { p.accent } else { p.field_edge }),
             padding: (11.0, 0.0, 4.0, 0.0),
             Grid {
                 column_definitions: "Auto,*,Auto",
@@ -699,7 +791,8 @@ fn menu_entry(entry: Entry, p: Palette) -> Element {
         }
         Entry::Check { text, on, run } => menu_item()
             .header(text)
-            .icon(glyph(if on { icons::CHECK } else { "" }, 17.0, p.accent))
+            .toggle_type(ferroui_controls::MenuItemToggleType::CheckBox)
+            .is_checked(on)
             .on_click(move |e| {
                 e.set_handled(true);
                 run();
@@ -721,6 +814,7 @@ ferroui_base::ferro_thread_local! {
 pub fn note_hold(e: &HoldingRoutedEventArgs) {
     if e.holding_state() == HoldingState::Started && e.pointer_type() != PointerType::Mouse {
         HELD.with(|held| *held.borrow_mut() = Some(e.pointer_event_args().pointer().clone()));
+        crate::system::feel(ferroui_controls::HapticFeedbackType::LongPress);
     }
 }
 
@@ -748,6 +842,8 @@ fn show_menu_at(target: &Ref<Control>, place: PlacementMode, entries: Vec<Entry>
             .min_width(200.0)
             .background(color(p.surface_elevated))
             .placement(place)
+            .with(|menu| ferroui_controls::PlatformMenu::set_use_system_menu(menu, client().settings.with_untracked(|settings| settings.system_menus)))
+            .with(move |menu| motion::arrives(menu, if place == PlacementMode::TopEdgeAlignedLeft { Way::Surface } else { Way::Menu }))
             .on_closed(|_| {
                 ui().covered.update(|count| *count = count.saturating_sub(1));
                 // The menu is still closing: its parts go when that is done.
@@ -812,6 +908,7 @@ pub fn MenuButton(
             corner_radius: size / 2.0,
             vertical_alignment: VerticalAlignment::Center,
             ToolTip.tip: tip,
+            AutomationProperties.name: tip,
             on_click: move |_| {
                 if let Some(target) = target.get() {
                     show_menu_at(&target.upcast(), place, entries());
@@ -820,4 +917,64 @@ pub fn MenuButton(
             Icon { path: icon, size: 20.0, color: p.text_secondary }
         }
     }
+}
+
+/// What opens over the window has the keys while it is open, and gives them back to what had them.
+/// The element in `frame` takes them unless an input in it does.
+pub fn use_keys_while_open(open: bool, frame: NodeRef<Border>) {
+    let before = use_hook(|| Rc::new(RefCell::new(None::<WeakRef<InputElement>>)));
+    use_effect_with(open, move |open| {
+        let Some(focus) = crate::system::window().map(|window| window.focus_manager()) else { return };
+        if *open {
+            before.replace(focus.get_focused_element().map(|had| had.downgrade()));
+            if let Some(frame) = frame.get() {
+                KeyboardNavigation::set_tab_navigation(&frame, KeyboardNavigationMode::Cycle);
+                frame.focus();
+            }
+        } else if let Some(had) = before.take().and_then(|had| had.upgrade()) {
+            // A keyboard on the screen does not come back by itself.
+            let writes = had.cast::<TextBox>().is_some();
+            if focus.get_focused_element().is_none_or(|now| !now.is_effectively_visible()) && had.is_effectively_visible() && (!writes || crate::composer::types_at_once()) {
+                had.focus();
+            }
+        }
+    });
+}
+
+/// What is open over the window, or has just been closed and is on its way out.
+pub struct Opened<T> {
+    pub what: T,
+    /// It is closed: it is hidden, takes no input, and its picture is leaving.
+    pub leaving: bool,
+    /// Counts what was opened, so that the next one has nothing of the one before it.
+    pub turn: u32,
+}
+
+/// Keeps what was closed for the moment in which it leaves. An element that is taken out at once
+/// leaves as a picture of it, without what the finger or an animation did to its parts.
+pub fn use_opened<T: Clone + 'static>(now: Option<T>) -> Option<Opened<T>> {
+    let kept = use_hook(|| Rc::new((RefCell::new(None::<T>), Cell::new(0_u32), Cell::new(true))));
+    let gone = use_signal(|| 0_u32);
+    gone.get();
+    let (last, turn, leaving) = &*kept;
+    match now {
+        Some(now) => {
+            if leaving.replace(false) {
+                turn.set(turn.get() + 1);
+            }
+            last.replace(Some(now));
+        }
+        None if last.borrow().is_some() && !leaving.replace(true) => {
+            let (kept, closed) = (kept.clone(), turn.get());
+            let take_out = move || {
+                if kept.2.get() && kept.1.get() == closed && kept.0.take().is_some() && gone.is_alive() {
+                    gone.update(|gone| *gone += 1);
+                }
+            };
+            DispatcherTimer::run_once(take_out, motion::STEADY, DispatcherPriority::DEFAULT).detach();
+        }
+        None => {}
+    }
+    let what = last.borrow().clone()?;
+    Some(Opened { what, leaving: leaving.get(), turn: turn.get() })
 }

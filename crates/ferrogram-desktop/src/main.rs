@@ -4,8 +4,10 @@
 //! without a screen, after it went to each place of `ferrogram_app::tour`.
 
 mod host;
+mod media;
+mod sound;
 
-use ferrogram_app::{configure_ferrogram_fonts, tour, FerroGramApp};
+use ferrogram_app::{configure_ferrogram_fonts, configure_sight, tour, FerroGramApp};
 use ferrogram_client::host::after;
 use ferroui_base::logging::LogEventLevel;
 use ferroui_base::threading::{CancellationToken, Dispatcher};
@@ -43,7 +45,8 @@ fn with_platform(builder: AppBuilder, software: bool) -> AppBuilder {
     use ferroui_x11::{X11PlatformOptions, X11RenderingMode};
     let mut rendering_mode = vec![X11RenderingMode::Software];
     if !software {
-        rendering_mode.insert(0, X11RenderingMode::Glx);
+        // The frames of videos and pages are taken over by EGL only.
+        rendering_mode.splice(0..0, [X11RenderingMode::Egl, X11RenderingMode::Glx]);
     }
     builder
         .with(Rc::new(X11PlatformOptions {
@@ -72,6 +75,37 @@ fn with_platform(_builder: AppBuilder, _software: bool) -> AppBuilder {
     panic!("FerroGram runs on macOS, Linux and Windows");
 }
 
+/// The notifications and the badge of the system. Where it has none, the settings say so.
+fn with_notifications(builder: AppBuilder) -> AppBuilder {
+    builder.after_platform_services_setup(|_| {
+        #[cfg(target_os = "macos")]
+        {
+            ferroui_native::MacOSAppNotificationManager::register();
+            ferroui_native::MacOSBadgeNotificationManager::register();
+        }
+        #[cfg(windows)]
+        {
+            ferroui_win32::Win32AppNotificationManager::register();
+            ferroui_win32::Win32BadgeNotificationManager::register();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            ferroui_freedesktop::DBusAppNotificationManager::register();
+            ferroui_freedesktop::DBusBadgeNotificationManager::register();
+        }
+    })
+}
+
+/// The contrast and the size of text that the system is set to, where it tells them.
+fn with_sight(builder: AppBuilder) -> AppBuilder {
+    configure_sight(builder.after_platform_services_setup(|_| {
+        #[cfg(target_os = "macos")]
+        ferroui_native::register_accessibility_settings();
+        #[cfg(windows)]
+        ferroui_win32::register_accessibility_settings();
+    }))
+}
+
 /// Draws the window without a screen.
 fn shot(path: &str, size: (f64, f64), places: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
     use ferroui_base::media::imaging::{BitmapEncoderOptions, PngBitmapEncoderOptions};
@@ -79,7 +113,7 @@ fn shot(path: &str, size: (f64, f64), places: &[&str]) -> Result<(), Box<dyn std
     use ferroui_platform_integration::{FerroHeadlessPlatformExtensions, HeadlessWindowExtensions};
 
     let options = FerroHeadlessPlatformOptions { use_headless_drawing: false, ..FerroHeadlessPlatformOptions::default() };
-    let builder = base_builder().use_progpu().use_headless(options).setup_with_classic_desktop_lifetime(&[]);
+    let builder = configure_sight(base_builder().use_progpu().use_headless(options)).setup_with_classic_desktop_lifetime(&[]);
     let app = builder.instance().ok_or("there is no application")?;
     let lifetime = app.application_lifetime().ok_or("the application has no lifetime")?;
     let desktop = lifetime.as_classic_desktop_style_application_lifetime().ok_or("the lifetime has no windows")?;
@@ -138,12 +172,15 @@ fn main() -> ExitCode {
         };
     }
 
-    ferrogram_client::host::set_host(Rc::new(host::Desktop::new()));
+    let desktop = Rc::new(host::Desktop::new());
+    desktop.clean_up_at_the_end();
+    ferrogram_client::host::set_host(desktop);
+    media::install();
     if arguments.iter().any(|argument| argument == "--demo") {
         ferrogram_client::client().open_demo();
     }
     let software = arguments.iter().any(|argument| argument == "--software");
-    let builder = with_platform(base_builder().use_progpu(), software);
+    let builder = with_sight(with_notifications(with_platform(base_builder().use_progpu(), software)));
     ExitCode::from(builder.start_with_classic_desktop_lifetime(&arguments) as u8)
 }
 

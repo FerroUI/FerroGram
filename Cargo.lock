@@ -70,7 +70,7 @@ version = "0.72.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "993776b509cfb49c750f11b8f07a46fa23e0a1386ffc01fb1e7d343efc387895"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "cexpr",
  "clang-sys",
  "itertools",
@@ -103,6 +103,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bit-set"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "56d87354e4229f54a44f7bf2435906a4656dba36026ab6eaca629a2c436a691c"
+dependencies = [
+ "bit-vec 0.10.2",
+]
+
+[[package]]
 name = "bit-vec"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -113,6 +122,18 @@ name = "bit-vec"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b71798fca2c1fe1086445a7258a4bc81e6e49dcd24c8d0dd9a1e57395b603f51"
+
+[[package]]
+name = "bit-vec"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72503af1e72be411d74ca45cd6b309878fcb35354e252fc2a3a8bda3a97082a0"
+
+[[package]]
+name = "bitflags"
+version = "1.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a"
 
 [[package]]
 name = "bitflags"
@@ -163,12 +184,6 @@ dependencies = [
  "quote",
  "syn 3.0.6",
 ]
-
-[[package]]
-name = "bytes"
-version = "1.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
 name = "cc"
@@ -266,6 +281,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "defmt"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4a0795ac740cb54d7b3775c9c17345f6aaecf884c01733b39d6017738e0e3e1"
+dependencies = [
+ "bitflags 1.3.2",
+ "defmt-macros",
+]
+
+[[package]]
+name = "defmt-macros"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "840bb056bd99c495c9188198a258ab787c79f306d864db3e6e8451442d6d8366"
+dependencies = [
+ "defmt-parser",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.6",
+]
+
+[[package]]
+name = "defmt-parser"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "71958f69fb2de856c5dd51ac9377e986ca1aa5919f931bf5395a807277f889a0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "deranged"
 version = "0.5.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -287,7 +333,7 @@ version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "objc2",
 ]
 
@@ -366,10 +412,55 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
+name = "ferroboard-controls"
+version = "0.7.0-preview.1"
+dependencies = [
+ "ferroboard-core",
+ "ferroboard-core-ferro",
+ "ferroui-android",
+ "ferroui-base",
+ "ferroui-build-scan",
+ "ferroui-controls",
+ "ferroui-system",
+ "indexmap",
+ "url",
+]
+
+[[package]]
+name = "ferroboard-core"
+version = "0.7.0-preview.1"
+dependencies = [
+ "ferroui-system",
+ "flate2",
+ "indexmap",
+ "jiff",
+ "jni-sys 0.4.1",
+ "parking_lot",
+ "pkg-config",
+ "serde",
+ "serde_json",
+ "sys-locale",
+ "time",
+ "uuid",
+ "wasm-bindgen",
+ "windows-sys",
+]
+
+[[package]]
+name = "ferroboard-core-ferro"
+version = "0.7.0-preview.1"
+dependencies = [
+ "ferroboard-core",
+ "ferroui-base",
+ "ferroui-build-scan",
+ "ferroui-system",
+]
+
+[[package]]
 name = "ferrodock"
 version = "0.7.0-preview.1"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "ferrodock-model",
  "ferrodock-model-reactiveui",
  "ferroui-base",
@@ -391,7 +482,7 @@ dependencies = [
 name = "ferrodock-model"
 version = "0.7.0-preview.1"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "ferroui-base",
  "ferroui-build-scan",
  "ferroui-controls",
@@ -416,6 +507,8 @@ dependencies = [
 name = "ferrogram-app"
 version = "0.1.0"
 dependencies = [
+ "ferroboard-controls",
+ "ferroboard-core",
  "ferrogram-client",
  "ferrogram-code",
  "ferrogram-controls",
@@ -426,7 +519,15 @@ dependencies = [
  "ferrogram-theme",
  "ferroui-base",
  "ferroui-controls",
+ "ferroui-controls-webview",
+ "ferroui-media",
+ "ferroui-media-camera",
+ "ferroui-media-controls",
+ "ferroui-media-video",
+ "ferroui-media-video-controls",
  "ferroui-view",
+ "serde_json",
+ "url",
 ]
 
 [[package]]
@@ -443,6 +544,10 @@ dependencies = [
  "ferroui-browser",
  "ferroui-controls",
  "ferroui-fonts-inter",
+ "ferroui-media",
+ "ferroui-media-browser",
+ "ferroui-media-camera",
+ "ferroui-media-video-browser",
  "ferroui-platform-integration",
  "ferroui-progpu",
  "ferroui-progpu-integration",
@@ -496,7 +601,6 @@ name = "ferrogram-core"
 version = "0.1.0"
 dependencies = [
  "ferroui-base",
- "serde",
  "serde_json",
 ]
 
@@ -504,20 +608,34 @@ dependencies = [
 name = "ferrogram-desktop"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "ferrogram-app",
  "ferrogram-client",
  "ferrogram-controls",
+ "ferrogram-core",
  "ferrogram-mtproto",
  "ferroui-base",
  "ferroui-controls",
  "ferroui-fonts-inter",
+ "ferroui-freedesktop",
  "ferroui-headless",
+ "ferroui-media",
+ "ferroui-media-apple",
+ "ferroui-media-linux",
+ "ferroui-media-video-apple",
+ "ferroui-media-video-linux",
+ "ferroui-media-video-windows",
+ "ferroui-media-windows",
  "ferroui-native",
  "ferroui-platform-integration",
  "ferroui-progpu",
  "ferroui-progpu-integration",
  "ferroui-win32",
  "ferroui-x11",
+ "libloading",
+ "objc2",
+ "objc2-foundation",
+ "windows",
 ]
 
 [[package]]
@@ -527,6 +645,7 @@ dependencies = [
  "ferrodock",
  "ferrodock-model",
  "ferrodock-model-reactiveui",
+ "ferrogram-controls",
  "ferrogram-theme",
  "ferroui-base",
  "ferroui-controls",
@@ -573,7 +692,7 @@ dependencies = [
 name = "ferroui-accessibility-contracts"
 version = "0.7.0-preview.1"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "ferroui-geometry",
  "ferroui-graphics-contracts",
  "ferroui-platform-core",
@@ -581,10 +700,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferroui-android"
+version = "0.7.0-preview.1"
+dependencies = [
+ "ferroui-accessibility-contracts",
+ "ferroui-geometry",
+ "ferroui-graphics-contracts",
+ "ferroui-opengl",
+ "ferroui-platform-core",
+ "ferroui-rendering-contracts",
+ "ferroui-system",
+ "ferroui-vulkan",
+ "ferroui-windowing-contracts",
+ "jni-sys 0.4.1",
+ "libc",
+ "raw-window-handle",
+ "url",
+]
+
+[[package]]
 name = "ferroui-base"
 version = "0.7.0-preview.1"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "ferroui-accessibility-contracts",
  "ferroui-build-scan",
  "ferroui-compositor",
@@ -655,7 +793,7 @@ dependencies = [
 name = "ferroui-compositor"
 version = "0.7.0-preview.1"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "ferroui-geometry",
  "ferroui-graphics-contracts",
  "ferroui-platform-core",
@@ -670,7 +808,7 @@ dependencies = [
 name = "ferroui-controls"
 version = "0.7.0-preview.1"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "ferroui-accessibility-contracts",
  "ferroui-base",
  "ferroui-build-scan",
@@ -695,10 +833,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferroui-controls-webview"
+version = "0.7.0-preview.1"
+dependencies = [
+ "block2",
+ "ferroui-android",
+ "ferroui-base",
+ "ferroui-browser",
+ "ferroui-build-scan",
+ "ferroui-controls",
+ "ferroui-media",
+ "ferroui-media-android",
+ "ferroui-media-controls",
+ "ferroui-system",
+ "ferroui-x11",
+ "libc",
+ "objc2",
+ "wasm-bindgen",
+ "windows",
+ "windows-numerics",
+ "windows-sys",
+]
+
+[[package]]
 name = "ferroui-dawn"
 version = "0.7.0-preview.1"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "ferroui-rendering-contracts",
 ]
 
@@ -744,7 +905,7 @@ dependencies = [
 name = "ferroui-freedesktop"
 version = "0.7.0-preview.1"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "ferroui-accessibility-contracts",
  "ferroui-geometry",
  "ferroui-graphics-contracts",
@@ -769,7 +930,7 @@ dependencies = [
 name = "ferroui-graphics-contracts"
 version = "0.7.0-preview.1"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "ferroui-geometry",
  "ferroui-platform-core",
  "ferroui-system",
@@ -795,7 +956,7 @@ version = "0.7.0-preview.1"
 name = "ferroui-linux-common"
 version = "0.7.0-preview.1"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "ferroui-geometry",
  "ferroui-graphics-contracts",
  "ferroui-platform-core",
@@ -849,6 +1010,172 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferroui-media"
+version = "0.7.0-preview.1"
+dependencies = [
+ "ferroui-build-scan",
+ "ferroui-graphics-contracts",
+ "ferroui-system",
+]
+
+[[package]]
+name = "ferroui-media-android"
+version = "0.7.0-preview.1"
+dependencies = [
+ "ferroui-android",
+ "ferroui-base",
+ "ferroui-media",
+ "ferroui-media-controls",
+ "ferroui-media-opengl",
+ "ferroui-opengl",
+]
+
+[[package]]
+name = "ferroui-media-apple"
+version = "0.7.0-preview.1"
+dependencies = [
+ "cc",
+ "ferroui-base",
+ "ferroui-media",
+ "ferroui-media-controls",
+ "ferroui-media-opengl",
+]
+
+[[package]]
+name = "ferroui-media-browser"
+version = "0.7.0-preview.1"
+dependencies = [
+ "ferroui-base",
+ "ferroui-browser",
+ "ferroui-media",
+ "ferroui-media-controls",
+ "ferroui-opengl",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "ferroui-media-camera"
+version = "0.7.0-preview.1"
+dependencies = [
+ "ferroui-media",
+]
+
+[[package]]
+name = "ferroui-media-camera-controls"
+version = "0.7.0-preview.1"
+dependencies = [
+ "ferroui-base",
+ "ferroui-build-scan",
+ "ferroui-controls",
+ "ferroui-media",
+ "ferroui-media-camera",
+ "ferroui-media-controls",
+]
+
+[[package]]
+name = "ferroui-media-controls"
+version = "0.7.0-preview.1"
+dependencies = [
+ "ferroui-base",
+ "ferroui-build-scan",
+ "ferroui-controls",
+ "ferroui-media",
+]
+
+[[package]]
+name = "ferroui-media-linux"
+version = "0.7.0-preview.1"
+dependencies = [
+ "cc",
+ "ferroui-base",
+ "ferroui-media",
+ "ferroui-media-controls",
+ "ferroui-media-opengl",
+ "ferroui-opengl",
+ "pkg-config",
+]
+
+[[package]]
+name = "ferroui-media-opengl"
+version = "0.7.0-preview.1"
+dependencies = [
+ "ferroui-base",
+ "ferroui-media",
+ "ferroui-media-controls",
+ "ferroui-opengl",
+]
+
+[[package]]
+name = "ferroui-media-video"
+version = "0.7.0-preview.1"
+dependencies = [
+ "ferroui-media",
+]
+
+[[package]]
+name = "ferroui-media-video-apple"
+version = "0.7.0-preview.1"
+dependencies = [
+ "cc",
+ "ferroui-media",
+ "ferroui-media-apple",
+ "ferroui-media-video",
+]
+
+[[package]]
+name = "ferroui-media-video-browser"
+version = "0.7.0-preview.1"
+dependencies = [
+ "ferroui-browser",
+ "ferroui-media-browser",
+ "ferroui-media-video",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "ferroui-media-video-controls"
+version = "0.7.0-preview.1"
+dependencies = [
+ "ferroui-base",
+ "ferroui-build-scan",
+ "ferroui-controls",
+ "ferroui-media-controls",
+ "ferroui-media-video",
+]
+
+[[package]]
+name = "ferroui-media-video-linux"
+version = "0.7.0-preview.1"
+dependencies = [
+ "ferroui-media",
+ "ferroui-media-linux",
+ "ferroui-media-opengl",
+ "ferroui-media-video",
+]
+
+[[package]]
+name = "ferroui-media-video-windows"
+version = "0.7.0-preview.1"
+dependencies = [
+ "ferroui-media",
+ "ferroui-media-opengl",
+ "ferroui-media-video",
+ "ferroui-media-windows",
+]
+
+[[package]]
+name = "ferroui-media-windows"
+version = "0.7.0-preview.1"
+dependencies = [
+ "cc",
+ "ferroui-base",
+ "ferroui-media",
+ "ferroui-media-controls",
+ "ferroui-media-opengl",
+ "ferroui-opengl",
+]
+
+[[package]]
 name = "ferroui-metal"
 version = "0.7.0-preview.1"
 dependencies = [
@@ -899,7 +1226,7 @@ dependencies = [
 name = "ferroui-platform-core"
 version = "0.7.0-preview.1"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "ferroui-geometry",
  "ferroui-markup-syntax",
  "ferroui-system",
@@ -935,8 +1262,11 @@ dependencies = [
  "ferroui-opengl",
  "ferroui-render3d",
  "ferroui-rendering-contracts",
+ "flate2",
+ "naga 31.0.1",
  "progpu-native-sys",
  "wasm-bindgen",
+ "windows-sys",
  "x11-dl",
 ]
 
@@ -1002,7 +1332,7 @@ dependencies = [
 name = "ferroui-rendering-contracts"
 version = "0.7.0-preview.1"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "ferroui-geometry",
  "ferroui-graphics-contracts",
  "ferroui-markup-syntax",
@@ -1062,6 +1392,8 @@ dependencies = [
  "ferroui-build",
  "ferroui-controls",
  "ferroui-markup-xaml",
+ "ferroui-media-camera-controls",
+ "ferroui-media-video-controls",
 ]
 
 [[package]]
@@ -1108,7 +1440,7 @@ dependencies = [
 name = "ferroui-win32"
 version = "0.7.0-preview.1"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "ferroui-accessibility-contracts",
  "ferroui-geometry",
  "ferroui-graphics-contracts",
@@ -1127,7 +1459,7 @@ dependencies = [
 name = "ferroui-windowing-contracts"
 version = "0.7.0-preview.1"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "ferroui-accessibility-contracts",
  "ferroui-geometry",
  "ferroui-graphics-contracts",
@@ -1143,7 +1475,7 @@ dependencies = [
 name = "ferroui-x11"
 version = "0.7.0-preview.1"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "ferroui-accessibility-contracts",
  "ferroui-freedesktop",
  "ferroui-geometry",
@@ -1490,6 +1822,59 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
+name = "jiff"
+version = "0.2.38"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2b005715dcbeb0089a3c0dab99f2ff1cc3b2525323552703d648585d342a383"
+dependencies = [
+ "defmt",
+ "jiff-core",
+ "jiff-static",
+ "jiff-tzdb-platform",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
+ "windows-link",
+]
+
+[[package]]
+name = "jiff-core"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e599b80292e597019b8b3e392de3f4bea2959ddfb8c7dff60e035e9e311a2c1b"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "jiff-static"
+version = "0.2.38"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2cc9817253cf7c7ee4684451bd327e88d6f3658014e54a29198625590650695c"
+dependencies = [
+ "jiff-core",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "jiff-tzdb"
+version = "0.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0980fca2cc272465bd60e82397607ba9f33add9e48defd77923301bbd03808f2"
+
+[[package]]
+name = "jiff-tzdb-platform"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "875a5a69ac2bab1a891711cf5eccbec1ce0341ea805560dcd90b7a2e925132e8"
+dependencies = [
+ "jiff-tzdb",
+]
+
+[[package]]
 name = "jni-sys"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1636,17 +2021,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mio"
-version = "1.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20521a903f02b0a573cd6840e9d0a5a0cc043d361fe924092cd70f8556cc9c4a"
-dependencies = [
- "libc",
- "wasi",
- "windows-sys",
-]
-
-[[package]]
 name = "naga"
 version = "30.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1654,7 +2028,7 @@ checksum = "a616d2fb8c89516ac2723a581f69d6c18576046bed761bd6b305e5618e6ae130"
 dependencies = [
  "arrayvec",
  "bit-set 0.10.0",
- "bitflags",
+ "bitflags 2.13.2",
  "cfg-if",
  "cfg_aliases",
  "codespan-reporting",
@@ -1663,11 +2037,36 @@ dependencies = [
  "indexmap",
  "libm",
  "log",
- "naga-types",
+ "naga-types 30.0.1",
  "num-traits",
  "once_cell",
  "rustc-hash 1.1.0",
  "spirv",
+ "thiserror",
+ "unicode-ident",
+]
+
+[[package]]
+name = "naga"
+version = "31.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "17ba9a16a6cd50901d4f029de1ad351bd014bcc23d883c66f1911b0f27b7f508"
+dependencies = [
+ "arrayvec",
+ "bit-set 0.11.1",
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "codespan-reporting",
+ "half",
+ "hashbrown 0.17.1",
+ "indexmap",
+ "libm",
+ "log",
+ "naga-types 31.0.1",
+ "num-traits",
+ "once_cell",
+ "rustc-hash 1.1.0",
  "thiserror",
  "unicode-ident",
 ]
@@ -1682,6 +2081,18 @@ dependencies = [
  "indexmap",
  "rustc-hash 1.1.0",
  "thiserror",
+]
+
+[[package]]
+name = "naga-types"
+version = "31.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2428c828d90a9e4a88a0ad1a1e963136a5ae7e852c3bd9c120d6e0cdafa80cc3"
+dependencies = [
+ "bytemuck",
+ "hashbrown 0.17.1",
+ "indexmap",
+ "rustc-hash 1.1.0",
 ]
 
 [[package]]
@@ -1734,7 +2145,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "dispatch2",
  "objc2",
 ]
@@ -1763,7 +2174,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "objc2",
  "objc2-core-foundation",
 ]
@@ -1774,7 +2185,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "objc2",
  "objc2-core-foundation",
 ]
@@ -1785,7 +2196,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a0125f776a10d00af4152d74616409f0d4a2053a6f57fa5b7d6aa2854ac04794"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "block2",
  "dispatch2",
  "objc2",
@@ -1799,7 +2210,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "96c1358452b371bf9f104e21ec536d37a650eb10f7ee379fff67d2e08d537f1f"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "objc2",
  "objc2-core-foundation",
  "objc2-core-graphics",
@@ -1819,7 +2230,7 @@ version = "6.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0cc3cbf698f9438986c11a880c90a6d04b9de27575afd28bbf45b154b6c709e2"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "libc",
  "once_cell",
  "onig_sys",
@@ -1902,6 +2313,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
+name = "portable-atomic"
+version = "1.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
+
+[[package]]
+name = "portable-atomic-util"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
+dependencies = [
+ "portable-atomic",
+]
+
+[[package]]
 name = "potential_utf"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1964,7 +2390,7 @@ version = "0.13.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "memchr",
  "unicase",
 ]
@@ -2023,7 +2449,7 @@ version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
 ]
 
 [[package]]
@@ -2095,7 +2521,7 @@ version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "errno",
  "libc",
  "linux-raw-sys",
@@ -2207,16 +2633,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
-name = "signal-hook-registry"
-version = "1.4.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
-dependencies = [
- "errno",
- "libc",
-]
-
-[[package]]
 name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2259,7 +2675,7 @@ version = "0.4.0+sdk-1.4.341.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d9571ea910ebd84c86af4b3ed27f9dbdc6ad06f17c5f96146b2b671e2976744f"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
 ]
 
 [[package]]
@@ -2308,6 +2724,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sys-locale"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8eab9a99a024a169fe8a903cf9d4a3b3601109bcc13bd9e3c6fff259138626c4"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2349,6 +2774,7 @@ dependencies = [
  "deranged",
  "num-conv",
  "powerfmt",
+ "serde_core",
  "time-core",
 ]
 
@@ -2375,14 +2801,7 @@ version = "1.54.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
 dependencies = [
- "bytes",
- "libc",
- "mio",
  "pin-project-lite",
- "signal-hook-registry",
- "socket2",
- "tracing",
- "windows-sys",
 ]
 
 [[package]]
@@ -2423,37 +2842,6 @@ name = "toml_writer"
 version = "1.1.2+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d56353a2a665ad0f41a421187180aab746c8c325620617ad883a99a1cbe66d2"
-
-[[package]]
-name = "tracing"
-version = "0.1.44"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
-dependencies = [
- "pin-project-lite",
- "tracing-attributes",
- "tracing-core",
-]
-
-[[package]]
-name = "tracing-attributes"
-version = "0.1.31"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7490cfa5ec963746568740651ac6781f701c9c5ea257c58e057f3ba8cf69e8da"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "tracing-core"
-version = "0.1.36"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
-dependencies = [
- "once_cell",
-]
 
 [[package]]
 name = "typenum"
@@ -2531,12 +2919,6 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
-
-[[package]]
-name = "wasi"
-version = "0.11.1+wasi-snapshot-preview1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
 
 [[package]]
 name = "wasm-bindgen"
@@ -2625,15 +3007,15 @@ dependencies = [
  "arrayvec",
  "bit-set 0.10.0",
  "bit-vec 0.9.1",
- "bitflags",
+ "bitflags 2.13.2",
  "bytemuck",
  "cfg_aliases",
  "document-features",
  "hashbrown 0.17.1",
  "indexmap",
  "log",
- "naga",
- "naga-types",
+ "naga 30.0.1",
+ "naga-types 30.0.1",
  "once_cell",
  "parking_lot",
  "profiling",
@@ -2686,7 +3068,7 @@ dependencies = [
  "arrayvec",
  "ash",
  "bit-set 0.10.0",
- "bitflags",
+ "bitflags 2.13.2",
  "block2",
  "bytemuck",
  "cfg-if",
@@ -2700,8 +3082,8 @@ dependencies = [
  "libc",
  "libloading",
  "log",
- "naga",
- "naga-types",
+ "naga 30.0.1",
+ "naga-types 30.0.1",
  "ndk-sys",
  "objc2",
  "objc2-core-foundation",
@@ -2736,18 +3118,18 @@ version = "30.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2f62e73117bb7a62bfd9c5a5841438a823f6566c6442a808ee269d2d055c081"
 dependencies = [
- "naga",
+ "naga 30.0.1",
  "wgpu-types",
 ]
 
 [[package]]
 name = "wgpu-native"
 version = "0.0.0"
-source = "git+https://github.com/FerroUI/wgpu-native?rev=08b2dc7#08b2dc785428020fb1a17307cbe64bdfb83ccfcc"
+source = "git+https://github.com/FerroUI/wgpu-native?rev=6eff65f#6eff65f35a9433feea3710a978ad6c019f5d6eec"
 dependencies = [
  "ash",
  "bindgen",
- "bitflags",
+ "bitflags 2.13.2",
  "log",
  "objc2",
  "objc2-metal",
@@ -2768,11 +3150,11 @@ version = "30.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "99dad6f1fbdbbdb4c278a6508b059d44688f5cebddf78d005a46a31340269286"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "bytemuck",
  "js-sys",
  "log",
- "naga-types",
+ "naga-types 30.0.1",
  "raw-window-handle",
  "static_assertions",
  "web-sys",
@@ -2966,7 +3348,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9a7f9f5dd97fa527c1202ba1cb35d48e07f77d4de8542317c854f7aef22b0668"
 dependencies = [
  "async-trait",
- "bitflags",
+ "bitflags 2.13.2",
  "endi",
  "futures-core",
  "hex",
@@ -2976,8 +3358,6 @@ dependencies = [
  "serde",
  "serde_repr",
  "socket2",
- "tokio",
- "tracing",
  "uds_windows",
  "uuid",
  "windows-sys",
@@ -3114,7 +3494,6 @@ dependencies = [
  "futures-io",
  "rustix",
  "socket2",
- "tracing",
  "windows-sys",
 ]
 

@@ -37,6 +37,34 @@ pub struct PickedFile {
     pub duration: f64,
 }
 
+/// What a file is, from its name.
+pub fn mime_of(name: &str) -> &'static str {
+    match name.rsplit('.').next().unwrap_or_default().to_lowercase().as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "heic" => "image/heic",
+        "avif" => "image/avif",
+        "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "ogg" | "oga" => "audio/ogg",
+        "wav" => "audio/wav",
+        "flac" => "audio/flac",
+        "pdf" => "application/pdf",
+        "zip" => "application/zip",
+        "json" => "application/json",
+        "html" | "htm" => "text/html",
+        "txt" | "md" | "rs" | "toml" | "csv" => "text/plain",
+        _ => "application/octet-stream",
+    }
+}
+
 /// The pixels of a picture.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Decoded {
@@ -64,13 +92,6 @@ pub struct PlayState {
     pub ended: bool,
 }
 
-/// What a video player shows.
-#[derive(Clone, Debug, PartialEq)]
-pub enum VideoSource {
-    Bytes { bytes: Rc<[u8]>, mime: String },
-    Url(String),
-}
-
 pub trait Host {
     fn socket_open(&self, _connection: u64, _dc: i32, events: SocketEvents) {
         (events.closed)("this host has no network".into());
@@ -96,6 +117,11 @@ pub trait Host {
         done(Err("this host cannot read files of the site".into()));
     }
 
+    /// The address under which a player opens a file that lies beside the application.
+    fn site_address(&self, url: &str) -> Option<String> {
+        Some(url.to_string())
+    }
+
     fn copy_text(&self, _text: &str) {}
     fn open_url(&self, _url: &str) {}
     fn pick_files(&self, _kind: PickKind, _multiple: bool, done: Box<dyn FnOnce(Vec<PickedFile>)>) {
@@ -106,8 +132,14 @@ pub trait Host {
     fn open_file(&self, _name: &str, _mime: &str, _bytes: Rc<[u8]>) -> bool {
         false
     }
-    /// Hands over files that are pasted or dropped on the window.
-    fn on_files(&self, _taken: Rc<dyn Fn(Vec<PickedFile>)>) {}
+    /// The largest file that can be read at once, where there is a limit.
+    fn largest_file(&self) -> Option<u64> {
+        None
+    }
+    /// Finds out the size of pictures and videos and the length of sounds.
+    fn measure(&self, files: Vec<PickedFile>, done: Box<dyn FnOnce(Vec<PickedFile>)>) {
+        done(files);
+    }
 
     /// Decodes a picture the renderer does not know, such as WebP, to RGBA that is not
     /// premultiplied, with its longest side no larger than `side` unless that is zero.
@@ -115,17 +147,25 @@ pub trait Host {
         done(None);
     }
 
-    /// Shows a document with the viewer of the host over a part of the window.
+    /// An address under which a file in memory can be opened by a player or a page of the web, until
+    /// it is released.
+    fn address_of(&self, _name: &str, _mime: &str, _bytes: Rc<[u8]>) -> Option<String> {
+        None
+    }
+    fn release_address(&self, _address: &str) {}
+    /// Whether the web engine of the system shows documents.
     fn has_documents(&self) -> bool {
         false
     }
-    /// Whether that viewer shows no more than the first page.
+    /// Whether it shows no more than the first page.
     fn shows_one_page(&self) -> bool {
         false
     }
-    fn document_show(&self, _bytes: Rc<[u8]>, _mime: &str, _bounds: [f64; 4]) {}
-    fn document_move(&self, _bounds: [f64; 4]) {}
-    fn document_hide(&self) {}
+
+    /// Whether a video with an alpha channel lets the scene through, as stickers made of video need it.
+    fn plays_clear_videos(&self) -> bool {
+        false
+    }
 
     /// Whether the host can play and record.
     fn has_audio(&self) -> bool {
@@ -136,6 +176,9 @@ pub trait Host {
     fn audio_seek(&self, _seconds: f64) {}
     fn audio_rate(&self, _rate: f64) {}
     fn audio_stop(&self) {}
+    /// The keyboard of the system does not open by itself while the app shows its own.
+    fn keep_system_keyboard(&self, _closed: bool) {}
+
     fn can_record(&self) -> bool {
         false
     }
@@ -144,30 +187,28 @@ pub trait Host {
         done(None);
     }
 
-    /// Shows a video over a part of the window, in units of the window.
-    fn has_video(&self) -> bool {
+    /// Shows the number of unread messages in the title of the window.
+    fn set_unread(&self, _count: i32) {}
+    /// Whether the window can play the sound of a notification now. Otherwise the system does.
+    fn plays_tones(&self) -> bool {
         false
     }
-    fn video_show(&self, _source: VideoSource, _bounds: [f64; 4], _looped: bool) {}
-    fn video_move(&self, _bounds: [f64; 4]) {}
-    fn video_hide(&self) {}
-
-    /// The permission for notifications, asked for when `ask` holds.
-    fn notifications_allowed(&self, _ask: bool, done: Box<dyn FnOnce(bool)>) {
-        done(false);
+    /// Plays a sound with its kind, or the one of the application.
+    fn play_tone(&self, _sound: Option<(Rc<[u8]>, &str)>) {}
+    /// Puts a picture or a sound where the notifications of the system can read it.
+    fn notice_address(&self, _name: &str, _mime: &str, _bytes: &[u8]) -> Option<String> {
+        None
     }
-    fn notify(&self, _title: &str, _text: &str, _tag: &str) {}
-    fn set_unread(&self, _count: i32) {}
+    /// The same for the picture of somebody without a photo: initials on one of seven colours.
+    fn face_address(&self, _initials: &str, _color: i32) -> Option<String> {
+        None
+    }
     /// Whether a keyboard comes up on the screen when an input gets the focus.
     fn has_screen_keyboard(&self) -> bool {
         false
     }
     /// Gives what surrounds the window the colors of the theme.
     fn set_dark(&self, _dark: bool) {}
-    fn play_message_sound(&self) {}
-
-    /// Tells when the user opens a notification, with its tag.
-    fn on_notification(&self, _opened: Rc<dyn Fn(&str)>) {}
 
     fn utc_offset(&self) -> i64 {
         0
@@ -226,4 +267,63 @@ pub fn after(delay: Duration, action: impl FnOnce() + 'static) {
         DispatcherPriority::DEFAULT,
     )
     .detach();
+}
+
+// ---- What comes from others ---------------------------------------------------------------------
+
+/// Whether an address that somebody sent may be given to the system or to a new window. Others could
+/// run a script in the page, open a file of the disk or start a program.
+pub fn may_open(url: &str) -> bool {
+    let (scheme, rest) = url.split_once(':').unwrap_or_default();
+    match scheme.to_ascii_lowercase().as_str() {
+        "https" | "http" => rest.starts_with("//"),
+        "mailto" | "tel" => true,
+        _ => false,
+    }
+}
+
+/// Whether the program of the system for a file only shows or plays it. All others are saved, because
+/// opening some of them would run them.
+pub fn is_only_shown(name: &str) -> bool {
+    const KINDS: &str = " pdf txt md csv rtf epub png jpg jpeg gif webp bmp heic tif tiff avif \
+        mp4 m4v mov webm mkv avi mp3 m4a aac ogg oga opus flac wav docx xlsx pptx odt ods odp ";
+    let kind = name.rsplit_once('.').map(|(_, kind)| kind.to_ascii_lowercase()).unwrap_or_default();
+    !kind.is_empty() && kind.chars().all(|c| c.is_ascii_alphanumeric()) && KINDS.contains(&format!(" {kind} "))
+}
+
+/// A name without the characters that turn the direction of the text, which hide the kind of a file.
+pub fn plain_name(name: &str) -> String {
+    let turns = |c: char| matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    name.chars().filter(|&c| !turns(c) && !c.is_control()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_addresses_of_the_web_are_opened() {
+        for url in ["https://ferroui.com", "HTTP://example.com/a", "mailto:a@example.com", "tel:+15550100"] {
+            assert!(may_open(url), "{url}");
+        }
+        for url in ["javascript:alert(1)", "JavaScript://%0aalert(1)", "file:///etc/passwd", "smb://host/share", "data:text/html,x", "vbscript:x", "https:x", "ferroui.com", ""] {
+            assert!(!may_open(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn what_could_run_is_saved() {
+        for name in ["plan.PDF", "film.mp4", "a.b.docx", "voice.ogg"] {
+            assert!(is_only_shown(name), "{name}");
+        }
+        for name in ["setup.exe", "run.command", "x.terminal", "a.pdf.scr", "page.html", "picture.svg", "macro.docm", "link.lnk", "app.jar", "none", "odd. ", "two.mp4 mp3", ""] {
+            assert!(!is_only_shown(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_name_hides_nothing() {
+        assert_eq!(plain_name("photo\u{202E}gpj.exe"), "photogpj.exe");
+        assert_eq!(plain_name("plan \u{2066}2027\u{2069}\n.pdf"), "plan 2027.pdf");
+    }
 }

@@ -138,6 +138,10 @@ pub fn user(object: &TlObject) -> Option<User> {
         is_blocked: false,
         is_support: object.flag("support") || id == 777_000,
         commands: Vec::new(),
+        menu: None,
+        has_page: object.flag("bot_has_main_app"),
+        has_menu_app: object.flag("bot_attach_menu"),
+        stays_out: object.flag("bot_nochats"),
         inline_hint: object.str("bot_inline_placeholder").map(str::to_string),
         color: color(object, id),
         min: object.flag("min"),
@@ -250,10 +254,6 @@ pub fn chat(object: &TlObject) -> Option<(Chat, bool)> {
     }
 }
 
-pub fn muted_until(settings: Option<&TlObject>) -> i64 {
-    settings.and_then(|settings| settings.int("mute_until")).unwrap_or(0) as u32 as i64
-}
-
 pub fn invite_link(object: &TlObject) -> Option<InviteLink> {
     // The other kind is that people ask without a link.
     (object.name == "chatInviteExported").then(|| InviteLink {
@@ -295,6 +295,11 @@ pub fn member(object: &TlObject) -> Option<Member> {
         _ => (MemberRole::Member, AdminRights::default()),
     };
     Some(Member { user, role, title: text(object, "rank"), joined: object.int("date").unwrap_or(0) as i64, rights })
+}
+
+/// The button of a bot beside the input, unless it only opens the commands.
+pub fn bot_menu(button: &TlObject) -> Option<BotMenu> {
+    (button.name == "botMenuButton").then(|| BotMenu { text: text(button, "text"), url: text(button, "url") })
 }
 
 pub fn bot_commands(info: &TlObject) -> Vec<BotCommand> {
@@ -379,7 +384,7 @@ pub fn entities_tl(body: &RichText, person: impl Fn(i64) -> Tl) -> Option<Vec<Tl
     (!entities.is_empty()).then_some(entities)
 }
 
-fn text_with_entities(object: Option<&TlObject>) -> RichText {
+pub fn text_with_entities(object: Option<&TlObject>) -> RichText {
     object.map(|object| rich_text(object.str("text").unwrap_or_default(), object.vec("entities"))).unwrap_or_default()
 }
 
@@ -504,7 +509,7 @@ pub fn document(object: &TlObject, spoiler: bool) -> Option<Document> {
     let mut animated = false;
     for attribute in objects(object, "attributes") {
         match attribute.name {
-            "documentAttributeFilename" => out.name = text(attribute, "file_name"),
+            "documentAttributeFilename" => out.name = crate::host::plain_name(&text(attribute, "file_name")),
             "documentAttributeImageSize" => {
                 out.width = attribute.int("w").unwrap_or(0);
                 out.height = attribute.int("h").unwrap_or(0);
@@ -649,33 +654,51 @@ pub fn money(amount: i64, currency: &str) -> String {
     }
 }
 
+/// What a link leads to, once the server has looked at it.
+pub fn web_page(page: &TlObject) -> Option<WebPage> {
+    (page.name == "webPage").then(|| WebPage {
+        url: text(page, "url"),
+        display_url: text(page, "display_url"),
+        site_name: text(page, "site_name"),
+        title: text(page, "title"),
+        description: text(page, "description"),
+        photo: page.obj("photo").and_then(|value| photo(value, false)),
+        document: page.obj("document").and_then(|value| document(value, false)).map(Box::new),
+        small: !page.flag("has_large_media"),
+        article: page.get("cached_page").is_some(),
+    })
+}
+
 pub fn media(object: &TlObject, date: i64) -> Option<Media> {
     let unsupported = |words: &str| Some(Media::Unsupported(words.to_string()));
+    let lasts = object.int("ttl_seconds").and_then(Lasts::from_seconds);
+    let whole = |media: Media| match lasts {
+        Some(lasts) => Media::Passing { media: Box::new(media), lasts },
+        None => media,
+    };
+    // Without what it was it can no longer be seen.
+    let gone = |what: &str| Media::Gone(format!("{what} {}", if lasts.is_some() { "has expired" } else { "is no longer available" }));
     match object.name {
         "messageMediaEmpty" => None,
         "messageMediaPhoto" => match object.obj("photo").and_then(|value| photo(value, object.flag("spoiler"))) {
-            Some(photo) => Some(Media::Photo(photo)),
-            None => unsupported("Photo that is no longer available"),
+            Some(photo) => Some(whole(Media::Photo(photo))),
+            None => Some(gone("Photo")),
         },
         "messageMediaDocument" => {
             match object.obj("document").and_then(|value| document(value, object.flag("spoiler"))) {
-                Some(document) => Some(Media::Document(document)),
-                None => unsupported("File that is no longer available"),
+                Some(document) => Some(whole(Media::Document(document))),
+                None => Some(gone(match () {
+                    () if object.flag("voice") => "Voice message",
+                    () if object.flag("round") => "Video message",
+                    () if object.flag("video") => "Video",
+                    () => "File",
+                })),
             }
         }
         "messageMediaWebPage" => {
-            let page = object.obj("webpage").filter(|page| page.name == "webPage")?;
-            Some(Media::WebPage(WebPage {
-                url: text(page, "url"),
-                display_url: text(page, "display_url"),
-                site_name: text(page, "site_name"),
-                title: text(page, "title"),
-                description: text(page, "description"),
-                photo: page.obj("photo").and_then(|value| photo(value, false)),
-                document: page.obj("document").and_then(|value| document(value, false)).map(Box::new),
-                small: object.flag("force_small_media")
-                    || !object.flag("force_large_media") && !page.flag("has_large_media"),
-            }))
+            let page = web_page(object.obj("webpage")?)?;
+            let small = object.flag("force_small_media") || !object.flag("force_large_media") && page.small;
+            Some(Media::WebPage(WebPage { small, ..page }))
         }
         "messageMediaContact" => Some(Media::Contact {
             first_name: text(object, "first_name"),
@@ -751,9 +774,11 @@ fn keyboard(object: &TlObject) -> Option<Keyboard> {
             "keyboardButtonSwitchInline" => {
                 ButtonAction::SwitchInline { query: text(button, "query"), same_chat: button.flag("same_peer") }
             }
-            "keyboardButtonWebView" | "keyboardButtonSimpleWebView" => ButtonAction::WebApp(text(button, "url")),
+            "keyboardButtonWebView" => ButtonAction::WebApp { url: text(button, "url"), keyboard: false },
+            "keyboardButtonSimpleWebView" => ButtonAction::WebApp { url: text(button, "url"), keyboard: true },
             "keyboardButtonCopy" => ButtonAction::Copy(text(button, "copy_text")),
             "keyboardButtonBuy" => ButtonAction::Buy,
+            "keyboardButtonGame" => ButtonAction::Game,
             "keyboardButtonRequestPhone" => ButtonAction::RequestPhone,
             "keyboardButtonRequestGeoLocation" => ButtonAction::RequestLocation,
             "keyboardButtonRequestPoll" => ButtonAction::RequestPoll,
@@ -790,6 +815,17 @@ pub fn reaction_tl(kind: &ReactionKind) -> Tl {
         ReactionKind::Custom(id) => tl("reactionCustomEmoji").arg("document_id", *id),
         ReactionKind::Paid => tl("reactionPaid"),
     }
+}
+
+/// Who reacted last of those the user has not seen, with what and when.
+pub fn newest_reaction(object: &TlObject) -> Option<(PeerId, ReactionKind, i64)> {
+    objects(object, "recent_reactions")
+        .filter(|reaction| reaction.flag("unread") && !reaction.flag("my"))
+        .filter_map(|reaction| {
+            let kind = reaction.obj("reaction").and_then(reaction_kind)?;
+            Some((peer_of(reaction, "peer_id")?, kind, reaction.int("date")? as i64))
+        })
+        .max_by_key(|(_, _, date)| *date)
 }
 
 /// Somebody reacted since the user last looked.
@@ -878,6 +914,7 @@ pub fn message(object: &TlObject, store: &Store) -> Option<Message> {
     let header = object.obj("reply_to");
     out.outgoing = object.flag("out");
     out.silent = object.flag("silent");
+    out.effect = object.long("effect").unwrap_or(0);
     out.pinned = object.flag("pinned");
     out.mentioned = object.flag("mentioned");
     out.unheard = object.flag("media_unread");
@@ -895,6 +932,7 @@ pub fn message(object: &TlObject, store: &Store) -> Option<Message> {
     if peer.is_user() && peer.bare() == store.me {
         out.outgoing = object.obj("fwd_from").is_none();
     }
+    out.saved_from = peer_of(object, "saved_peer_id").filter(|_| peer == store.self_peer());
     out.sender_name = out.sender.map(|sender| store.peer_name(sender)).unwrap_or_default();
     out.reply = header.and_then(|header| reply_info(header, peer));
     if store.chats.get(&peer).is_some_and(|chat| chat.forum) {
@@ -907,10 +945,22 @@ pub fn message(object: &TlObject, store: &Store) -> Option<Message> {
         let action = object.obj("action");
         let actor = if out.sender == Some(PeerId::user(store.me)) { "You".to_string() } else { out.sender_name.clone() };
         out.service = Some(action.map(|action| service_text(action, &actor, out.sender, store, peer)).unwrap_or_default());
+        out.news = match action.map(|action| action.name) {
+            Some("messageActionPinMessage") => Some(News::Pinned),
+            Some("messageActionContactSignUp") => Some(News::ContactJoined),
+            _ => None,
+        };
+        // One that says the other side uses it too shows nothing new.
+        let chosen = action.filter(|action| action.name == "messageActionSetChatWallPaper" && !action.flag("same"));
+        out.backdrop = chosen.and_then(|action| action.obj("wallpaper")).and_then(crate::backdrops::backdrop_of).map(Rc::new);
         return Some(out);
     }
     out.body = rich_text(object.str("message").unwrap_or_default(), object.vec("entities"));
     out.media = object.obj("media").and_then(|value| media(value, date));
+    let passes = matches!(out.media, Some(Media::Passing { .. }));
+    out.protected |= passes;
+    let page = object.obj("media").and_then(|media| media.obj("webpage")).filter(|page| page.name == "webPagePending");
+    out.page_to_come = page.and_then(|page| page.long("id")).unwrap_or(0);
     out.edited = object.int("edit_date").filter(|_| !object.flag("edit_hide")).map(|date| date as i64);
     out.signature = text(object, "post_author");
     out.forward = object.obj("fwd_from").map(|header| forward_info(header, store));
@@ -919,7 +969,8 @@ pub fn message(object: &TlObject, store: &Store) -> Option<Message> {
         .and_then(|id| store.users.get(&id))
         .map(|user| user.username.clone())
         .unwrap_or_default();
-    out.album = object.long("grouped_id");
+    out.album = object.long("grouped_id").filter(|_| !passes);
+    out.news = (out.outgoing && object.flag("from_scheduled")).then_some(News::Scheduled);
     out.reactions = object.obj("reactions").map(reactions).unwrap_or_default();
     out.new_reaction = out.outgoing && object.obj("reactions").is_some_and(has_new_reaction);
     out.views = object.int("views").unwrap_or(0);
@@ -1045,8 +1096,13 @@ fn service_text(action: &TlObject, actor: &str, sender: Option<PeerId>, store: &
             0 => format!("{actor} disabled auto-delete"),
             seconds => format!("{actor} set messages to auto-delete after {}", period(seconds)),
         },
-        "messageActionSetChatTheme" => format!("{actor} changed the theme of the chat"),
-        "messageActionSetChatWallPaper" => format!("{actor} changed the wallpaper of the chat"),
+        "messageActionSetChatTheme" => match action.obj("theme").map(|theme| text(theme, "emoticon")) {
+            Some(emoji) if !emoji.is_empty() => format!("{actor} changed the theme of the chat to {emoji}"),
+            Some(_) if action.obj("theme").is_some_and(|theme| theme.name == "chatTheme") => format!("{actor} took the theme of the chat away"),
+            _ => format!("{actor} changed the theme of the chat"),
+        },
+        "messageActionSetChatWallPaper" if action.flag("same") => format!("{actor} {} the same background", if actor == "You" { "use" } else { "uses" }),
+        "messageActionSetChatWallPaper" => format!("{actor} changed the background of the chat"),
         "messageActionTopicCreate" => format!("{actor} created the topic “{title}”"),
         "messageActionTopicEdit" => match action.get("closed") {
             Some(TlValue::Bool(true)) => format!("{actor} closed the topic"),
@@ -1127,6 +1183,8 @@ pub fn folder(object: &TlObject, me: i64) -> Option<Folder> {
         pinned: peers("pinned_peers"),
         include: peers("include_peers"),
         exclude: peers("exclude_peers"),
+        shared: object.name == "dialogFilterChatlist",
+        has_links: object.flag("has_my_invites"),
     })
 }
 
@@ -1145,6 +1203,7 @@ pub fn topic(object: &TlObject) -> Option<Topic> {
         read_outbox_max: object.int("read_outbox_max_id").unwrap_or(0),
         top_message: None,
         draft: object.obj("draft").and_then(draft),
+        notify: crate::notify::notify_settings(object.obj("notify_settings")),
     })
 }
 
@@ -1231,6 +1290,7 @@ pub fn story(object: &TlObject, read_up_to: i32) -> Option<Story> {
     let date = object.int("date").unwrap_or(0) as i64;
     Some(Story {
         loaded: object.name == "storyItem",
+        kept: object.flag("pinned"),
         id,
         date,
         expires: object.int("expire_date").unwrap_or(0) as i64,
@@ -1239,6 +1299,8 @@ pub fn story(object: &TlObject, read_up_to: i32) -> Option<Story> {
         seen: id <= read_up_to,
         views: object.obj("views").and_then(|views| views.int("views_count")).unwrap_or(0),
         reactions: object.obj("views").and_then(|views| views.int("reactions_count")).unwrap_or(0),
+        shares: object.obj("views").and_then(|views| views.int("forwards_count")).unwrap_or(0),
+        albums: object.vec("albums").iter().filter_map(TlValue::as_int).collect(),
     })
 }
 
