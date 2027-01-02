@@ -334,6 +334,30 @@ fn a_click_waits_for_the_account() {
 }
 
 #[test]
+fn an_address_that_somebody_wrote_only_opens_the_chat() {
+    let scene = Scene::new();
+    let client = &scene.bench.client;
+    let target = Target::Message(ThreadKey::chat(PeerId::user(ADA)), MessageId::server(5));
+    let press = |arguments: Vec<(&str, String)>| {
+        let arguments: Vec<String> = arguments.iter().map(|(name, value)| format!("{name}={value}")).collect();
+        AppNotificationManager::raise_notification_invoked(&AppNotificationActivatedEventArgs::new(arguments.join(";"), BTreeMap::new()));
+    };
+    let muted = || client.store.borrow().chats[&PeerId::user(ADA)].muted_until;
+    let before = muted();
+    let own = Activation::new(ME, target).arguments("mute");
+    let strange = |secret: Option<&str>| {
+        own.iter().filter(|(name, _)| *name != "secret").cloned().chain(secret.map(|secret| ("secret", secret.to_string()))).collect::<Vec<_>>()
+    };
+    press(strange(None));
+    press(strange(Some("")));
+    press(strange(Some("0123456789abcdef")));
+    assert_eq!((muted(), scene.opened.borrow().len()), (before, 3));
+    press(own.clone());
+    assert!(muted() > time::now(), "the button of the own notification works");
+    assert_eq!(scene.opened.borrow().len(), 3);
+}
+
+#[test]
 fn a_click_on_the_demo_opens_it_again() {
     let board = Board::new();
     let scene = Scene { bench: Bench::new(false), board, opened: Rc::default(), pts: Cell::new(0) };

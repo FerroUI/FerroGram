@@ -429,6 +429,7 @@ impl Client {
     pub fn sign_out(&self) {
         if self.is_demo() {
             self.forget_notifications();
+            self.forget_web_apps();
             self.reset_store();
             self.publish_unread();
             return self.begin_login();

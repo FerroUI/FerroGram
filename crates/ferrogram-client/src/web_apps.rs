@@ -226,6 +226,20 @@ impl Client {
         format!("app-{}-{bot}", self.me())
     }
 
+    /// Where the bots are listed whose pages keep something for this account.
+    fn keepers(&self) -> String {
+        format!("apps-{}", self.me())
+    }
+
+    /// Removes what the pages of all bots kept for this account.
+    pub(crate) fn forget_web_apps(&self) {
+        let list = self.keepers();
+        for bot in kept(&list).keys().filter_map(|bot| bot.parse().ok()) {
+            self.forget_web_app_values(bot);
+        }
+        host().remove(&list);
+    }
+
     pub fn web_app_value(&self, bot: i64, key: &str) -> Option<String> {
         kept(&self.kept_by(bot)).get(key).and_then(|value| value.as_str()).map(str::to_string)
     }
@@ -241,6 +255,11 @@ impl Client {
         let text = serde_json::Value::Object(all).to_string();
         let fits = text.len() <= MOST_KEPT;
         if fits {
+            let list = self.keepers();
+            let mut bots = kept(&list);
+            if bots.insert(bot.to_string(), true.into()).is_none() {
+                host().save(&list, &serde_json::Value::Object(bots).to_string());
+            }
             host().save(&place, &text);
         }
         fits

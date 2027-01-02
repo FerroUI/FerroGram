@@ -3,8 +3,10 @@
 
 use super::show::{ANSWER, APP};
 use super::Target;
+use crate::host::host;
 use crate::{Client, Mode, SendOptions};
 use ferrogram_core::*;
+use ferrogram_mtproto::random_i64;
 use ferroui_base::platform::notifications::{AppNotificationActivatedEventArgs, AppNotificationManager};
 
 /// The demo workspace, where others have the number of their account.
@@ -24,6 +26,17 @@ pub(super) struct Activation {
     account: i64,
     target: Target,
     choice: Choice,
+}
+
+/// What only the notifications of this device know. In a browser the arguments come back in the
+/// address of the page, and anybody can write an address.
+fn secret() -> String {
+    const KEY: &str = "ferrogram_notice_secret_v1";
+    host().load(KEY).filter(|secret| !secret.is_empty()).unwrap_or_else(|| {
+        let secret = format!("{:016x}{:016x}", random_i64(), random_i64());
+        host().save(KEY, &secret);
+        secret
+    })
 }
 
 /// Whether something can be done now.
@@ -51,10 +64,14 @@ impl Activation {
             }
             Target::Stories(peer) => out.push(("stories", peer.0.to_string())),
         }
+        if what != "open" {
+            out.push(("secret", secret()));
+        }
         out
     }
 
-    /// Reads them again. An answer without words only opens the chat.
+    /// Reads them again. An answer without words only opens the chat, and so does everything that
+    /// did not come from a notification of this device.
     pub fn read(arguments: &[(String, String)], answer: Option<&str>) -> Option<Self> {
         let word = |name: &str| arguments.iter().find(|(known, _)| known == name).map(|(_, value)| value.as_str());
         let number = |name| word(name).and_then(|value| value.parse::<i64>().ok());
@@ -66,6 +83,7 @@ impl Activation {
             }
         };
         let choice = match word("do")? {
+            "read" | "mute" | "answer" if word("secret") != Some(&secret()) => Choice::Open,
             "open" => Choice::Open,
             "read" => Choice::Read,
             "mute" => Choice::Mute,

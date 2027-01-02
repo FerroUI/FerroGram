@@ -739,6 +739,10 @@ fn a_mini_app_keeps_its_values_apart_from_others() {
     assert_eq!(None, client.web_app_value(1, "much"));
     client.forget_web_app_values(1);
     assert_eq!((None, Some("two".to_string())), (client.web_app_value(1, "name"), client.web_app_value(2, "name")));
+    // Nothing of them stays when the account leaves the device.
+    client.forget_account();
+    let left: Vec<String> = bench.host.kept.borrow().keys().filter(|key| key.starts_with("app")).cloned().collect();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 #[test]

@@ -409,6 +409,7 @@ impl Client {
     pub(crate) fn forget_account(&self) {
         self.net.shut_down();
         self.forget_notifications();
+        self.forget_web_apps();
         {
             let mut session = self.net.session.borrow_mut();
             let (api_id, api_hash, dc) = (session.api_id, session.api_hash.clone(), session.active_dc);
