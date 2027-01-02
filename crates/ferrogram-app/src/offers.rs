@@ -6,6 +6,7 @@ use crate::media::StickerPart;
 use crate::message_list::show_end;
 use crate::ui::Writing;
 use ferrogram_client::host::after;
+use ferrogram_controls::reading::room;
 use ferrogram_core::{text, InlineAnswer, InlineResult, WebPage};
 use std::cell::Cell;
 use std::time::Duration;
@@ -51,7 +52,7 @@ pub fn LinkOffer(writing: Signal<Writing>) -> Element {
         Grid {
             column_definitions: "Auto,*,Auto",
             margin: (14.0, 8.0, 8.0, 0.0),
-            height: 40.0,
+            height: room(40.0, &[Font::BODY, Font::CAPTION]),
             if picture.is_some() {
                 Decorator { width: 38.0, height: 38.0, Picture { source: picture, radius: CornerRadius::uniform(6.0) } }
             } else {
@@ -275,7 +276,7 @@ fn OfferRow(result: InlineResult, press: Act) -> Element {
     rsx! {
         Button {
             class: "row",
-            height: 54.0,
+            height: room(54.0, &[Font::BODY, Font::CAPTION]),
             corner_radius: Radius::SURFACE,
             on_click: move |_| press(),
             Grid {

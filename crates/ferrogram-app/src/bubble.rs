@@ -3,6 +3,7 @@
 use crate::common::*;
 use crate::media::{inks, is_bare, is_wide, save_document, AlbumPart, LargePictures, MediaPart, ReactionFace};
 use ferrogram_client::WebAppDoor;
+use ferrogram_controls::reading::room;
 use ferrogram_controls::{clear_selection, selected_text};
 use ferrogram_core::{
     emoji, ButtonAction, Keyboard, KeyboardButton, Reaction, ReactionKind, ReplyInfo, RichText, SendState,
@@ -234,7 +235,7 @@ fn ReactionChip(peer: PeerId, id: MessageId, reaction: Reaction, outgoing: bool,
     let p = theme.palette();
     let i = inks(theme, outgoing);
     let (surface, ink) = match (reaction.chosen, bare) {
-        (true, _) => (i.accent, i.on_accent),
+        (true, _) => (i.fill, i.on_fill),
         (false, true) => (p.service_bg, p.service_text),
         (false, false) => (i.part, i.accent),
     };
@@ -265,8 +266,8 @@ fn ReactionChip(peer: PeerId, id: MessageId, reaction: Reaction, outgoing: bool,
             },
             Border {
                 background: color(surface),
-                corner_radius: 13.0,
-                height: 26.0,
+                corner_radius: room(26.0, &[Font::CAPTION]) / 2.0,
+                height: room(26.0, &[Font::CAPTION]),
                 padding: (8.0, 0.0, 9.0, 0.0),
                 StackPanel {
                     orientation: Orientation::Horizontal,
@@ -836,7 +837,7 @@ fn BubbleBody(
             Button {
                 class: "row",
                 corner_radius: (4.0, 4.0, corners.bottom_right, corners.bottom_left),
-                height: 38.0,
+                height: room(38.0, &[Font::BODY]),
                 margin: (0.0, 2.0, 0.0, 0.0),
                 border_thickness: (0.0, 1.0, 0.0, 0.0),
                 border_brush: color(i.part),
@@ -868,7 +869,7 @@ fn BubbleBody(
     } else {
         rsx! {
             Grid {
-                Surface { fill: if outgoing { p.bubble_out_bg } else { p.bubble_in_bg }, shadow: p.bubble_shadow, corners }
+                Surface { fill: if outgoing { p.bubble_out_bg } else { p.bubble_in_bg }, shadow: p.bubble_shadow, edge: p.bubble_edge, corners }
                 { content }
             }
         }
@@ -967,7 +968,7 @@ pub fn UnreadRow() -> Element {
     rsx! {
         Border {
             margin: (16.0, 8.0),
-            height: 28.0,
+            height: room(28.0, &[Font::CAPTION]),
             corner_radius: Radius::CONTROL,
             background: color(p.service_bg),
             { strong("New messages", Font::CAPTION, p.service_text).horizontal_alignment(HorizontalAlignment::Center).vertical_alignment(VerticalAlignment::Center) }

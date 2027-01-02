@@ -8,6 +8,7 @@ use crate::dialogs::{close, Sheet};
 use crate::people::{PeerAction, PeerRow};
 use ferrogram_client::host::PickedFile;
 use ferrogram_client::StoryViewer;
+use ferrogram_controls::reading::room;
 use ferrogram_core::{Audience, Blob, LogEntry};
 
 fn to_person() -> PeerAction {
@@ -266,7 +267,7 @@ pub fn StoryDialog(file: PickedFile) -> Element {
                         column_definitions: "Auto,*",
                         Border {
                             width: 52.0,
-                            height: 52.0,
+                            height: room(52.0, &[Font::BODY, Font::CAPTION]),
                             corner_radius: Radius::CONTROL,
                             background: color(p.accent_subtle),
                             Icon { path: icons::PLAY, size: 22.0, color: p.accent }

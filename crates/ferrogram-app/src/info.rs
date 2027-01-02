@@ -8,6 +8,7 @@ use crate::notifications::{mute_entries, state_words, PlacePage};
 use crate::people::{PeerAction, PeerMenu, PeerRow, PeoplePicker, PhotoButton};
 use ferrogram_client::host::PickedFile;
 use ferrogram_client::{MediaKind, SearchResult};
+use ferrogram_controls::reading::room;
 use ferrogram_core::{emoji, presence_text, AdminRights, Member, MemberRole, NotifyPlace, PreviewKind, ReactionKind, Restrictions};
 
 /// The page of the right panel that is in front.
@@ -904,7 +905,7 @@ fn MembersPage(peer: PeerId) -> Element {
                 if empty {
                     { line("No members", Font::BODY, p.text_secondary).horizontal_alignment(HorizontalAlignment::Center) }
                 } else {
-                    Rows { count, row_height: 56.0, row, near_end: Some(more), end_space: 8.0 }
+                    Rows { count, row_height: room(56.0, &[Font::BODY, Font::CAPTION]), row, near_end: Some(more), end_space: 8.0 }
                 }
             }
         }

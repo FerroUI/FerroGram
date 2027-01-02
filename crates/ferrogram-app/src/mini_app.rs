@@ -7,6 +7,7 @@
 use crate::common::*;
 use crate::web::{PageSource, WebPlace};
 use ferrogram_client::{WebApp, WebAppDoor, WebAppPage};
+use ferrogram_controls::reading::room;
 use ferrogram_core::BotMenu;
 use ferroui_base::input::platform::ClipboardExtensions;
 use ferroui_base::threading::Dispatcher;
@@ -856,7 +857,7 @@ fn HeaderBar(app: Rc<MiniApp>) -> Element {
             background: color(ground.color(p)),
             Grid {
                 column_definitions: "Auto,Auto,*,Auto,Auto",
-                height: 52.0,
+                height: room(52.0, &[Font::BODY, Font::CAPTION]),
                 margin: (6.0, 0.0),
                 IconButton {
                     icon: if back { icons::BACK } else { icons::CLOSE },
@@ -985,7 +986,7 @@ fn FootPress(look: FootButton, first: bool, press: Act) -> Element {
     rsx! {
         Button {
             class: "plain",
-            height: 46.0,
+            height: room(46.0, &[Font::BODY]),
             margin: 4.0,
             corner_radius: Radius::CONTROL + 2.0,
             horizontal_alignment: HorizontalAlignment::Stretch,
@@ -1111,7 +1112,7 @@ pub fn MenuPageButton(peer: PeerId, menu: BotMenu, #[prop(default = false)] narr
     rsx! {
         Button {
             class: "plain",
-            height: 32.0,
+            height: room(32.0, &[Font::CAPTION]),
             padding: (10.0, 0.0),
             corner_radius: 16.0,
             background: color(p.accent_fill),

@@ -9,6 +9,7 @@ use crate::message_list::MessageList;
 use crate::notifications::{mute_entry, open_beside, place_of};
 use crate::swipe::SwipeArea;
 use ferrogram_client::SearchResult;
+use ferrogram_controls::reading::room;
 use ferrogram_controls::Wallpaper;
 use ferroui_controls::shapes::Ellipse;
 use std::time::Duration;
@@ -105,7 +106,7 @@ fn ChatHead(thread: ThreadKey, look: ChatLook) -> Element {
     };
     rsx! {
         Border {
-            height: 56.0,
+            height: room(56.0, &[Font::TITLE, Font::CAPTION]),
             background: color(p.header_bg),
             border_brush: color(p.divider),
             border_thickness: (0.0, 0.0, 0.0, 1.0),
@@ -417,7 +418,7 @@ fn PinnedBar(peer: PeerId, thread: ThreadKey) -> Element {
             border_thickness: (0.0, 0.0, 0.0, 1.0),
             Grid {
                 column_definitions: "*,Auto",
-                height: 48.0,
+                height: room(48.0, &[Font::BODY, Font::CAPTION]),
                 Button {
                     class: "row",
                     corner_radius: 0.0,
@@ -428,7 +429,7 @@ fn PinnedBar(peer: PeerId, thread: ThreadKey) -> Element {
                     Grid {
                         column_definitions: "Auto,Auto,*",
                         margin: (14.0, 0.0),
-                        Border { width: 2.5, height: 34.0, corner_radius: 1.25, background: color(p.accent), vertical_alignment: VerticalAlignment::Center }
+                        Border { width: 2.5, height: room(34.0, &[Font::BODY, Font::CAPTION]), corner_radius: 1.25, background: color(p.accent), vertical_alignment: VerticalAlignment::Center }
                         if let Some(small) = small {
                             Decorator { Grid.column: 1, width: 34.0, height: 34.0, margin: (10.0, 0.0, 0.0, 0.0), Picture { source: Some(small), radius: CornerRadius::uniform(5.0) } }
                         }
@@ -536,7 +537,7 @@ fn OpenSearch(thread: ThreadKey) -> Element {
             border_thickness: (0.0, 0.0, 0.0, 1.0),
             Grid {
                 column_definitions: "*,Auto,Auto",
-                height: 48.0,
+                height: room(48.0, &[Font::BODY]),
                 margin: (12.0, 0.0, 8.0, 0.0),
                 Decorator {
                     max_width: 460.0,
@@ -610,7 +611,7 @@ fn TopicList(peer: PeerId) -> Element {
                 Button {
                     key: id as i64,
                     class: "row",
-                    height: 64.0,
+                    height: room(64.0, &[Font::BODY, Font::CAPTION]),
                     corner_radius: Radius::SURFACE,
                     on_click: move |_| ui().open_chat(ThreadKey { peer, topic: Some(id) }),
                     Grid {

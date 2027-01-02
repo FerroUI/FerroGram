@@ -25,6 +25,7 @@ mod people;
 pub mod player;
 mod settings;
 mod shell;
+mod sight;
 mod swipe;
 mod system;
 pub mod tour;
@@ -33,6 +34,7 @@ mod viewer;
 mod web;
 mod widgets;
 
+pub use sight::configure_sight;
 pub use ui::{ui, Ui};
 
 use crate::common::color;
@@ -196,6 +198,7 @@ impl ApplicationImpl for FerroGramApp {
             notifications::follow();
             follow_theme(&app);
             follow_motion(&app);
+            sight::follow();
         });
 
         let lifetime = this.application_lifetime();

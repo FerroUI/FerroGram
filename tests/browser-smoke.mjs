@@ -833,6 +833,25 @@ try {
         assert.equal((await resize(1440, 900)).documents, tabs, "a phone opens no tabs");
     });
 
+    await check("contrast and the size of the text", async () => {
+        const wanted = (value) => page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-contrast", value }] });
+        await go("chat:0");
+        const usual = await go("size:100");
+        assert.equal(usual.strong, false);
+        await wanted("more");
+        await until("more contrast, as the system wants it", ({ strong }) => strong);
+        await shoot("25-more-contrast");
+        assert.equal((await go("contrast:usual")).strong, false, "the own choice comes first");
+        await wanted("no-preference");
+        assert.equal((await go("contrast:more")).strong, true);
+        assert.equal((await go("contrast:system")).strong, false);
+        await go("size:150");
+        await until("the messages are larger", ({ scroll }) => scroll[1] > usual.scroll[1] * 1.15);
+        await shoot("25-larger-text");
+        await go("size:100");
+        await until("the messages are as before", ({ scroll }) => Math.abs(scroll[1] - usual.scroll[1]) < 2);
+    });
+
     await check("a photo follows the hand", async () => {
         await go("chat:0");
         const last = (await go("view:photo", 900)).picture;

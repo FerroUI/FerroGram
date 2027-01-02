@@ -883,6 +883,7 @@ fn is_right_to_left(text: &str) -> bool {
 #[component(rerender)]
 pub fn FormattedText(body: RichText, look: TextLook, #[prop(default = String::new())] find: String) -> Element {
     let view = use_hook(TextView::new);
+    let look = TextLook { size: crate::reading::scaled(look.size), ..look };
     let pictures = pictures_of(&body);
     view.show(&body, &look, &find);
     view.show_pictures(pictures);

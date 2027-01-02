@@ -3,6 +3,7 @@
 use crate::bubble::{ChatLook, MessageRow, NotePart, ServiceRow, UnreadRow};
 use crate::common::*;
 use ferrogram_client::host::{after, host};
+use ferrogram_controls::reading::room;
 use ferrogram_core::{thread_rows, Row};
 use ferroui_base::reactive::Subscription;
 use ferroui_base::{Point, Vector, Visual};
@@ -846,6 +847,7 @@ fn EndButton(thread: ThreadKey, at_end: Signal<bool>, go: Act) -> Element {
                     horizontal_alignment: HorizontalAlignment::Center,
                     vertical_alignment: VerticalAlignment::Top,
                     is_hit_test_visible: false,
+                    margin: (0.0, 20.0 - room(20.0, &[Font::SMALL]), 0.0, 0.0),
                     Badge { text: time::compact_count(unread) }
                 }
             }
@@ -930,6 +932,7 @@ fn UnseenButton(thread: ThreadKey, what: Unseen, count: i32) -> Element {
                 horizontal_alignment: HorizontalAlignment::Center,
                 vertical_alignment: VerticalAlignment::Top,
                 is_hit_test_visible: false,
+                margin: (0.0, 20.0 - room(20.0, &[Font::SMALL]), 0.0, 0.0),
                 Badge { text: time::compact_count(count) }
             }
         }

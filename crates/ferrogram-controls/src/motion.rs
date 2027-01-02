@@ -14,7 +14,7 @@ use ferroui_base::rendering::composition::{
     CompositionVisual, Compositor, ElementComposition, ICompositionObjectAnimations,
 };
 use ferroui_base::threading::{DispatcherPriority, DispatcherTimer};
-use ferroui_base::{ObjectType, Point, Rect, Ref, Upcast, Vector3D, Visual, WeakRef};
+use ferroui_base::{ferro_thread_local, ObjectType, Point, Rect, Ref, Upcast, Vector3D, Visual, WeakRef};
 use ferroui_controls::animation::{BasicConnectedAnimationConfiguration, ConnectedAnimation, ConnectedAnimationService};
 use ferroui_controls::hosting::ElementCompositionPreview;
 use ferroui_controls::primitives::ToggleButton;
@@ -147,7 +147,7 @@ impl Spring {
     }
 }
 
-thread_local! {
+ferro_thread_local! {
     static AMOUNT: Cell<Amount> = const { Cell::new(Amount::Full) };
     static MADE: RefCell<Option<Made>> = const { RefCell::new(None) };
 }
@@ -492,7 +492,7 @@ pub fn joins<T: ObjectType + Upcast<Visual>>(element: &Ref<T>, y: f64) {
 /// Of several things one has the mark `name`, and `element` is that mark now: it comes from where
 /// it was before.
 pub fn marks<T: ObjectType + Upcast<Visual>>(element: &Ref<T>, name: &'static str) {
-    thread_local! {
+    ferro_thread_local! {
         static PLACES: RefCell<HashMap<&'static str, Point>> = RefCell::default();
     }
     let element: Ref<Visual> = element.clone().upcast();
@@ -771,7 +771,7 @@ fn goes_on<T: ObjectType + Upcast<Visual>>(
 
 // ---- One object in two places ---------------------------------------------------------------
 
-thread_local! {
+ferro_thread_local! {
     static HOMES: RefCell<HashMap<String, WeakRef<Visual>>> = RefCell::default();
 }
 

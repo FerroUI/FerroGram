@@ -5,7 +5,7 @@ use crate::keyboard;
 use crate::notifications::{AddExceptionPage, NotificationsPage, PlacePage, ReactionNotices, ScopePage, StoryNotices};
 use crate::people::{PeerAction, PeerRow, PhotoButton};
 use ferrogram_client::host::PickedFile;
-use ferrogram_client::{Motion, PasswordState, Settings, ThemeChoice, LANGUAGES};
+use ferrogram_client::{Contrast, Motion, PasswordState, Settings, ThemeChoice, LANGUAGES};
 use ferrogram_core::{Folder, PrivacyKey, PrivacyRule};
 use ferrogram_theme::{ACCENTS, WALLPAPERS};
 use std::time::Duration;
@@ -858,7 +858,7 @@ fn AppearancePage() -> Element {
                         clip_to_bounds: true,
                         border_thickness: 2.0,
                         border_brush: color(if chosen { p.accent } else { p.border_subtle }),
-                        ferrogram_controls::Wallpaper { theme: theme.with_wallpaper(index) }
+                        ferrogram_controls::Wallpaper { theme: Theme { strong: false, ..theme.with_wallpaper(index) } }
                     }
                 }
             }
@@ -874,6 +874,14 @@ fn AppearancePage() -> Element {
     .into_iter()
     .map(|(amount, title)| rsx! { ChoiceRow { key: title, title, chosen: moves == amount, press: act(move || client().set(|settings| settings.motion = amount)) } })
     .collect();
+    let contrasts: Vec<Element> = [(Contrast::System, "Like the system"), (Contrast::Usual, "Usual"), (Contrast::More, "More")]
+        .into_iter()
+        .map(|(contrast, title)| rsx! { ChoiceRow { key: title, title, chosen: now.contrast == contrast, press: act(move || client().set(|settings| settings.contrast = contrast)) } })
+        .collect();
+    let sizes: Vec<Element> = [(100, "Usual"), (115, "Large"), (130, "Larger"), (150, "Largest")]
+        .into_iter()
+        .map(|(size, title)| rsx! { ChoiceRow { key: title, title, chosen: now.interface_size == size, press: act(move || client().set(|settings| settings.interface_size = size)) } })
+        .collect();
     let size = now.text_size;
     let sample_look = TextLook::bubble(theme, size as f64, false);
     rsx! {
@@ -899,7 +907,14 @@ fn AppearancePage() -> Element {
                 }
                 Card {
                     title: "Chat background",
+                    note: if theme.strong { "With more contrast the background is plain." } else { "" },
                     UniformGrid { columns: 3, column_spacing: 10.0, row_spacing: 10.0, margin: 12.0, { in_order(wallpapers) } }
+                }
+                Card { title: "Contrast", StackPanel { { in_order(contrasts) } } }
+                Card {
+                    title: "Size of all text",
+                    note: "It comes on top of the text size of the system.",
+                    StackPanel { { in_order(sizes) } }
                 }
                 Card { title: "Animations", StackPanel { { in_order(amounts) } } }
                 if cfg!(any(target_os = "macos", target_os = "ios", target_os = "android")) {

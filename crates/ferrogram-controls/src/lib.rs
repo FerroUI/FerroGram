@@ -9,6 +9,7 @@ pub mod motion;
 pub mod moving;
 pub mod picture;
 pub mod qr_code;
+pub mod reading;
 pub mod rows;
 pub mod surface;
 pub mod text_font;

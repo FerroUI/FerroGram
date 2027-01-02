@@ -8,6 +8,7 @@ use crate::ui::LoosePhoto;
 use crate::web::{FileAddress, PageSource, WebPlace};
 use ferrogram_client::FileState;
 use ferrogram_code::CodeView;
+use ferrogram_controls::reading::room;
 use ferrogram_core::{code_language, FileSource, PreviewKind, Story};
 use ferrogram_markdown::MarkdownView;
 use ferroui_base::input::gesture_recognizers::PinchGestureRecognizer;
@@ -917,7 +918,7 @@ pub fn FilePreview(id: String) -> Element {
             background: color(p.surface_bg),
             row_definitions: "Auto,Auto,*",
             Border {
-                height: 52.0,
+                height: room(52.0, &[Font::BODY, Font::CAPTION]),
                 background: color(p.header_bg),
                 border_brush: color(p.divider),
                 border_thickness: (0.0, 0.0, 0.0, 1.0),
@@ -1011,7 +1012,7 @@ fn TextSize(size: Signal<f64>) -> Element {
             Button {
                 class: "plain",
                 width: 36.0,
-                height: 36.0,
+                height: room(36.0, &[Font::BODY]),
                 corner_radius: 18.0,
                 ToolTip.tip: tip,
                 on_click: move |_| size.update(|size| *size = (*size + by).clamp(10.0, 22.0)),

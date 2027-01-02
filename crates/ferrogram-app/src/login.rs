@@ -4,6 +4,7 @@ use crate::common::*;
 use ferrogram_client::host::host;
 use ferrogram_client::{CodeKind, LinkState, LoginStep};
 use ferrogram_controls::QrCode;
+use ferrogram_controls::reading::room;
 use ferrogram_mtproto::encode_qr;
 
 #[component(rerender)]
@@ -178,7 +179,7 @@ fn CredentialsForm() -> Element {
                 column_definitions: "Auto,*",
                 Border {
                     width: 24.0,
-                    height: 24.0,
+                    height: room(24.0, &[Font::BODY]),
                     corner_radius: 12.0,
                     background: color(p.accent_subtle),
                     vertical_alignment: VerticalAlignment::Top,

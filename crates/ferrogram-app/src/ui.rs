@@ -2,7 +2,7 @@
 
 use crate::mini_app::MiniApp;
 use ferrogram_client::host::{after, host, PickedFile, PlayState};
-use ferrogram_client::{client, Invite, LinkTarget, MediaKind, Mode, PanelPlace, Part, ThemeChoice};
+use ferrogram_client::{client, Contrast, Invite, LinkTarget, MediaKind, Mode, PanelPlace, Part, ThemeChoice};
 use ferrogram_controls::motion;
 use ferrogram_core::*;
 use ferrogram_dock::{Documents, MAIN};
@@ -224,6 +224,7 @@ pub struct Ui {
     pub size: Signal<(f64, f64)>,
     pub theme: Memo<Theme>,
     pub system_dark: Signal<bool>,
+    pub system_contrast: Signal<bool>,
     pub folder: Signal<i32>,
     pub query: Signal<String>,
     /// Grows when the search of the chats is asked for.
@@ -298,7 +299,7 @@ impl Ui {
         let inner = owner.clone();
         owner.with(move || {
             let settings = client().settings;
-            let system_dark = signal(false);
+            let (system_dark, system_contrast) = (signal(false), signal(false));
             Rc::new(Self {
                 owner: inner,
                 size: signal((1280.0, 800.0)),
@@ -309,11 +310,17 @@ impl Ui {
                             ThemeChoice::Light => false,
                             ThemeChoice::Dark => true,
                         },
+                        strong: match settings.contrast {
+                            Contrast::System => system_contrast.get(),
+                            Contrast::Usual => false,
+                            Contrast::More => true,
+                        },
                         accent: settings.accent as u8,
                         wallpaper: settings.wallpaper as u8,
                     })
                 }),
                 system_dark,
+                system_contrast,
                 folder: signal(FOLDER_ALL),
                 query: signal(String::new()),
                 searches: signal(0),

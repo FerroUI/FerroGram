@@ -6,10 +6,12 @@ use crate::notifications::mute_entry;
 use crate::people::{PeerAction, PeerRow};
 use crate::shell::FolderTabs;
 use ferrogram_client::SearchResult;
+use ferrogram_controls::reading::{room, scaled};
 use ferrogram_core::{NotifyPlace, Presence, SendState, FOLDER_ALL, FOLDER_ARCHIVE};
 use std::time::Duration;
 
 const ROW: f64 = 70.0;
+const ROW_TEXT: [f64; 2] = [Font::BODY, Font::BODY - 0.5];
 
 /// What a row shows. A row draws itself again only when this changes.
 #[derive(Clone, Debug, PartialEq)]
@@ -124,7 +126,7 @@ pub fn ChatRow(peer: PeerId, folder: i32) -> Element {
             class: if active { "main" } else { "row" },
             padding: 0.0,
             min_height: 0.0,
-            height: ROW - 2.0,
+            height: room(ROW, &ROW_TEXT) - 2.0,
             margin: (6.0, 1.0),
             corner_radius: Radius::SURFACE,
             horizontal_alignment: HorizontalAlignment::Stretch,
@@ -155,7 +157,7 @@ pub fn ChatRow(peer: PeerId, folder: i32) -> Element {
                     vertical_alignment: VerticalAlignment::Center,
                     Grid {
                         column_definitions: "Auto,*,Auto",
-                        height: 20.0,
+                        height: room(20.0, &[Font::BODY]),
                         if !look.kind.is_empty() {
                             Decorator { margin: (0.0, 0.0, 5.0, 0.0), Icon { path: look.kind, size: 15.0, color: second } }
                         }
@@ -165,7 +167,7 @@ pub fn ChatRow(peer: PeerId, folder: i32) -> Element {
                             StackPanel {
                                 orientation: Orientation::Horizontal,
                                 spacing: 4.0,
-                                { strong(look.title.clone(), Font::BODY, ink).max_width(if look.beside.is_some() { 172.0 } else { 190.0 }) }
+                                { strong(look.title.clone(), Font::BODY, ink).max_width(if look.beside.is_some() { 172.0 } else { 190.0 } - (scaled(Font::SMALL) - Font::SMALL) * 6.0) }
                                 if let Some(mark) = look.beside {
                                     crate::media::MarkOfName { mark, size: 14.0, ink: lively }
                                 }
@@ -193,7 +195,7 @@ pub fn ChatRow(peer: PeerId, folder: i32) -> Element {
                     Grid {
                         Grid.row: 1,
                         column_definitions: "Auto,Auto,*,Auto",
-                        height: 20.0,
+                        height: room(20.0, &[Font::BODY]),
                         if !look.who.is_empty() {
                             {
                                 line(format!("{}: ", look.who), Font::BODY - 0.5, match (look.draft, active) {
@@ -426,7 +428,7 @@ fn ChatsHead(title: String, phone: bool) -> Element {
     let status = status.get();
     rsx! {
         Grid {
-            height: 54.0,
+            height: room(54.0, &[Font::HEADING]),
             column_definitions: "Auto,*,Auto",
             margin: (10.0, 0.0, 8.0, 0.0),
             if phone {
@@ -526,7 +528,7 @@ pub fn ChatRows(folder: i32) -> Element {
     rsx! {
         Rows {
             count,
-            row_height: ROW,
+            row_height: room(ROW, &ROW_TEXT),
             row,
             above: (folder == FOLDER_ALL).then(|| rsx! { AboveChats {} }),
             end_space: 8.0,
@@ -576,7 +578,7 @@ fn AboveChats() -> Element {
             if archived > 0 {
                 Button {
                     class: "row",
-                    height: 48.0,
+                    height: room(48.0, &[Font::BODY]),
                     margin: (6.0, 1.0),
                     corner_radius: Radius::SURFACE,
                     on_click: |_| ui().push_left(LeftPage::Archive),
@@ -587,13 +589,18 @@ fn AboveChats() -> Element {
                         { strong("Archive", Font::BODY, p.text_primary).grid_column(1).margin((12.0, 0.0, 8.0, 0.0)) }
                         { line(names, Font::CAPTION, p.text_secondary).grid_column(2) }
                         if unread > 0 {
-                            Decorator { Grid.column: 3, Badge { text: unread.to_string(), muted: true } }
+                            Decorator { Grid.column: 3, margin: (8.0, 0.0, 0.0, 0.0), Badge { text: unread.to_string(), muted: true } }
                         }
                     }
                 }
             }
         }
     }
+}
+
+/// The width of a small name below a picture.
+fn wide(usual: f64) -> f64 {
+    (usual * scaled(Font::SMALL) / Font::SMALL).min(92.0)
 }
 
 /// Posts the first story.
@@ -603,8 +610,8 @@ fn NewStoryButton() -> Element {
     rsx! {
         Button {
             class: "plain",
-            width: 66.0,
-            height: 78.0,
+            width: wide(66.0),
+            height: room(78.0, &[Font::SMALL]),
             corner_radius: Radius::SURFACE,
             ToolTip.tip: "New story",
             on_click: |_| new_story(),
@@ -617,7 +624,7 @@ fn NewStoryButton() -> Element {
                     background: color(p.accent_subtle),
                     Icon { path: icons::PLUS, size: 22.0, color: p.accent }
                 }
-                { line("My story", Font::SMALL, p.text_secondary).horizontal_alignment(HorizontalAlignment::Center).max_width(62.0) }
+                { line("My story", Font::SMALL, p.text_secondary).horizontal_alignment(HorizontalAlignment::Center).max_width(wide(66.0) - 4.0) }
             }
         }
     }
@@ -635,8 +642,8 @@ fn StoryButton(peer: PeerId) -> Element {
     rsx! {
         Button {
             class: "plain",
-            width: 66.0,
-            height: 78.0,
+            width: wide(66.0),
+            height: room(78.0, &[Font::SMALL]),
             corner_radius: Radius::SURFACE,
             ToolTip.tip: "View stories",
             on_click: move |_| ui().open_story(peer, &format!("ring:{}", peer.0)),
@@ -647,7 +654,7 @@ fn StoryButton(peer: PeerId) -> Element {
                     with(move |ring| motion::lives(ring, format!("ring:{}", peer.0))),
                     PeerFace { peer, size: 52.0, marks: true, own: true }
                 }
-                { line(name, Font::SMALL, p.text_secondary).horizontal_alignment(HorizontalAlignment::Center).max_width(62.0) }
+                { line(name, Font::SMALL, p.text_secondary).horizontal_alignment(HorizontalAlignment::Center).max_width(wide(66.0) - 4.0) }
             }
         }
     }
@@ -750,7 +757,7 @@ pub fn FoundMessage(message: MessageRef, text: String, #[prop(default = false)] 
     rsx! {
         Button {
             class: "row",
-            height: 60.0,
+            height: room(60.0, &[Font::BODY, Font::BODY]),
             corner_radius: Radius::SURFACE,
             on_click: move |_| ui().open_message(key, id),
             Grid {

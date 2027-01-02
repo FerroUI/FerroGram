@@ -10,6 +10,7 @@ use crate::people::{PeerAction, PeerRow};
 use crate::ui::Question;
 use ferrogram_client::host::PickedFile;
 use ferrogram_client::SendOptions;
+use ferrogram_controls::reading::room;
 use ferrogram_core::{Poll, PollOption, ReactionKind, StickerSet};
 use ferroui_base::utilities::DateTime;
 
@@ -295,7 +296,7 @@ fn ForwardDialog(from: Option<PeerId>, messages: Vec<MessageId>, text: String) -
                     if empty {
                         Empty { icon: icons::SEARCH, title: "Nothing found" }
                     } else {
-                        Rows { count, row_height: 56.0, row }
+                        Rows { count, row_height: room(56.0, &[Font::BODY, Font::CAPTION]), row }
                     }
                 }
                 StackPanel {
@@ -357,7 +358,7 @@ fn FilesDialog(thread: ThreadKey, files: Vec<PickedFile>) -> Element {
                     column_definitions: "Auto,*,Auto",
                     Border {
                         width: 52.0,
-                        height: 52.0,
+                        height: room(52.0, &[Font::BODY, Font::CAPTION]),
                         corner_radius: Radius::CONTROL,
                         background: color(p.accent_subtle),
                         if picture.is_some() {
@@ -831,7 +832,7 @@ fn ContactDialog(thread: ThreadKey) -> Element {
                     if empty {
                         Empty { icon: icons::PERSON, title: "No contacts found" }
                     } else {
-                        Rows { count, row_height: 56.0, row }
+                        Rows { count, row_height: room(56.0, &[Font::BODY, Font::CAPTION]), row }
                     }
                 }
             }

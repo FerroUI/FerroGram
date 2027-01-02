@@ -5,6 +5,7 @@ use crate::player::{can_play, VideoLook, VideoView};
 use crate::ui::is_sound;
 use crate::web::FileAddress;
 use ferrogram_client::host::{after, host};
+use ferrogram_controls::reading::room;
 use ferrogram_controls::lottie::Animation;
 use ferrogram_controls::{Moving, Seek, Waveform};
 use ferrogram_core::{Poll, PreviewKind, ReactionKind, SendState, StickerFormat, WebPage};
@@ -18,20 +19,20 @@ pub struct Inks {
     pub second: u32,
     pub accent: u32,
     pub part: u32,
-    /// What is drawn on a filled accent circle.
-    pub on_accent: u32,
+    /// A filled circle or label, and what is drawn on it.
+    pub fill: u32,
+    pub on_fill: u32,
 }
 
 pub fn inks(theme: Theme, outgoing: bool) -> Inks {
     let p = theme.palette();
+    let accent = if theme.strong { p.accent_light } else { p.accent };
     match (outgoing, theme.dark) {
         (true, true) => {
-            Inks { text: p.text_primary, second: p.meta_out, accent: 0xFFFFFFFF, part: p.part_out, on_accent: p.bubble_out_bg }
+            Inks { text: p.text_primary, second: p.meta_out, accent: 0xFFFFFFFF, part: p.part_out, fill: 0xFFFFFFFF, on_fill: p.bubble_out_bg }
         }
-        (true, false) => {
-            Inks { text: p.text_primary, second: p.meta_out, accent: p.accent, part: p.part_out, on_accent: 0xFFFFFFFF }
-        }
-        _ => Inks { text: p.text_primary, second: p.meta_in, accent: p.accent, part: p.part_in, on_accent: 0xFFFFFFFF },
+        (true, false) => Inks { text: p.text_primary, second: p.meta_out, accent, part: p.part_out, fill: p.accent_fill, on_fill: p.text_on_accent },
+        _ => Inks { text: p.text_primary, second: p.meta_in, accent, part: p.part_in, fill: p.accent_fill, on_fill: p.text_on_accent },
     }
 }
 
@@ -550,14 +551,14 @@ pub fn FilePart(message: MessageRef, document: Document, outgoing: bool, #[prop(
                 if has_thumb {
                     Grid {
                         width: 52.0,
-                        height: 52.0,
+                        height: room(52.0, &[Font::BODY, Font::CAPTION]),
                         Picture { source: thumb, radius: Corners::uniform(Radius::CONTROL) }
                         if progress.is_some() || !matches!(state, FileState::Ready(_)) {
                             TransferMark { progress, icon, size: 34.0 }
                         }
                     }
                 } else {
-                    TransferMark { progress, icon, size: 44.0, surface: i.accent, ink: i.on_accent }
+                    TransferMark { progress, icon, size: 44.0, surface: i.fill, ink: i.on_fill }
                 }
                 StackPanel {
                     Grid.column: 1,
@@ -700,7 +701,7 @@ pub fn SoundPart(message: MessageRef, document: Document, outgoing: bool, #[prop
                 corner_radius: 22.0,
                 ToolTip.tip: if active { "Pause" } else { "Play" },
                 on_click: move |_| ui().play(&pressed),
-                TransferMark { progress, icon, size: 44.0, surface: i.accent, ink: i.on_accent }
+                TransferMark { progress, icon, size: 44.0, surface: i.fill, ink: i.on_fill }
             }
             Decorator { Grid.column: 1, margin: (12.0, 0.0, 4.0, 0.0), vertical_alignment: VerticalAlignment::Center, { body } }
         }
@@ -987,7 +988,7 @@ pub fn WebPagePart(message: MessageRef, page: WebPage, outgoing: bool, most: f64
                         Border {
                             Grid.column: 1,
                             width: 62.0,
-                            height: 62.0,
+                            height: room(62.0, &[Font::CAPTION, Font::CAPTION, Font::CAPTION]),
                             margin: (10.0, 2.0, 0.0, 0.0),
                             vertical_alignment: VerticalAlignment::Top,
                             Picture { source, small: tiny, radius: Corners::uniform(Radius::MICRO + 2.0) }
@@ -1040,8 +1041,8 @@ pub fn InfoPart(
                         width: 46.0,
                         height: 46.0,
                         corner_radius: 23.0,
-                        background: color(i.accent),
-                        Icon { path: icon, size: 23.0, color: i.on_accent }
+                        background: color(i.fill),
+                        Icon { path: icon, size: 23.0, color: i.on_fill }
                     }
                 }
                 StackPanel {

@@ -2,7 +2,7 @@
 
 use crate::common::*;
 use crate::ui::is_visual;
-use ferrogram_client::{CodeKind, LoginStep, MediaKind, ThemeChoice};
+use ferrogram_client::{CodeKind, Contrast, LoginStep, MediaKind, ThemeChoice};
 use ferrogram_core::{PreviewKind, FOLDER_ALL};
 use std::fmt::Write;
 
@@ -42,6 +42,14 @@ pub fn go(place: &str) -> bool {
                 _ => ThemeChoice::System,
             }
         }),
+        "contrast" => client.set(|settings| {
+            settings.contrast = match rest {
+                "more" => Contrast::More,
+                "usual" => Contrast::Usual,
+                _ => Contrast::System,
+            }
+        }),
+        "size" => client.set(|settings| settings.interface_size = rest.parse().unwrap_or(100)),
         "accent" => client.set(|settings| settings.accent = rest.parse().unwrap_or(0)),
         "chats" => {
             ui.left.set(vec![LeftPage::Chats]);
@@ -349,6 +357,7 @@ pub fn state() -> String {
             ("size", format!("[{width},{height}]")),
             ("phone", ui.is_phone().to_string()),
             ("dark", ui.theme.get().dark.to_string()),
+            ("strong", ui.theme.get().strong.to_string()),
             ("chats", store.chats.len().to_string()),
             ("folders", store.folders.len().to_string()),
             ("folder", ui.folder.get().to_string()),

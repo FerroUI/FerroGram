@@ -9,6 +9,7 @@ use crate::mini_app::MenuPageButton;
 use crate::offers::{BotOffers, LinkOffer};
 use crate::ui::Writing;
 use ferrogram_client::host::{after, Recording};
+use ferrogram_controls::reading::room;
 use ferrogram_core::text::{byte_offset, utf16_len};
 use ferrogram_core::{emoji, BotCommand, Keyboard, StickerSet};
 use ferroui_base::input::KeyModifiers;
@@ -84,7 +85,7 @@ pub fn Composer(thread: ThreadKey) -> Element {
                 border_thickness: (0.0, 1.0, 0.0, 0.0),
                 Button {
                     class: "row",
-                    height: 50.0,
+                    height: room(50.0, &[Font::BODY]),
                     corner_radius: 0.0,
                     on_click: move |_| press(),
                     { strong(text, Font::BODY, p.accent_light).horizontal_alignment(HorizontalAlignment::Center) }
@@ -109,7 +110,7 @@ pub fn Composer(thread: ThreadKey) -> Element {
                 background: color(p.composer_bg),
                 border_brush: color(p.divider),
                 border_thickness: (0.0, 1.0, 0.0, 0.0),
-                height: 50.0,
+                height: room(50.0, &[Font::BODY]),
                 { line(text, Font::BODY, p.text_secondary).horizontal_alignment(HorizontalAlignment::Center) }
             }
         },
@@ -506,7 +507,7 @@ fn AboveInput(pen: Pen) -> Element {
             column_definitions: "Auto,*,Auto",
             with(|bar| motion::comes_and_goes(bar, Way::Rise)),
             margin: (14.0, 8.0, 8.0, 0.0),
-            height: 40.0,
+            height: room(40.0, &[Font::BODY, Font::CAPTION]),
             Icon { path: if editing { icons::EDIT } else { icons::REPLY }, size: 21.0, color: p.accent }
             Button {
                 Grid.column: 1,
@@ -562,7 +563,7 @@ fn Offers(pen: Pen) -> Element {
                     // The picture belongs to who is offered, and not to the place in the list.
                     key: format!("{index}:{first}:{second}"),
                     class: "row",
-                    height: 38.0,
+                    height: room(38.0, &[Font::BODY]),
                     corner_radius: Radius::CONTROL,
                     background: color(if index == at { p.accent_subtle } else { 0 }),
                     on_click: move |_| pen.accept(&offer),
@@ -969,7 +970,7 @@ fn RecordingBar(pen: Pen) -> Element {
             with(|bar| motion::arrives(bar, Way::Fade)),
             column_definitions: "Auto,Auto,*,Auto,Auto",
             margin: (8.0, 5.0),
-            height: 40.0,
+            height: room(40.0, &[Font::BODY]),
             Border {
                 width: 38.0,
                 Border { with(|point| motion::breathes(point)), width: dot, height: dot, corner_radius: dot / 2.0, background: color(p.danger), horizontal_alignment: HorizontalAlignment::Center, vertical_alignment: VerticalAlignment::Center }

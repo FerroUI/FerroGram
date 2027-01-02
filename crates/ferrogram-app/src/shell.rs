@@ -15,6 +15,7 @@ use crate::swipe::SwipeArea;
 use crate::ui::{parse_chat_id, Playing, PHONE};
 use crate::viewer::{FilePreview, Stories, Viewer};
 use ferrogram_client::host::host;
+use ferrogram_controls::reading::{room, scaled};
 use ferrogram_controls::Seek;
 use ferrogram_core::{FOLDER_ALL, FOLDER_ARCHIVE};
 use ferrogram_dock::{Documents, Dragged, Panel, Panels, Place, MAIN};
@@ -23,6 +24,12 @@ use ferroui_base::interactivity::RoutingStrategies;
 use std::cell::Cell;
 
 const RAIL: f64 = 68.0;
+const RAIL_TEXT: f64 = 10.5;
+
+/// The rail is as wide as its words need.
+fn rail_width() -> f64 {
+    (RAIL * scaled(RAIL_TEXT) / RAIL_TEXT).min(104.0)
+}
 
 /// Everything in the window.
 #[component]
@@ -609,7 +616,7 @@ fn FolderTab(id: i32, title: String, chosen: bool, count: usize, loud: bool) -> 
         Button {
             node_ref(target),
             class: "plain",
-            height: 42.0,
+            height: room(42.0, &[Font::BODY]),
             padding: (12.0, 0.0),
             corner_radius: Radius::SURFACE,
             on_click: move |_| open_folder(id),
@@ -655,7 +662,7 @@ fn Rail() -> Element {
         .collect();
     rsx! {
         Border {
-            width: RAIL,
+            width: rail_width(),
             background: color(p.rail_bg),
             Grid {
                 row_definitions: "Auto,*,Auto",
@@ -695,8 +702,8 @@ fn RailItem(
         Button {
             node_ref(target),
             class: "plain",
-            width: RAIL - 8.0,
-            height: 54.0,
+            width: rail_width() - 8.0,
+            height: room(54.0, &[RAIL_TEXT]),
             corner_radius: Radius::SURFACE,
             padding: 0.0,
             horizontal_alignment: HorizontalAlignment::Center,
@@ -733,12 +740,12 @@ fn RailItem(
                         Decorator {
                             horizontal_alignment: HorizontalAlignment::Center,
                             vertical_alignment: VerticalAlignment::Top,
-                            margin: (26.0, -7.0, 0.0, 0.0),
+                            margin: (room(26.0, &[Font::SMALL, Font::SMALL]), -7.0, 0.0, 0.0),
                             Badge { text: if count > 99 { "99+".to_string() } else { count.to_string() }, muted: !loud }
                         }
                     }
                 }
-                { line(title, 10.5, ink).max_width(RAIL - 14.0).horizontal_alignment(HorizontalAlignment::Center) }
+                { line(title, RAIL_TEXT, ink).max_width(rail_width() - 14.0).horizontal_alignment(HorizontalAlignment::Center) }
             }
             }
         }
@@ -955,7 +962,7 @@ fn PlayerBar() -> Element {
     let (again, shown) = (message.clone(), message.clone());
     rsx! {
         Border {
-            height: 48.0,
+            height: room(48.0, &[Font::BODY, Font::CAPTION]),
             with(|bar| motion::comes_and_goes(bar, Way::Drop)),
             background: color(p.header_bg),
             border_brush: color(p.divider),

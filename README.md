@@ -81,6 +81,13 @@ else works. Recording on Windows and Linux has not been tried with a real microp
 The menu of a message is drawn on every system, because it begins with the row of reactions, and
 *Settings, Appearance* can turn the menus of macOS off.
 
+### For every eye
+
+With *more contrast* set in the system, all text has a contrast of at least 7 to 1, and cards, messages and fields
+have an edge. The text follows the size that is set in Windows, and every row grows with it. Both can be chosen in
+*Settings, Appearance* too, up to one and a half times the usual size. Where the system asks for less motion,
+nothing flies or grows.
+
 ### What it does not do
 
 - Calls, group calls and live streams.

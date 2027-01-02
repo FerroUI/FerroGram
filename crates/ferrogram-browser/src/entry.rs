@@ -2,7 +2,7 @@
 
 use crate::host;
 use ferrodock::settings::DockSettings;
-use ferrogram_app::{configure_ferrogram_fonts, tour, FerroGramApp};
+use ferrogram_app::{configure_ferrogram_fonts, configure_sight, tour, FerroGramApp};
 use ferrogram_client::{client, ThemeChoice};
 use ferrogram_controls::device_fonts;
 use ferroui_base::logging::LogEventLevel;
@@ -87,11 +87,12 @@ pub fn run_main(address: &str) {
         client().open_demo();
     }
     DockSettings::set_use_managed_windows(true);
-    configure_ferrogram_fonts(AppBuilder::configure::<FerroGramApp>().with_inter_font())
+    let builder = configure_ferrogram_fonts(AppBuilder::configure::<FerroGramApp>().with_inter_font())
         .log_to_text_writer(std::io::stdout(), LogEventLevel::Error, &[])
         .use_platform_app_notifications()
         .use_platform_badge_notifications()
-        .start_browser_app_with_classic_desktop_lifetime("out", &[], Some(platform_options(given.get("renderingmode"))));
+        .with_accessibility_settings();
+    configure_sight(builder).start_browser_app_with_classic_desktop_lifetime("out", &[], Some(platform_options(given.get("renderingmode"))));
 }
 
 /// Goes to a place of the interface, for the checks.

@@ -43,7 +43,7 @@ pub use notify::{Banner, Permission, Target, MOST_TONES, TONE_BYTES, TONE_SECOND
 pub use password::PasswordState;
 pub use peer_actions::{Invite, LinkTarget};
 pub use reading::{Unseen, LANGUAGES};
-pub use settings::{Motion, PanelPlace, Settings, ThemeChoice};
+pub use settings::{Contrast, Motion, PanelPlace, Settings, ThemeChoice};
 pub use stories::StoryViewer;
 pub use tasks::{MOST_TASKS, TASK_LENGTH};
 pub use web_apps::{WebApp, WebAppDoor, WebAppPage};

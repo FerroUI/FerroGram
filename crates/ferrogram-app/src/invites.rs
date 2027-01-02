@@ -3,6 +3,7 @@
 use crate::common::*;
 use crate::dialogs::{close, Sheet};
 use ferrogram_client::InviteRules;
+use ferrogram_controls::reading::room;
 use ferrogram_controls::QrCode;
 use ferrogram_core::{InviteLink, JoinRequest};
 use ferrogram_mtproto::encode_qr;
@@ -104,7 +105,7 @@ fn InviteRow(peer: PeerId, link: InviteLink) -> Element {
                 margin: (14.0, 6.0),
                 Border {
                     width: 36.0,
-                    height: 36.0,
+                    height: room(36.0, &[Font::BODY]),
                     corner_radius: 18.0,
                     background: color(if over { p.badge_muted_bg } else { p.accent_fill }),
                     Icon { path: icons::LINK, size: 18.0, color: if over { p.badge_text } else { p.text_on_accent } }
@@ -224,9 +225,11 @@ fn MainLink(peer: PeerId, link: InviteLink, public: Option<String>) -> Element {
                 Border {
                     background: color(p.input_bg),
                     corner_radius: Radius::SURFACE,
+                    border_thickness: p.field_line(),
+                    border_brush: color(p.field_edge),
                     Grid {
                         column_definitions: "*,Auto",
-                        height: 44.0,
+                        height: room(44.0, &[Font::BODY]),
                         Button {
                             class: "row",
                             corner_radius: Radius::SURFACE,
@@ -354,7 +357,7 @@ pub fn RequestsBar(peer: PeerId) -> Element {
             border_thickness: (0.0, 0.0, 0.0, 1.0),
             Grid {
                 column_definitions: "*,Auto",
-                height: 42.0,
+                height: room(42.0, &[Font::BODY]),
                 Button {
                     class: "row",
                     corner_radius: 0.0,

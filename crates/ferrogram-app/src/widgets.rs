@@ -1,6 +1,7 @@
 //! The small parts that pages are made of.
 
 use crate::common::*;
+use ferrogram_controls::reading::{room, scaled};
 use ferroui_base::input::{HoldingRoutedEventArgs, HoldingState, IPointer, InputElement, KeyboardNavigation, KeyboardNavigationMode, PointerType};
 use ferroui_base::threading::{DispatcherPriority, DispatcherTimer};
 use ferroui_controls::automation::AutomationProperties;
@@ -45,7 +46,7 @@ pub fn words(text: impl Into<String>, size: f64, argb: u32) -> El<ferroui_contro
         .font_size(size)
         .foreground(color(argb))
         .text_wrapping(TextWrapping::Wrap)
-        .line_height(size * 1.45)
+        .line_height(move || scaled(size) * 1.45)
 }
 
 // ---- Faces ----------------------------------------------------------------------------------
@@ -304,10 +305,10 @@ pub fn Badge(
                     motion::arrives_once(badge, Way::Joy);
                 }
             }),
-            min_width: 20.0,
-            height: 20.0,
+            min_width: room(20.0, &[Font::SMALL]),
+            height: room(20.0, &[Font::SMALL]),
             padding: (6.0, 0.0),
-            corner_radius: 10.0,
+            corner_radius: room(20.0, &[Font::SMALL]) / 2.0,
             background: color(surface),
             vertical_alignment: VerticalAlignment::Center,
             horizontal_alignment: HorizontalAlignment::Right,
@@ -335,7 +336,7 @@ pub fn PageHead(title: String, #[prop(default = None)] back: Option<Act>, #[prop
     rsx! {
         Grid {
             column_definitions: "Auto,*,Auto",
-            height: 56.0,
+            height: room(56.0, &[Font::TITLE]),
             padding: (8.0, 0.0),
             if let Some(back) = back {
                 Decorator { Grid.column: 0, IconButton { icon: icons::BACK, tip: "Back", press: back, size: 40.0 } }
@@ -387,6 +388,8 @@ pub fn Card(
             Border {
                 background: color(p.card_bg),
                 corner_radius: Radius::SURFACE,
+                border_thickness: p.field_line(),
+                border_brush: color(p.field_edge),
                 clip_to_bounds: true,
                 { children }
             }
@@ -699,11 +702,11 @@ pub fn SearchField(
     }
     rsx! {
         Border {
-            height: 36.0,
-            corner_radius: 18.0,
+            height: room(36.0, &[Font::BODY]),
+            corner_radius: room(36.0, &[Font::BODY]) / 2.0,
             background: color(p.input_bg),
             border_thickness: 1.5,
-            border_brush: color(if focused.get() { p.accent } else { 0 }),
+            border_brush: color(if focused.get() { p.accent } else { p.field_edge }),
             padding: (11.0, 0.0, 4.0, 0.0),
             Grid {
                 column_definitions: "Auto,*,Auto",

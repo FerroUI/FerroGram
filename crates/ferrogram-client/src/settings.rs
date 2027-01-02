@@ -33,6 +33,15 @@ pub enum Motion {
     Off,
 }
 
+/// How far the colours are from each other.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Contrast {
+    #[default]
+    System,
+    Usual,
+    More,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -41,6 +50,9 @@ pub struct Settings {
     pub accent: usize,
     pub wallpaper: usize,
     pub motion: Motion,
+    pub contrast: Contrast,
+    /// The size of all text in percent, on top of that of the system.
+    pub interface_size: u32,
     pub text_size: i32,
     /// Menus are those of the system, where it has its own.
     pub system_menus: bool,
@@ -90,6 +102,8 @@ impl Default for Settings {
             accent: 0,
             wallpaper: 0,
             motion: Motion::System,
+            contrast: Contrast::System,
+            interface_size: 100,
             text_size: 14,
             system_menus: true,
             enter_sends: true,

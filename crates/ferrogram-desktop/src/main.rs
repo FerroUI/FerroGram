@@ -7,7 +7,7 @@ mod host;
 mod media;
 mod sound;
 
-use ferrogram_app::{configure_ferrogram_fonts, tour, FerroGramApp};
+use ferrogram_app::{configure_ferrogram_fonts, configure_sight, tour, FerroGramApp};
 use ferrogram_client::host::after;
 use ferroui_base::logging::LogEventLevel;
 use ferroui_base::threading::{CancellationToken, Dispatcher};
@@ -96,6 +96,16 @@ fn with_notifications(builder: AppBuilder) -> AppBuilder {
     })
 }
 
+/// The contrast and the size of text that the system is set to, where it tells them.
+fn with_sight(builder: AppBuilder) -> AppBuilder {
+    configure_sight(builder.after_platform_services_setup(|_| {
+        #[cfg(target_os = "macos")]
+        ferroui_native::register_accessibility_settings();
+        #[cfg(windows)]
+        ferroui_win32::register_accessibility_settings();
+    }))
+}
+
 /// Draws the window without a screen.
 fn shot(path: &str, size: (f64, f64), places: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
     use ferroui_base::media::imaging::{BitmapEncoderOptions, PngBitmapEncoderOptions};
@@ -103,7 +113,7 @@ fn shot(path: &str, size: (f64, f64), places: &[&str]) -> Result<(), Box<dyn std
     use ferroui_platform_integration::{FerroHeadlessPlatformExtensions, HeadlessWindowExtensions};
 
     let options = FerroHeadlessPlatformOptions { use_headless_drawing: false, ..FerroHeadlessPlatformOptions::default() };
-    let builder = base_builder().use_progpu().use_headless(options).setup_with_classic_desktop_lifetime(&[]);
+    let builder = configure_sight(base_builder().use_progpu().use_headless(options)).setup_with_classic_desktop_lifetime(&[]);
     let app = builder.instance().ok_or("there is no application")?;
     let lifetime = app.application_lifetime().ok_or("the application has no lifetime")?;
     let desktop = lifetime.as_classic_desktop_style_application_lifetime().ok_or("the lifetime has no windows")?;
@@ -170,7 +180,7 @@ fn main() -> ExitCode {
         ferrogram_client::client().open_demo();
     }
     let software = arguments.iter().any(|argument| argument == "--software");
-    let builder = with_notifications(with_platform(base_builder().use_progpu(), software));
+    let builder = with_sight(with_notifications(with_platform(base_builder().use_progpu(), software)));
     ExitCode::from(builder.start_with_classic_desktop_lifetime(&arguments) as u8)
 }
 
